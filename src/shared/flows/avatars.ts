@@ -28,10 +28,102 @@ export function avatarLink(style: string, seed: string): string {
   return `${DRAWN_BASE}/${style}/png?seed=${encodeURIComponent(seed)}&size=256`;
 }
 
-/// A new worker's picture until someone picks another: a pixel robot. The seed
-/// is random, so each differs and no name leaves the server.
+// Portraits: stylised 3D faces on see-through backgrounds, from overcli's own
+// public repo (github.com/overcodelions/overcli-avatars, CC0), served by
+// jsDelivr at a tag so a link never changes. Each is a 512px PNG for Slack
+// and the big faces, and a 128px WebP for the small ones. The app draws a
+// worker's own colour behind it.
+/// New links use the newest tag. Links saved under an older one keep working:
+/// a tag never changes, and `portraitOf` and the desktop accept any `@vN`.
+const PORTRAIT_BASE = 'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v2/dist';
+
+export const PORTRAIT_GROUPS = [
+  { id: 'people', label: 'People' },
+  { id: 'cyberpunk', label: 'Cyberpunk' },
+  { id: 'aliens', label: 'Aliens' },
+] as const;
+
+export type PortraitGroup = (typeof PORTRAIT_GROUPS)[number]['id'];
+
+/// Named for what they wear and how their hair is, never for who they look
+/// like. `look` is what the hiring drafter reads to give a persona a face
+/// that fits the name it chose: who it reads as, an age, the style.
+export const PORTRAITS: ReadonlyArray<{ id: string; label: string; group: PortraitGroup; look: string }> = (
+  [
+    ['black-glasses', 'people', 'man, 20s, short swept black hair, black rectangular glasses, white tee'],
+    ['blue-oxford', 'people', 'man, 50s, salt-and-pepper hair, black glasses, light blue shirt'],
+    ['burnt-orange-sweater', 'people', 'man, 20s, short twists, small earring, burnt-orange sweater'],
+    ['coral-blouse', 'people', 'woman, 30s, big natural curls, hoop earrings, coral blouse'],
+    ['denim-jacket', 'people', 'woman, 20s, long dark wavy ponytail, denim jacket'],
+    ['forest-green', 'people', 'man, 30s, long dark hair tied back, forest-green tee'],
+    ['ginger-beard', 'people', 'man, 30s, ginger hair and full beard, charcoal hoodie'],
+    ['grey-quarter-zip', 'people', 'man, 40s, short dark hair, trimmed beard, grey quarter-zip'],
+    ['lavender-knit', 'people', 'woman, 30s, dark hair in a loose bun, lavender knit'],
+    ['pink-hair', 'people', 'woman, 20s, wavy pink bob, black turtleneck'],
+    ['red-glasses', 'people', 'woman, 60s, short white curls, red glasses, plum top'],
+    ['rose-headscarf', 'people', 'woman, 30s, dusty-rose headscarf'],
+    ['sage-top', 'people', 'woman, 40s, shoulder-length blonde hair, sage top'],
+    ['white-moustache', 'people', 'man, 60s, bald, white moustache, tortoiseshell glasses'],
+    ['yellow-polo', 'people', 'man, 20s, curly brown hair, freckles, yellow polo'],
+    // Added in v2.
+    ['silver-streak-bob', 'people', 'woman, 50s, silver-streaked bob, black glasses, mustard cardigan'],
+    ['side-braid', 'people', 'woman, 20s, long dark side braid, rust blouse'],
+    ['white-beard', 'people', 'man, 60s, bald, white beard, round glasses, grey shirt'],
+    ['neat-locs', 'people', 'man, 20s, short locs, beard, navy polo'],
+    ['silver-pixie', 'people', 'woman, 40s, curly silver-streaked pixie cut, green blazer'],
+    ['curly-grey-beard', 'people', 'man, 50s, curly grey hair, grey beard, green quarter-zip'],
+    ['sleek-bob-glasses', 'people', 'woman, 30s, sleek black bob, gold glasses, teal top'],
+    ['rust-sweater', 'people', 'man, 30s, side-parted black hair, rust sweater'],
+    ['sandy-undercut', 'people', 'androgynous person, 30s, sandy undercut, round glasses, slate shirt; suits a name that could be anyone'],
+    ['blue-blazer', 'people', 'woman, 30s, voluminous curls, blue blazer'],
+    ['blue-accents', 'cyberpunk', 'man, cyberpunk, messy black hair, earpiece, black jacket with blue trim'],
+    ['magenta-streak', 'cyberpunk', 'woman, cyberpunk, dark undercut with a magenta streak'],
+    ['silver-violet', 'cyberpunk', 'woman, cyberpunk, silver-violet bob'],
+    ['lavender-alien', 'aliens', 'friendly lavender alien with fin ears, no gender'],
+    ['mint-alien', 'aliens', 'friendly mint-green alien with antennae, no gender'],
+  ] as const
+).map(([id, group, look]) => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1).replace(/-/g, ' '), group, look }));
+
+/// A portrait id as the drafter wrote it, if it names one.
+export function knownPortrait(raw: unknown): string | undefined {
+  const id = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  return PORTRAITS.some((p) => p.id === id) ? id : undefined;
+}
+
+/// The saved link: a PNG, which Slack can use as a message's icon.
+export function portraitLink(id: string): string {
+  return `${PORTRAIT_BASE}/512/${id}.png`;
+}
+
+/// The same face, small, for a grid or a roster row.
+export function portraitPreview(id: string): string {
+  return `${PORTRAIT_BASE}/128/${id}.webp`;
+}
+
+const PORTRAIT_LINK = /^https:\/\/cdn\.jsdelivr\.net\/gh\/overcodelions\/overcli-avatars@v\d+\/dist\/512\/([a-z0-9-]+)\.png$/;
+
+/// The portrait a saved link is, or null for any other picture.
+export function portraitOf(url: string | undefined): string | null {
+  const id = url ? PORTRAIT_LINK.exec(url)?.[1] : undefined;
+  return id && PORTRAITS.some((p) => p.id === id) ? id : null;
+}
+
+/// Every portrait, for the picker: the saved PNG, its small preview, and its
+/// group, which the picker labels.
+export function portraitChoices(): Array<DrawnChoice & { group: PortraitGroup }> {
+  return PORTRAITS.map((p) => ({ style: p.label, url: portraitLink(p.id), preview: portraitPreview(p.id), group: p.group }));
+}
+
+/// A new worker's picture until someone picks another: one of the portraits.
+/// The seed is random, so hires spread across them and no name leaves the
+/// server.
 export function defaultWorkerPicture(seed: string): string {
-  return avatarLink('pixelbot', seed);
+  let x = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    x ^= seed.charCodeAt(i);
+    x = Math.imul(x, 16777619);
+  }
+  return portraitLink(PORTRAITS[(x >>> 0) % PORTRAITS.length].id);
 }
 
 /// The dark tile a drawn picture sits on in Slack, close to the console's own.

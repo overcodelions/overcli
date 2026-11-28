@@ -89,6 +89,8 @@ export interface CiDeps {
   /// Tell whoever answers for the worker. False: no one to tell.
   tell(workerId: string, text: string): Promise<boolean>;
   attach?(runId: string, name: string, body: string): void;
+  /// CI finished on a pushed commit, red or green: the coverage rule hangs off this.
+  settled?(w: CiWatch, verdict: CiVerdict): void;
   log(message: string): void;
   now?(): number;
 }
@@ -639,6 +641,12 @@ export class CiWatcher {
         await this.deps.tell(w.workerId, `*${w.workerName}*'s push to \`${w.branch}\` (${w.repo}) has had CI running for over 3 hours, so I stopped watching it. ${verdict.checks.find((c) => c.url)?.url ?? ''}`.trim());
       } else this.put(at);
       return;
+    }
+    // Finished, red or green.
+    try {
+      this.deps.settled?.(w, verdict);
+    } catch (err) {
+      this.deps.log(`After CI on ${w.repo} ${w.branch}: ${err instanceof Error ? err.message : String(err)}`);
     }
     if (verdict.state === 'passed') {
       this.put({ ...at, status: 'passed' });

@@ -613,6 +613,31 @@ export class AccessService {
     return { ok: true };
   }
 
+  /// Someone's own limit on workers that aren't theirs, per worker a month,
+  /// from People. Null: back to the org's. 0: no limit for them.
+  setOtherPeopleLimit(caller: OrgCaller, slackUserId: string, limitUSD: number | null): Result {
+    const denied = this.requireAdmin(caller);
+    if (denied) return { ok: false, error: denied };
+    if (!isSlackUserId(slackUserId)) return { ok: false, error: 'That person has no Slack member ID, so there is no limit to set.' };
+    if (limitUSD !== null && (!Number.isFinite(limitUSD) || limitUSD < 0)) return { ok: false, error: 'A limit is an amount of dollars, 0 or more.' };
+    this.deps.updateOrg((raw) => {
+      const limits = raw.otherPeopleLimits && typeof raw.otherPeopleLimits === 'object' ? { ...(raw.otherPeopleLimits as Record<string, number>) } : {};
+      if (limitUSD === null) delete limits[slackUserId];
+      else limits[slackUserId] = limitUSD;
+      if (Object.keys(limits).length) raw.otherPeopleLimits = limits;
+      else delete raw.otherPeopleLimits;
+    });
+    this.deps.record?.(
+      caller,
+      limitUSD === null
+        ? `Put ${slackUserId} back on the org's limit for workers that aren't theirs.`
+        : limitUSD === 0
+          ? `Took the limit off ${slackUserId} using workers that aren't theirs.`
+          : `Set ${slackUserId}'s limit on each worker that isn't theirs to $${limitUSD} a month.`,
+    );
+    return { ok: true };
+  }
+
   /// Change what someone can do, from People.
   setRole(caller: OrgCaller, slackUserId: string, role: PersonRole, allowanceUSD?: number): Result<{ role: PersonRole; note?: string }> {
     const denied = this.requireAdmin(caller);
@@ -644,6 +669,7 @@ export class AccessService {
         if (Array.isArray(raw[key])) raw[key] = (raw[key] as string[]).filter((x) => x !== slackUserId);
       }
       if (raw.allowances && typeof raw.allowances === 'object') delete (raw.allowances as Record<string, unknown>)[slackUserId];
+      if (raw.otherPeopleLimits && typeof raw.otherPeopleLimits === 'object') delete (raw.otherPeopleLimits as Record<string, unknown>)[slackUserId];
       if (raw.teams && typeof raw.teams === 'object') {
         for (const [team, members] of Object.entries(raw.teams as Record<string, unknown>)) {
           if (Array.isArray(members)) (raw.teams as Record<string, unknown>)[team] = members.filter((x) => x !== slackUserId);

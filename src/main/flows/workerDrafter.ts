@@ -15,6 +15,7 @@ import { parseMcpToolName } from '../../shared/flows/mcpTools';
 import type { Attachment, Backend } from '../../shared/types';
 import type { FlowModelDefaults } from '../../shared/modelCatalog';
 import type { Flow } from '../../shared/flows/schema';
+import { PORTRAITS } from '../../shared/flows/avatars';
 import {
   HIRE_INTERVIEW_MAX_ROUNDS,
   WORKER_CONTRACT_MAX_FLOWS,
@@ -88,6 +89,7 @@ function hireSystemPrompt(
     '  "name": "what you CALL this worker — a given name, one word, e.g. Nadia",',
     '  "tagline": "one line under the name — what this worker IS, e.g. \'the overcli innovator\' or \'watches CI and files the flakes\'",',
     '  "errandStarters": ["two or three one-off things the USER would plausibly ask this worker, in the user\'s own voice — e.g. \'what is stuck?\', \'recheck this morning\' — short, lowercase, no trailing period"],',
+    '  "portrait": "the id of the face that fits the persona you named, from PORTRAITS below",',
     '  "jobDescription": "the job, rewritten to be self-contained and explicit — the worker plans every shift from ONLY this text plus its own journal",',
     '  "cadence": { "kind": "daily", "time": "09:00", "days": [1, 2, 3, 4, 5] },',
     `  "maxItemsPerShift": ${Math.min(3, WORKER_MAX_ITEMS_PER_SHIFT)},`,
@@ -113,6 +115,11 @@ function hireSystemPrompt(
     '',
     'EXISTING FLOWS (pick flowId from these, or omit it and write flowRequest):',
     ...flowLines,
+    '',
+    'PORTRAITS (pick one id for "portrait"): give the persona a face that matches the name',
+    'you chose, so a name people read as a woman gets a woman and one read as a man gets a',
+    'man. A playful or robotic persona can take a cyberpunk or alien face. Vary age and style:',
+    ...PORTRAITS.map((p) => `  - ${p.id}: ${p.look}`),
     '',
     ...(connected
       ? [
@@ -555,6 +562,7 @@ function contractJson(c: WorkerContract): string {
       name: c.name,
       tagline: c.tagline,
       errandStarters: c.errandStarters,
+      ...(c.portrait ? { portrait: c.portrait } : {}),
       jobDescription: c.jobDescription,
       cadence: c.cadence,
       maxItemsPerShift: c.maxItemsPerShift,

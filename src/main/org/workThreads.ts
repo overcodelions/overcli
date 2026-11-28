@@ -6,7 +6,8 @@
 // Pure: the org service hands in what it has, so the joins are testable on
 // their own.
 
-import type { FlowRun } from '../../shared/flows/schema';
+import type { FlowArtifact, FlowRun } from '../../shared/flows/schema';
+import { stepActsOutside } from '../flows/stepEffect';
 import { flowRunTitle } from '../../shared/flows/schema';
 import { parseMcpToolName } from '../../shared/flows/mcpTools';
 import { FOLLOW_UP_NOTE, type Orchestration, type OrchestrationItem } from '../../shared/flows/orchestration';
@@ -205,6 +206,42 @@ function firstSentence(text: string, max = 220): string {
   return one.length > max ? `${one.slice(0, max - 1).replace(/\s+\S*$/, '')}…` : one;
 }
 
+type RunFile = FlowArtifact;
+
+/// The file a run's answer is in: its newest, unless that came from a step
+/// that took an earlier step's written report and acted on it outside the
+/// run (logged it to a tracker, posted it, sent it). Such a step's output
+/// records what it did with the answer ("Note logged", "No note was logged
+/// because nobody asked for one"), so the report it took is the answer, and
+/// that is what we follow back to. A drafted flow's delivery step is this
+/// shape by design: external, with the report it sends as its input. Acting
+/// outside is what the step is for (stepActsOutside), not what it could do:
+/// a step with bare Bash that writes up an earlier step's notes is still the
+/// one that answered.
+///
+/// Only written reports count both ways (markdown or text): a diff or a link
+/// a step produced is its work, never a note about someone else's. A step
+/// with nothing written to act on keeps its own output. `skip` leaves files
+/// out of the running (the lander's and the CI watcher's notes).
+export function answerArtifact(r: Pick<FlowRun, 'flowSnapshot' | 'artifacts'>, skip: (a: RunFile) => boolean = () => false): RunFile | undefined {
+  const files = Object.values(r.artifacts ?? {}).filter((a) => a && !skip(a));
+  const newest = (xs: RunFile[]) => [...xs].sort((a, b) => b.producedAt - a.producedAt)[0];
+  const written = (a: RunFile) => a.kind !== 'diff' && a.kind !== 'url';
+  const steps = r.flowSnapshot?.steps ?? [];
+  let at = newest(files);
+  const seen = new Set<string>();
+  while (at && written(at) && !seen.has(at.name)) {
+    seen.add(at.name);
+    const step = steps.find((s) => s.id === at!.producedByStepId);
+    if (!step || !stepActsOutside(step)) break;
+    const took = files.filter((a) => a.name !== at!.name && written(a) && (step.inputs ?? []).includes(a.name) && a.producedAt <= at!.producedAt);
+    const prior = newest(took);
+    if (!prior) break;
+    at = prior;
+  }
+  return at;
+}
+
 function threadRun(r: FlowRun, filed: ThreadInputs['filed']): ThreadRun {
   const steps = r.flowSnapshot.steps;
   const s = r.state;
@@ -237,7 +274,8 @@ function threadRun(r: FlowRun, filed: ThreadInputs['filed']): ThreadRun {
   const landedFile = r.artifacts?.[LANDED_ARTIFACT];
   // The CI watcher's note is attached after the run, so it would be the
   // newest file: it's the build's verdict (ci, below), not what the run found.
-  const artifact = Object.values(r.artifacts ?? {}).filter((a) => a.name !== LANDED_ARTIFACT && a.name !== 'ci.md').sort((a, b) => b.producedAt - a.producedAt)[0] ?? landedFile;
+  // A last step that only logged or sent the answer isn't it either.
+  const artifact = answerArtifact(r, (a) => a.name === LANDED_ARTIFACT || a.name === 'ci.md') ?? landedFile;
   const landed = landedFile && artifact !== landedFile ? summarize(landedFile.body, 160) : undefined;
   const pullRequests = landedFile ? pullRequestsIn(landedFile.body ?? '') : [];
   const endedAt = ended ? Math.max(r.createdAt, ...r.attempts.map((a) => a.endedAt ?? a.startedAt)) : undefined;

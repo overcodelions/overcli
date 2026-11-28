@@ -5,6 +5,10 @@ import { CONSOLE_JS } from './consoleAssets';
 // (it happened: reachView went with the function next to it) only shows up as
 // "x is not defined" on the page that calls it. This catches it here.
 describe('the console script', () => {
+  it('parses as JavaScript (an escape lost in the template string breaks the whole page)', () => {
+    expect(() => new Function(CONSOLE_JS)).not.toThrow();
+  });
+
   it('defines every view, card and helper it calls', () => {
     // Code only: drop string literals and comments so words in copy don't count.
     const code = CONSOLE_JS.replace(/\/\/[^\n]*/g, '').replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, "''");
@@ -524,5 +528,24 @@ describe('whose turn a thread is at', () => {
   it('reads the newest follow-up, and a question from a run still asks you', () => {
     const t = { at: 100, choices: ['Old'], reply: { at: 150 }, followUps: [{ at: 300, stage: 'deciding', choices: ['New'] }] };
     expect(turnOf(t, [{ startedAt: 200, state: 'question' }])).toEqual({ choices: [], asksYou: true, deciding: true });
+  });
+});
+
+describe('a report shown or copied without its output markers', () => {
+  const from = CONSOLE_JS.indexOf('function noOutputTags(');
+  const to = CONSOLE_JS.indexOf('function md(src)');
+  const noOutputTags = new Function(`${CONSOLE_JS.slice(from, to)}\nreturn noOutputTags;`)() as (s: string) => string;
+
+  it('keeps the text inside a marker and drops the marker', () => {
+    expect(noOutputTags('Done.\n\n<output name="diff"> No file changes. Same failure as before. </output>')).toBe('Done.\n\nNo file changes. Same failure as before.');
+  });
+
+  it('drops a self-closing pointer to a file, and the gap it leaves', () => {
+    expect(noOutputTags('Summary\n\n<output name="report" file="notes/report.md" />\n\n\nNext')).toBe('Summary\n\nNext');
+  });
+
+  it('leaves a code block that shows a marker as written', () => {
+    const src = 'Wrap it like this:\n```\n<output name="x">body</output>\n```';
+    expect(noOutputTags(src)).toBe(src);
   });
 });

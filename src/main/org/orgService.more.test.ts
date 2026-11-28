@@ -351,7 +351,7 @@ describe('admin views', () => {
     const h = harness({ roster: [worker('luke', { manager: { name: 'Pat', slackUserId: PAT } })], policy: { budgetAllowanceUSD: 100 } });
     expect(h.svc.people(pat).ok).toBe(false);
     const res = h.svc.people(admin);
-    expect(res.ok && res.people).toEqual([{ name: 'Pat', slackUserId: PAT, allowanceUSD: 100, role: 'Member', workers: 1, spentUSD: 5, lastSeen: NOW, devices: [] }]);
+    expect(res.ok && res.people).toEqual([{ name: 'Pat', slackUserId: PAT, allowanceUSD: 100, role: 'Member', workers: 1, spentUSD: 5, lastSeen: NOW, devices: [], usedOnOthersUSD: 0, usedOnOthers: [], otherLimitUSD: 100, ownOtherLimit: false }]);
   });
 
   it('keeps a decision log admins can read', () => {

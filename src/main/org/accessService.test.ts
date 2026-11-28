@@ -252,6 +252,19 @@ describe('rules from the console', () => {
     expect((h.raw().allowances as Record<string, number>)[PAT]).toBeUndefined();
   });
 
+  it('sets one person’s limit on others’ workers, including none, and clears it', () => {
+    const h = harness({});
+    expect(h.svc.setOtherPeopleLimit(pat, PAT, 300).ok).toBe(false);
+    expect(h.svc.setOtherPeopleLimit(admin, 'not an id', 5).ok).toBe(false);
+    expect(h.svc.setOtherPeopleLimit(admin, PAT, -1).ok).toBe(false);
+    expect(h.svc.setOtherPeopleLimit(admin, PAT, 300).ok).toBe(true);
+    expect(h.raw().otherPeopleLimits).toEqual({ [PAT]: 300 });
+    expect(h.svc.setOtherPeopleLimit(admin, PAT, 0).ok).toBe(true);
+    expect(h.raw().otherPeopleLimits).toEqual({ [PAT]: 0 });
+    expect(h.svc.setOtherPeopleLimit(admin, PAT, null).ok).toBe(true);
+    expect(h.raw().otherPeopleLimits).toBeUndefined();
+  });
+
   it('keeps the limit on people using someone else’s worker, including none', () => {
     const h = harness({});
     expect(h.svc.setRules(admin, { otherPeopleLimitUSD: 25 })).toMatchObject({ ok: true, rules: { otherPeopleLimitUSD: 25 } });

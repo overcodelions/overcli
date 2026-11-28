@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ORG_POLICY, otherPeopleLimit, parseOrgPolicy } from './policy';
-import { limitState, managerBudgets, paceFor, personSpendOn, usersByWorker, spendByDay, spendDayWindow } from './spendView';
+import { DEFAULT_ORG_POLICY, otherPeopleLimit, otherPeopleLimitFor, parseOrgPolicy } from './policy';
+import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, useOfOthers, usersByWorker, spendByDay, spendDayWindow } from './spendView';
 
 describe('who a worker’s month went on', () => {
   const asks = [
@@ -23,16 +23,16 @@ describe('who a worker’s month went on', () => {
 
   it('adds up each person’s asks, biggest first, and lists a team’s task apart', () => {
     expect(users.get('w')).toEqual([
-      { label: 'Pat', by: 'Pat', slackUserId: 'U0PAT', spentUSD: 20 },
-      { label: 'Sam', by: 'Sam', slackUserId: 'U0SAM', spentUSD: 12 },
-      { label: 'Launch Team, for Sam', by: 'Sam', slackUserId: 'U0SAM', spentUSD: 4 },
+      { label: 'Pat', by: 'Pat', slackUserId: 'U0PAT', spentUSD: 20, bySource: { console: 20 } },
+      { label: 'Sam', by: 'Sam', slackUserId: 'U0SAM', spentUSD: 12, bySource: { console: 12 } },
+      { label: 'Launch Team, for Sam', by: 'Sam', slackUserId: 'U0SAM', teamName: 'Launch Team', spentUSD: 4, bySource: { team: 4 } },
     ]);
   });
 
   it('leaves out what it can’t trace, which is what’s left of the total', () => {
     const traced = users.get('w')!.reduce((s, u) => s + u.spentUSD, 0);
     expect(traced).toBe(36);
-    expect(users.get('x')).toEqual([{ label: 'Launch Team, for someone', by: 'someone', spentUSD: 1 }]);
+    expect(users.get('x')).toEqual([{ label: 'Launch Team, for someone', by: 'someone', teamName: 'Launch Team', spentUSD: 1, bySource: { team: 1 } }]);
   });
 
   it('counts a person’s asks and team tasks together toward their limit', () => {
@@ -45,6 +45,67 @@ describe('who a worker’s month went on', () => {
     const two = usersByWorker([{ id: 'a', workerId: 'w', costUSD: 1, parentOrchestrationId: 'x' }, { id: 'b', workerId: 'w', costUSD: 2, parentOrchestrationId: 'y' }],
       [{ workerId: 'w', orchestrationId: 'x', by: 'Sam', slackUserId: 'U1' }, { workerId: 'w', orchestrationId: 'y', by: 'Sam', slackUserId: 'U2' }], []);
     expect(two.get('w')).toHaveLength(2);
+  });
+
+  it('splits a person’s spend by where they asked', () => {
+    const mixed = usersByWorker(
+      [{ id: 'a', workerId: 'w', costUSD: 9, parentOrchestrationId: 'x' }, { id: 'b', workerId: 'w', costUSD: 1, parentOrchestrationId: 'y' }],
+      [{ workerId: 'w', orchestrationId: 'x', by: 'Sam', slackUserId: 'U1', via: 'mcp' }, { workerId: 'w', orchestrationId: 'y', by: 'Sam', slackUserId: 'U1', via: 'slack' }],
+      [],
+    );
+    expect(mixed.get('w')).toEqual([{ label: 'Sam', by: 'Sam', slackUserId: 'U1', spentUSD: 10, bySource: { mcp: 9, slack: 1 } }]);
+  });
+});
+
+describe('where a run came from', () => {
+  const trace = runTracer(
+    [
+      { workerId: 'w', orchestrationId: 'o-mcp', by: 'Sam', slackUserId: 'U1', via: 'mcp' },
+      { workerId: 'w', orchestrationId: 'o-trig', by: 'A trigger', via: 'trigger' },
+      { workerId: 'w', orchestrationId: 'o-old', by: 'Pat' },
+    ],
+    [{ runId: 'r-team', teamName: 'Launch Team', by: 'Sam', slackUserId: 'U1' }],
+  );
+
+  it('follows the ask that launched it, else its team task, else nothing', () => {
+    expect(trace({ id: 'r1', parentOrchestrationId: 'o-mcp' })).toEqual({ source: 'mcp', by: 'Sam', slackUserId: 'U1' });
+    expect(trace({ id: 'r2', parentOrchestrationId: 'o-trig' }).source).toBe('trigger');
+    expect(trace({ id: 'r-team', parentOrchestrationId: 'o-mcp' })).toMatchObject({ source: 'team', teamName: 'Launch Team' });
+    expect(trace({ id: 'r3', parentOrchestrationId: 'from-a-schedule' })).toEqual({ source: 'other' });
+    expect(trace({})).toEqual({ source: 'other' });
+  });
+
+  it('counts an ask from before asks said where they came from as the console', () => {
+    expect(trace({ parentOrchestrationId: 'o-old' }).source).toBe('console');
+  });
+});
+
+describe('what people cost workers that aren’t theirs', () => {
+  const users = new Map([
+    ['triage', [
+      { label: 'Sam', by: 'Sam', slackUserId: 'U1', spentUSD: 101, bySource: { mcp: 95, slack: 6 } },
+      { label: 'Boss', by: 'Boss', slackUserId: 'UBOSS', spentUSD: 12, bySource: { console: 12 } },
+    ]],
+    ['ada', [{ label: 'Sam', by: 'Sam', slackUserId: 'U1', spentUSD: 14, bySource: { mcp: 14 } }]],
+    ['own', [{ label: 'Sam', by: 'Sam', slackUserId: 'U1', spentUSD: 50, bySource: { console: 50 } }]],
+    ['x', [{ label: 'Nobody', by: 'Nobody', spentUSD: 3, bySource: { console: 3 } }]],
+  ]);
+  const boss: Record<string, string> = { triage: 'UBOSS', ada: 'UBOSS', own: 'U1' };
+  const use = useOfOthers(users, (id) => boss[id]);
+
+  it('adds up each person across workers they don’t manage, biggest first', () => {
+    expect(use.get('U1')).toEqual({
+      totalUSD: 115,
+      workers: [
+        { workerId: 'triage', spentUSD: 101, bySource: { mcp: 95, slack: 6 } },
+        { workerId: 'ada', spentUSD: 14, bySource: { mcp: 14 } },
+      ],
+    });
+  });
+
+  it('leaves out a manager on their own workers, and anyone without a Slack id', () => {
+    expect(use.has('UBOSS')).toBe(false);
+    expect([...use.keys()]).toEqual(['U1']);
   });
 });
 
@@ -71,6 +132,16 @@ describe('the limit on a worker that isn’t yours', () => {
     expect(parseOrgPolicy({ otherPeopleLimitUSD: 0 }).policy.otherPeopleLimitUSD).toBe(0);
     expect(otherPeopleLimit(parseOrgPolicy({}).policy)).toBe(100);
     expect(parseOrgPolicy({ otherPeopleLimitUSD: 'lots' }).warnings.length).toBeGreaterThan(0);
+  });
+
+  it('takes someone’s own limit over the org’s, where 0 is none for them', () => {
+    const policy = parseOrgPolicy({ otherPeopleLimitUSD: 50, otherPeopleLimits: { U0AAAAAAA: 300, U0BBBBBBB: 0 } }).policy;
+    expect(otherPeopleLimitFor(policy, 'U0AAAAAAA')).toBe(300);
+    expect(otherPeopleLimitFor(policy, 'U0BBBBBBB')).toBeNull();
+    expect(otherPeopleLimitFor(policy, 'U0CCCCCCC')).toBe(50);
+    expect(otherPeopleLimitFor(policy)).toBe(50);
+    expect(otherPeopleLimitFor(DEFAULT_ORG_POLICY, 'U0AAAAAAA')).toBe(100);
+    expect(parseOrgPolicy({ otherPeopleLimits: { 'not-an-id': 5 } }).warnings.length).toBeGreaterThan(0);
   });
 });
 
@@ -134,6 +205,18 @@ describe('spendByDay', () => {
     );
     expect(days.map((d) => [d.date, d.totalUSD])).toEqual([['2026-11-01', 0], ['2026-11-02', 3], ['2026-11-03', 4]]);
     expect(days[1].byWorker).toEqual([{ workerId: 'a', costUSD: 2 }, { workerId: 'b', costUSD: 1 }]);
+  });
+
+  it('splits each day by where its runs came from, in a fixed order', () => {
+    const runs = [
+      { id: 'a', workerId: 'a', costUSD: 2, at: at('2026-11-02T10:00:00Z') },
+      { id: 'b', workerId: 'a', costUSD: 5, at: at('2026-11-02T11:00:00Z') },
+      { id: 'c', workerId: 'b', costUSD: 1, at: at('2026-11-02T12:00:00Z') },
+    ];
+    const src = { a: 'slack', b: 'mcp', c: 'slack' } as const;
+    const [day] = spendByDay(runs, '2026-11-02', '2026-11-02', 0, (r) => src[r.id as keyof typeof src]);
+    expect(day.bySource).toEqual([{ source: 'mcp', costUSD: 5 }, { source: 'slack', costUSD: 3 }]);
+    expect(spendByDay(runs, '2026-11-02', '2026-11-02', 0)[0].bySource).toEqual([{ source: 'other', costUSD: 8 }]);
   });
 
   it('leaves out runs outside the range', () => {

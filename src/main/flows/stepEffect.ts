@@ -129,3 +129,19 @@ export function stepsARunGrantCovers(steps: FlowStep[], stepId: string): string[
   const grant = { externalActionRunGrant: outside };
   return steps.slice(at + 1).filter((s) => resolveStepEffect(s) === 'external' && runGrantCovers(grant, s)).map((s) => s.id);
 }
+
+/// Whether a step is there to act outside its run, not merely able to: it
+/// is marked external or a shipper, its words ask for a push, a message or
+/// a service write it has a tool for, or it was granted a tool of a service
+/// that writes (a tracker's create, the server's notify). Bare Bash or a web
+/// fetch alone doesn't count, nor does naming no tools: those are external
+/// for safety (resolveStepEffect), but a step that only reads and writes up
+/// what it found looks the same way.
+export function stepActsOutside(
+  step: Pick<FlowStep, 'id' | 'role' | 'systemPromptOverride' | 'tools' | 'output' | 'effect'>,
+): boolean {
+  if (step.effect === 'external' || step.role === 'shipper') return true;
+  if (!(step.tools ?? []).length) return false;
+  const outside = stepOutsideTools(step);
+  return outside === null || outside.some((t) => t.startsWith('mcp__'));
+}

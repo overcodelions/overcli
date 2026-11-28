@@ -18,6 +18,7 @@ import {
   type WorkerVisibility,
 } from '@shared/flows/worker';
 import { managerFor, wouldCycle } from '@shared/flows/org';
+import { PortraitPicker } from './PortraitPicker';
 
 export interface WorkerOrgDraft {
   id?: UUID;
@@ -152,17 +153,18 @@ export function WorkerOrgFields({
         )}
       </div>
 
-      {org && (
-        <div>
-          <Label label="Avatar" hint="an https image — its face in Slack" />
-          <input
-            value={draft.avatarUrl ?? ''}
-            onChange={(e) => patch({ avatarUrl: e.target.value.trim() || undefined })}
-            placeholder="https://…"
-            className={INPUT + ' font-mono'}
-          />
+      <div>
+        <Label label="Avatar" hint="a portrait, or an https image — its face here and in Slack" />
+        <div className="mb-2">
+          <PortraitPicker value={draft.avatarUrl} onPick={(url) => patch({ avatarUrl: url })} />
         </div>
-      )}
+        <input
+          value={draft.avatarUrl ?? ''}
+          onChange={(e) => patch({ avatarUrl: e.target.value.trim() || undefined })}
+          placeholder="https://…"
+          className={INPUT + ' font-mono'}
+        />
+      </div>
     </div>
   );
 }

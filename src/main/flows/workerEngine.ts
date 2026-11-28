@@ -30,6 +30,7 @@ import { readConnectors, whatItChanges, type StepTools } from '../../shared/flow
 import { knownMcpTools } from './mcpToolCache';
 import { effectiveScopes, scopeDenies, type ToolScopes } from '../../shared/flows/toolScope';
 import { randomUUID } from 'node:crypto';
+import { defaultWorkerPicture } from '../../shared/flows/avatars';
 import fs from 'node:fs';
 import { log } from '../diagnostics';
 
@@ -1072,6 +1073,9 @@ export class WorkerEngine {
     for (const key of ['manager', 'reportsTo', 'visibility', 'avatarUrl'] as const) {
       if (input[key] === undefined) delete candidate[key];
     }
+    // A new hire gets a portrait until someone picks another. An edit that
+    // clears the picture keeps it cleared: that is a choice of initials.
+    if (!existing && !candidate.avatarUrl) candidate.avatarUrl = defaultWorkerPicture(randomUUID());
     if (candidate.manager) {
       const slackUserId = candidate.manager.slackUserId?.trim();
       candidate.manager = { name: candidate.manager.name.trim(), ...(slackUserId ? { slackUserId } : {}) };

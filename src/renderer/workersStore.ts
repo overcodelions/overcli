@@ -13,6 +13,7 @@ import { useTeamsStore } from './teamsStore';
 import type { Attachment, Backend, UUID } from '@shared/types';
 import { flowProjectPath, type Flow } from '@shared/flows/schema';
 import { hireAnswerText, moveInRoster, placeInRoster, type WorkerManager, type WorkerVisibility } from '@shared/flows/worker';
+import { portraitLink } from '@shared/flows/avatars';
 import { renameIfTaken, takenWorkerNames } from '@shared/flows/team';
 import { isEverydayProject } from '@shared/everydayProjects';
 import { allocateTreasury, fundingFor, type Treasury, type TreasuryAllocation } from '@shared/flows/treasury';
@@ -655,6 +656,8 @@ export function draftFromContract(
     name: contract.name,
     tagline: contract.tagline ?? '',
     errandStarters: contract.errandStarters,
+    // The face the drafter gave it; none, and the engine picks one at hire.
+    ...(contract.portrait ? { avatarUrl: portraitLink(contract.portrait) } : {}),
     jobDescription: contract.jobDescription,
     projectPath,
     cadence: structuredClone(contract.cadence),

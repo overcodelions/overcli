@@ -14,11 +14,17 @@
 //     A ladder, drawn as one.
 //   - LIVENESS — a pulse while the worker is mid-turn, and a flattened, faded
 //     face when it is paused. An employee on leave should look like one.
+//
+// A worker with a picture (`avatarUrl`) shows it inside the ring, on its own
+// colour: the portraits have see-through backgrounds, so the colour is still
+// what tells two workers apart. At `xs` a face is a smudge, so initials stay.
 
 import { useMemo } from 'react';
 
 import { useWorkersStore } from '../../workersStore';
 import type { Worker, WorkerTrustLevel } from '@shared/flows/worker';
+import { portraitOf, portraitPreview } from '@shared/flows/avatars';
+import { usePicture } from './org/orgTabStore';
 import { TRUST_LABEL } from './WorkerRowParts';
 import { workerColorFor, workerColorMap } from './workerPalette';
 
@@ -52,7 +58,7 @@ export function WorkerAvatar({
   live = false,
   untitled = false,
 }: {
-  worker: Pick<Worker, 'id' | 'name' | 'trust' | 'enabled'>;
+  worker: Pick<Worker, 'id' | 'name' | 'trust' | 'enabled'> & { avatarUrl?: string };
   size?: AvatarSize;
   live?: boolean;
   /// Leave the tooltip to the caller — the rail's face button carries a
@@ -63,6 +69,10 @@ export function WorkerAvatar({
   const tint = workerColorFor(colors, worker.id);
   const dim = SIZE[size];
   const paused = !worker.enabled;
+  // A portrait's small copy is enough below `lg`; anything else as saved.
+  const portrait = portraitOf(worker.avatarUrl);
+  const pictureUrl = size === 'xs' ? undefined : portrait && size !== 'lg' ? portraitPreview(portrait) : worker.avatarUrl;
+  const picture = usePicture(pictureUrl);
 
   return (
     <span
@@ -77,18 +87,29 @@ export function WorkerAvatar({
         />
       )}
       <span
-        className={`relative flex ${dim.box} items-center justify-center rounded-full font-semibold ${dim.text}`}
+        className={`relative flex ${dim.box} items-center justify-center overflow-hidden rounded-full font-semibold ${dim.text}`}
         style={{
           // A paused worker is drawn hollow: the face is still theirs, but it
           // is not filled in, the way a chair is still someone's chair.
           background: paused
             ? 'transparent'
-            : `color-mix(in srgb, ${tint} 22%, var(--c-card-bg))`,
+            : `color-mix(in srgb, ${tint} ${picture ? 32 : 22}%, var(--c-card-bg))`,
           color: paused ? `color-mix(in srgb, ${tint} 55%, var(--c-ink-faint))` : tint,
           ...ringStyle(worker.trust, tint, dim.ring, paused),
         }}
       >
-        {workerInitials(worker.name)}
+        {picture ? (
+          <img
+            src={picture}
+            alt=""
+            draggable={false}
+            className="h-full w-full object-cover"
+            // Paused: the face fades the way the initials do.
+            style={paused ? { filter: 'grayscale(1)', opacity: 0.45 } : undefined}
+          />
+        ) : (
+          workerInitials(worker.name)
+        )}
       </span>
     </span>
   );

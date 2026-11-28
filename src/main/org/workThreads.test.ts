@@ -4,7 +4,7 @@ import { FOLLOW_UP_NOTE, type Orchestration } from '../../shared/flows/orchestra
 import { TRIGGER_STARTS } from './askPreface';
 import type { WorkerJournalEntry } from '../../shared/flows/worker';
 import type { AskRecord } from './orgStores';
-import { askedWords, buildThreads, nowLine, summarize, type ThreadInputs } from './workThreads';
+import { answerArtifact, askedWords, buildThreads, nowLine, summarize, type ThreadInputs } from './workThreads';
 
 const NOW = 10_000_000;
 const steps = [{ id: 'capture' }, { id: 'compare' }];
@@ -223,6 +223,48 @@ describe('work threads', () => {
       landed: 'Nothing to push: no repo changed.',
     });
     expect(t[0].runs[0].pullRequests).toBeUndefined();
+  });
+
+  describe('which file is the answer', () => {
+    const answerStep = { id: 'explore-and-answer', role: 'researcher', inputs: ['user_prompt'], tools: ['Read', 'Grep', 'Bash'], output: 'answer.md' };
+    const noteStep = { id: 'log-insight', role: 'custom', inputs: ['user_prompt', 'answer.md'], tools: ['Read', 'mcp__acme-tracker__create_note'], output: 'insight.md', systemPromptOverride: 'If the user asked, add a note to the tracker.' };
+    const file = (name: string, step: string, at: number, body: string, kind = 'markdown') => ({ name, kind, body, producedByStepId: step, producedAt: at });
+    const answer = file('answer.md', 'explore-and-answer', 100_000, '# How exports work\n\nExports run nightly from the acme-api queue, one file per account.');
+    const note = file('insight.md', 'log-insight', 120_000, '**Tracker note:** not logged\n\nNo note was logged because the user did not ask for one.');
+    const withSteps = (stepList: unknown[], artifacts: Record<string, unknown>) =>
+      ({ flowSnapshot: { steps: stepList }, artifacts }) as unknown as FlowRun;
+
+    it('passes over a last step that only logged, or chose not to log, the answer', () => {
+      expect(answerArtifact(withSteps([answerStep, noteStep], { 'answer.md': answer, 'insight.md': note }))?.name).toBe('answer.md');
+      const r = run('r1', { kind: 'done', success: true } as FlowRun['state'], 3_000, { flowSnapshot: { name: 'Ask', steps: [answerStep, noteStep] }, artifacts: { 'answer.md': answer, 'insight.md': note } } as unknown as Partial<FlowRun>);
+      const t = buildThreads(input({ runs: [r] }));
+      expect(t[0].runs[0]).toMatchObject({ result: { name: 'answer.md' }, summary: 'Exports run nightly from the acme-api queue, one file per account.' });
+    });
+
+    it('follows a chain of such steps back to the report they all acted on', () => {
+      const send = { id: 'tell-the-channel', role: 'custom', inputs: ['insight.md'], tools: ['Read'], effect: 'external', output: 'sent.md' };
+      const sent = file('sent.md', 'tell-the-channel', 130_000, 'Sent to #acme-product.');
+      expect(answerArtifact(withSteps([answerStep, { ...noteStep, effect: 'external' }, send], { 'answer.md': answer, 'insight.md': note, 'sent.md': sent }))?.name).toBe('answer.md');
+    });
+
+    it('keeps the newest when the last step wrote the answer up itself, even with bare Bash', () => {
+      const gather = { id: 'gather', role: 'researcher', inputs: ['user_prompt'], tools: ['Read', 'Bash'], output: 'notes.md' };
+      const writeUp = { id: 'write-up', role: 'custom', inputs: ['notes.md'], tools: ['Read', 'Bash'], output: 'answer.md' };
+      const notes = file('notes.md', 'gather', 90_000, 'raw notes');
+      expect(answerArtifact(withSteps([gather, writeUp], { 'notes.md': notes, 'answer.md': answer }))?.name).toBe('answer.md');
+    });
+
+    it('keeps a step’s own output when it had nothing written to act on, or made a diff or a link', () => {
+      const lone = { ...noteStep, inputs: ['user_prompt'] };
+      expect(answerArtifact(withSteps([answerStep, lone], { 'answer.md': answer, 'insight.md': note }))?.name).toBe('insight.md');
+      const ship = { id: 'open-pr', role: 'shipper', inputs: ['answer.md'], tools: ['Bash'], output: 'pr_url' };
+      const link = file('pr_url', 'open-pr', 130_000, 'https://github.com/acme/acme-api/pull/7', 'url');
+      expect(answerArtifact(withSteps([answerStep, ship], { 'answer.md': answer, pr_url: link }))?.name).toBe('pr_url');
+    });
+
+    it('leaves out the files it is told to', () => {
+      expect(answerArtifact(withSteps([answerStep], { 'answer.md': answer, 'ci.md': file('ci.md', 'ci', 200_000, 'Passed') }), (a) => a.name === 'ci.md')?.name).toBe('answer.md');
+    });
   });
 
   it('carries the pull requests a run opened', () => {

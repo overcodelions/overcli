@@ -74,7 +74,8 @@ import { setWebReadsTrusted } from '../main/flows/trustedCommands';
 import { loadOrgPolicy, orgDir, fileHandbook, jsonOrgStore } from '../main/org/orgStores';
 import { CiWatcher, continueBranchOf, readFailure, type CiWatch } from '../main/org/ciWatch';
 import { continueBranchFor } from '../main/org/continueBranch';
-import { findOpenPullRequest, openPullRequest } from '../main/org/prOpen';
+import { findOpenPullRequest, openPullRequest, raiseToHighRisk } from '../main/org/prOpen';
+import { PrGate, coverageTooLow, riskLabel, riskNote, riskOf, type PrOwners } from '../main/org/prGate';
 import { gitHostOf, prTargetOf, prTargetsOf, repliesCallAllowed, repliesFlowId, repliesFlowYaml, repliesPrompt } from '../main/org/prReplies';
 import type { PrTarget } from '../shared/flows/orchestration';
 import { PrWatcher, prHostFor, type PrWatchState } from '../main/org/prWatch';
@@ -841,6 +842,16 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     frontDoor.adopt(res.data.channel, res.data.ts, { id: w.id, name: w.name });
     return true;
   };
+  // The open pull request limits (Repos → Pull requests): which worker opened
+  // which, since the host only knows the server's token opened them all.
+  const prGate = new PrGate({
+    limits: () => org.prLimits(),
+    store: jsonOrgStore<PrOwners>('pr-owners.json', () => ({ owned: [] })),
+    host: (repo) => prHostFor(repo, { env: (n) => process.env[n] }),
+    repos: connectedRepos,
+    branchPrefix: () => Store.load().settings.agentBranchPrefix || 'agent/',
+    log: (message) => log('info', 'org.prs', message),
+  });
   const ci = new CiWatcher({
     store: jsonOrgStore<{ watches: CiWatch[] }>('ci-watches.json', () => ({ watches: [] })),
     repo: (name) => connectedRepos().find((r) => r.name === name),
@@ -850,6 +861,17 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     tail: (args) => tailRun(args),
     tell: tellManager,
     attach: (runId, name, body) => void flowRuntime.attachArtifact(runId, name, body),
+    // Low coverage on the lines a pull request changes raises it to high
+    // risk, once per pull request (Repos → Pull requests). Never lowered.
+    settled: (w, verdict) => {
+      const why = w.prUrl ? coverageTooLow(verdict.checks, org.coverageRule()) : null;
+      const repo = connectedRepos().find((r) => r.name === w.repo);
+      if (!why || !repo || !w.prUrl || !prGate.markRaised(w.prUrl)) return;
+      const prUrl = w.prUrl;
+      void raiseToHighRisk(repo, prUrl, why, { env: (n) => process.env[n] }).then((res) => {
+        log('info', 'org.prs', res.ok ? `Raised ${prUrl} to high risk: ${why}.` : `Couldn't raise ${prUrl} to high risk: ${res.error}`);
+      });
+    },
     log: (message) => log('info', 'org.ci', message),
   });
   ci.start();
@@ -910,10 +932,25 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     log: (message) => options.onNotify?.({ title: 'Push', body: message }),
     branchPrefix: () => Store.load().settings.agentBranchPrefix || 'agent/',
     // The pull request itself, as a draft unless the Repos page says otherwise.
-    openPr: async (repo, branch, title, body) => {
+    // Held back when a worker or repo is at its open pull request limit, unless
+    // this branch's is already open. Labelled with its risk tier when risk paths are set.
+    openPr: async (repo, branch, title, body, ctx) => {
       const mode = org.prMode();
       if (mode === 'link') return null;
-      const opened = await openPullRequest(repo, { branch, title, body, draft: mode === 'draft' }, { env: (n) => process.env[n] });
+      const env = (n: string) => process.env[n];
+      const held = await prGate.held(repo, ctx?.workerId);
+      if (held) {
+        const already = await findOpenPullRequest(repo, branch, { env });
+        if (already) return { url: already, draft: mode === 'draft', existed: true as const };
+        return { held };
+      }
+      const risk = riskOf(ctx?.files, org.riskRules());
+      const opened = await openPullRequest(
+        repo,
+        { branch, title, body: risk ? `${body}${body ? '\n\n' : ''}${riskNote(risk)}` : body, draft: mode === 'draft', ...(risk ? { labels: [riskLabel(risk.tier)] } : {}) },
+        { env },
+      );
+      if (opened.ok && !opened.existed) prGate.record(repo, branch, ctx?.workerId);
       return opened.ok ? { url: opened.url, draft: mode === 'draft', ...(opened.existed ? { existed: true as const } : {}) } : { error: opened.error };
     },
     onNothing: (run, landed) => void watchCi(run, landed).catch((err: unknown) => log('warn', 'org.ci', `Couldn't check the CI fix: ${String(err)}`)),
@@ -926,13 +963,25 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
       if (w && host && run.continues && !run.flowId.startsWith('org-ticket-') && !run.flowId.startsWith('org-pr-replies-') && landed.some((l) => l.updated)) {
         void replyOnPr(w.id, host, run, landed).catch((err: unknown) => log('warn', 'org.repos', `Couldn't start the pull request replies: ${String(err)}`));
       }
+      // Held back by an open pull request limit: its manager hears, with the
+      // link to open it by hand, since nothing opens it later on its own.
+      const held = landed.filter((l) => l.prHeld && l.branch);
+      if (w && held.length) {
+        const lines = held.map((l) => `*${w.name}* pushed \`${l.branch}\` (${l.repo}) for _${flowRunTitle(run)}_ but didn't open its pull request: ${l.prHeld}.${l.url ? ` To open it yourself: ${l.url}` : ''}`);
+        const text = `${lines.join('\n')}\nAs its open pull requests merge or close, its next ones open as usual.`;
+        void tellManager(w.id, text).then((told) => {
+          if (!told) log('info', 'org.prs', `Couldn't tell ${w.name}'s manager about a held-back pull request (no Slack bot or manager).`);
+        });
+      }
       const ticket = ticketOf(run);
       const server = trackerOf(w?.mcpServers);
       if (!w || !ticket || !server || run.flowId.startsWith('org-ticket-')) return;
       // Only a pull request opened just now is news to the ticket: commits
       // added to one already open (a CI fix, a follow-up) were told when it
       // opened, and telling again is a second comment saying the same.
-      if (!landed.some((l) => l.branch && !l.error && !l.skipped && !l.updated && !l.existed)) return;
+      // Nor one held back by a limit: there's no pull request yet, so the
+      // ticket mustn't move to review.
+      if (!landed.some((l) => l.branch && !l.error && !l.skipped && !l.updated && !l.existed && !l.prHeld)) return;
       const flow = parseFlowYaml({ yaml: ticketFlowYaml(server), id: ticketFlowId(server), source: 'user', filePath: '' });
       const saved = flow ? saveFlow({ flow, target: 'user' }) : { ok: false as const, error: 'the flow did not parse' };
       if (!flow || !saved.ok) return log('warn', 'org.repos', `Couldn't set up the ticket update for ${ticket}: ${saved.ok ? '' : saved.error}`);

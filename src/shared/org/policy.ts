@@ -62,6 +62,9 @@ export interface OrgPolicy {
   /// worker: their asks stop there, and they're warned at `alertAtPercent`.
   /// Absent: $100 (`otherPeopleLimit`). 0: no limit.
   otherPeopleLimitUSD?: number;
+  /// Per-person limits that override `otherPeopleLimitUSD`, by Slack id.
+  /// 0: no limit for them.
+  otherPeopleLimits?: Record<string, number>;
   /// Per-person allowances that override `budgetAllowanceUSD`.
   allowances: Record<string, number>;
   /// Who decides hires over an allowance. Empty falls back to the admins.
@@ -230,6 +233,13 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
       else warnings.push(`allowances: "${id}" needs a Slack member id and a dollar amount.`);
     }
   }
+  const otherPeopleLimits: Record<string, number> = {};
+  if (r.otherPeopleLimits && typeof r.otherPeopleLimits === 'object') {
+    for (const [id, v] of Object.entries(r.otherPeopleLimits as Record<string, unknown>)) {
+      if (isSlackUserId(id) && typeof v === 'number' && Number.isFinite(v) && v >= 0) otherPeopleLimits[id] = v;
+      else warnings.push(`otherPeopleLimits: "${id}" needs a Slack member id and a dollar amount.`);
+    }
+  }
   const teams: Record<string, string[]> = {};
   if (r.teams && typeof r.teams === 'object') {
     for (const [name, members] of Object.entries(r.teams as Record<string, unknown>)) {
@@ -361,6 +371,7 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
       hirers,
       budgetAllowanceUSD: num('budgetAllowanceUSD', 0),
       ...(r.otherPeopleLimitUSD !== undefined ? { otherPeopleLimitUSD: num('otherPeopleLimitUSD', DEFAULT_OTHER_PEOPLE_LIMIT_USD) } : {}),
+      ...(Object.keys(otherPeopleLimits).length ? { otherPeopleLimits } : {}),
       allowances,
       approvers: ids('approvers'),
       teams,
@@ -547,6 +558,14 @@ const DEFAULT_OTHER_PEOPLE_LIMIT_USD = 100;
 export function otherPeopleLimit(policy: Pick<OrgPolicy, 'otherPeopleLimitUSD'>): number | null {
   const v = policy.otherPeopleLimitUSD ?? DEFAULT_OTHER_PEOPLE_LIMIT_USD;
   return v > 0 ? v : null;
+}
+
+/// The limit on one person using a worker that isn't theirs: their own, else
+/// the org's. Null: none.
+export function otherPeopleLimitFor(policy: Pick<OrgPolicy, 'otherPeopleLimitUSD' | 'otherPeopleLimits'>, slackUserId?: string): number | null {
+  const own = slackUserId ? policy.otherPeopleLimits?.[slackUserId] : undefined;
+  if (own !== undefined) return own > 0 ? own : null;
+  return otherPeopleLimit(policy);
 }
 
 export function allowanceFor(policy: OrgPolicy, slackUserId: string): number {
