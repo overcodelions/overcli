@@ -1,7 +1,7 @@
 {
   "name": "@overcodelions/overcli",
   "productName": "Overcli",
-  "version": "0.27.5",
+  "version": "0.28.0",
   "publishConfig": {
     "registry": "https://npm.pkg.github.com",
     "access": "restricted"
@@ -142,7 +142,11 @@
             "CFBundleTypeName": "Any file",
             "CFBundleTypeRole": "Editor",
             "LSHandlerRank": "Alternate",
-            "LSItemContentTypes": ["public.data", "public.content", "public.item"]
+            "LSItemContentTypes": [
+              "public.data",
+              "public.content",
+              "public.item"
+            ]
           }
         ]
       }

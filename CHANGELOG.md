@@ -4,6 +4,21 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-11-28
+
+### Added
+- **Spend by where it came from.** Reports split spend by MCP, Slack, console, triggers and teams: spend by day is a stacked chart with a legend, a split in its tooltip and a "From" column in its table. By worker is a sortable table (spent, share of budget, pace) with each worker's sources and users, and a row opens the split by person. Untraced spend says what it is. (#1286)
+- **What people cost workers that aren't theirs.** People has an "On others' workers" column, and an admin can give someone their own limit on each such worker: blank for the org's, 0 for none. An ask stopped at the limit goes on the decision log. (#1287)
+- **Open pull request limits.** Repos → Pull requests caps how many pull requests workers have open, per worker and per repo. At the limit the branch is still pushed but the pull request isn't opened: the run says why, leaves the link, and the worker's manager is told. A held pull request doesn't move its ticket to review. (#1288)
+- **Risk labels on pull requests.** High- and low-risk file patterns label each new pull request `risk: high`, `risk: medium` or `risk: low`, with the reason in its description (a title tag on Bitbucket). An optional coverage rule raises a pull request to high risk, once, when CI reports low coverage on its changed lines. (#1289)
+- **Portraits for workers.** 30 portraits (people, cyberpunk, aliens) are workers' faces. A new hire gets one, the drafter picks one that fits the persona it named, the offer shows it, and "Pick one for me" chooses from them. The desktop app has a portrait picker and shows the picture inside the trust ring. (#1290)
+- **A team's members, fanned out.** A team without its own picture shows up to four members like a hand of cards, with whoever is working lifted out, and posts to Slack as its first member with a picture. (#1291)
+
+### Fixed
+- **A run's answer is the report, not a note about logging it.** When the last step only logs or sends the answer, the conversation shows the report it acted on. `<output>` markers are no longer shown or copied, Copy takes the full report, and each step's output and activity can be copied. (#1292)
+- **The console no longer shows the load balancer's 502 page as a JSON error.** The server keeps idle connections longer than the load balancer does, and the console retries a read once on an HTML reply. (#1283)
+- **"Needs a look" no longer repeats in the worker header** on each live update. (#1284)
+
 ## [0.27.5] - 2026-11-27
 
 ### Added
@@ -1579,7 +1594,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.27.5...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.0...HEAD
+[0.28.0]: https://github.com/overcodelions/overcli/compare/v0.27.5...v0.28.0
 [0.27.5]: https://github.com/overcodelions/overcli/compare/v0.27.4...v0.27.5
 [0.27.4]: https://github.com/overcodelions/overcli/compare/v0.27.3...v0.27.4
 [0.27.3]: https://github.com/overcodelions/overcli/compare/v0.27.2...v0.27.3
