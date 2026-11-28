@@ -197,9 +197,9 @@ export function workerRunCostsSince(sinceMs: number): Array<{ id: string; worker
 
 /// Each worker run's cost and when it finished, for runs that ended in
 /// [fromMs, toMs): the spend-by-day chart.
-export function workerRunCostsBetween(fromMs: number, toMs: number): Array<{ workerId: string; costUSD: number; at: number }> {
+export function workerRunCostsBetween(fromMs: number, toMs: number): Array<{ id: string; workerId: string; costUSD: number; at: number; parentOrchestrationId?: string }> {
   return loadRunSummaries().flatMap((s) =>
-    s.workerId && s.terminalAt >= fromMs && s.terminalAt < toMs ? [{ workerId: s.workerId, costUSD: s.costUSD, at: s.terminalAt }] : [],
+    s.workerId && s.terminalAt >= fromMs && s.terminalAt < toMs ? [{ id: s.id, workerId: s.workerId, costUSD: s.costUSD, at: s.terminalAt, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) }] : [],
   );
 }
 

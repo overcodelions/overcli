@@ -1612,6 +1612,16 @@ label.field > input, label.field > select, label.field > textarea { font-weight:
 .avatar.xl { width: 64px; height: 64px; font-size: 22px; }
 .avatar.pic { background: var(--panel-2); overflow: hidden; border-radius: 22%; }
 .avatar.pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* A team's members, fanned like a hand of cards (teamFace). */
+.fan { position: relative; flex: none; display: inline-block; --w: 30px; --gap: 9px; width: calc(var(--w) * 1.9); height: calc(var(--w) * 1.42); }
+.fan.l { --w: 40px; --gap: 12px; }
+.fan.xl { --w: 54px; --gap: 16px; }
+.fan .fcard { position: absolute; left: 50%; bottom: 0; width: var(--w); height: calc(var(--w) * 1.3); margin-left: calc(var(--w) / -2); border-radius: calc(var(--w) * 0.22); overflow: hidden; display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 650; font-size: calc(var(--w) * 0.34); border: 2px solid var(--panel); box-shadow: 0 2px 6px rgb(0 0 0 / 0.22); transform-origin: 50% 100%; transform: translateX(calc(var(--i) * var(--gap))) rotate(var(--r)); transition: transform 0.18s ease, box-shadow 0.18s ease; }
+.fan .fcard img { width: 100%; height: 100%; object-fit: cover; object-position: 50% 12%; display: block; }
+.fan .fcard.working { transform: translateX(calc(var(--i) * var(--gap))) translateY(-5px) rotate(var(--r)); box-shadow: 0 0 0 2px var(--go), 0 4px 10px rgb(0 0 0 / 0.25); }
+.fan:hover .fcard, .tmcard:hover .fan .fcard, .tmcard:focus-visible .fan .fcard { transform: translateX(calc(var(--i) * var(--gap) * 1.6)) rotate(calc(var(--r) * 1.5)); }
+.fan .fmore { position: absolute; right: -8px; bottom: -4px; z-index: 20; font-size: 10.5px; font-weight: 650; line-height: 1.4; padding: 0 5px; border-radius: 999px; background: var(--panel-2); color: var(--ink); border: 1px solid var(--line-2); }
+@media (prefers-reduced-motion: reduce) { .fan .fcard { transition: none; } }
 .picgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 8px; max-height: 420px; overflow-y: auto; }
 .picgrid button { border: 2px solid transparent; border-radius: 26%; padding: 2px; background: none; cursor: pointer; justify-self: center; }
 .picgrid button:hover, .picgrid button[aria-pressed="true"] { border-color: var(--go); }
@@ -1619,6 +1629,14 @@ label.field > input, label.field > select, label.field > textarea { font-weight:
 .tone { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--panel); box-shadow: 0 0 0 1px var(--line); cursor: pointer; padding: 0; }
 .tone[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--go); }
 .picgrid img { width: 44px; height: 44px; border-radius: 22%; display: block; background: var(--panel-2); }
+/* Portraits: shown on the worker's own tint, a little larger, as they will look. */
+.picgrid.portraits { grid-template-columns: repeat(auto-fill, minmax(64px, 1fr)); }
+.picgrid.portraits img { width: 56px; height: 56px; border-radius: 50%; background: var(--tint, var(--panel-2)); }
+.picgrid .picgroup { grid-column: 1 / -1; font-size: 12px; font-weight: 600; color: var(--muted); margin-top: 4px; }
+.picgrid .picgroup:first-child { margin-top: 0; }
+/* The picture as picked, big enough to judge a face. */
+.avatar.xxl { width: 112px; height: 112px; font-size: 38px; }
+.avatar.pic.xxl { border-radius: 24%; box-shadow: 0 6px 18px rgb(0 0 0 / 0.28); }
 /* Changing a picture is rare: the picker stays shut until asked for. */
 .picpanel { display: flex; flex-direction: column; gap: 12px; max-width: 640px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--panel-2); }
 .picpanel details > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
@@ -1640,8 +1658,23 @@ label.field > input, label.field > select, label.field > textarea { font-weight:
 .sd-plot:focus-visible { outline: 2px solid var(--go); outline-offset: 6px; border-radius: 4px; }
 .sd-col { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; height: 100%; display: flex; align-items: flex-end; border-radius: 4px 4px 0 0; }
 .sd-col.on { background: var(--go-soft); }
-.sd-bar { display: block; width: 100%; max-width: 28px; margin: 0 auto; background: var(--go); border-radius: 4px 4px 0 0; }
+.sd-bar { display: flex; flex-direction: column-reverse; width: 100%; max-width: 28px; margin: 0 auto; background: var(--go); border-radius: 4px 4px 0 0; overflow: hidden; }
+.sd-bar > i { display: block; flex: none; width: 100%; }
 .sd-plot.dense .sd-bar { border-radius: 2px 2px 0 0; }
+.sd-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 10px 0 0; font-size: 12.5px; color: var(--muted); }
+.sd-legend span { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.sd-key { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.sp-src { display: flex; width: 140px; height: 8px; border-radius: 4px; overflow: hidden; background: var(--panel-2); }
+.sp-src.wide { width: 180px; }
+.sp-src > i { display: block; flex: none; height: 100%; }
+.sp-of { display: flex; align-items: center; gap: 8px; }
+.sp-of .meter { width: 110px; flex: none; }
+.sp-of .faint { font-size: 12px; }
+table.data td.sp-hot { color: var(--need); font-weight: 600; }
+table.data td.sp-users { white-space: normal; min-width: 200px; max-width: 360px; font-size: 13px; color: var(--muted); }
+table.sp-split { border-collapse: collapse; font-size: 13px; }
+table.sp-split td { padding: 4px 16px 4px 0; border: 0; white-space: nowrap; vertical-align: middle; }
+table.sp-split td.r { text-align: right; font-family: var(--mono); font-size: 12.5px; }
 .sd-plot.hovering .sd-col:not(.on) .sd-bar { opacity: 0.55; }
 .sd-grid { position: absolute; left: 0; right: 0; height: 0; border-top: 1px dashed var(--line); pointer-events: none; }
 .sd-ylab { position: absolute; left: -52px; width: 44px; text-align: right; font-size: 11.5px; color: var(--faint); transform: translateY(-50%); pointer-events: none; }
@@ -3134,7 +3167,12 @@ export const CONSOLE_JS = String.raw`
   var PICTURES = {};
   function notePictures(path, x) {
     var one = function (w) { if (w && typeof w.id === 'string' && typeof w.name === 'string' && 'tagline' in w) { if (w.avatarUrl) PICTURES[w.id] = w.avatarUrl; else delete PICTURES[w.id]; } };
-    var team = function (t) { if (t && typeof t.id === 'string' && Array.isArray(t.members)) { if (t.avatarUrl) PICTURES[t.id] = t.avatarUrl; else delete PICTURES[t.id]; } };
+    var team = function (t) {
+      if (!t || typeof t.id !== 'string' || !Array.isArray(t.members)) return;
+      if (t.avatarUrl) PICTURES[t.id] = t.avatarUrl; else delete PICTURES[t.id];
+      // Its members' faces come with it, for the fan.
+      t.members.forEach(function (m) { if (m && typeof m.workerId === 'string' && m.avatarUrl) PICTURES[m.workerId] = m.avatarUrl; });
+    };
     if (/^\/api\/workers(\?|$)/.test(path) && Array.isArray(x)) x.forEach(one);
     else if (/^\/api\/teams(\?|$)/.test(path) && Array.isArray(x)) x.forEach(team);
     else if (x && x.worker) one(x.worker);
@@ -3145,9 +3183,33 @@ export const CONSOLE_JS = String.raw`
   function initials(name) { var p = String(name || '?').trim().split(/\s+/); return ((p[0] || '?')[0] + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase(); }
   // FNV-1a, so ids that differ in a few characters still land far apart.
   function hue(s) { var x = 2166136261; for (var i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0) % 360; }
+  // A picture sits on a pale tint of its owner's colour: the portraits are
+  // see-through, so the colour still tells two faces apart.
+  function picTint(seed, name) { return 'hsl(' + hue(seed + name) + ' 50% 74%)'; }
   function avatar(seed, name, size) {
-    if (PICTURES[seed]) return h('span', { class: 'avatar pic ' + (size || 'm'), 'data-face': seed, 'aria-hidden': 'true' }, h('img', { src: PICTURES[seed], alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }));
+    if (PICTURES[seed]) return h('span', { class: 'avatar pic ' + (size || 'm'), 'data-face': seed, style: 'background:' + picTint(seed, name), 'aria-hidden': 'true' }, h('img', { src: PICTURES[seed], alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }));
     return h('span', { class: 'avatar ' + (size || 'm'), 'data-face': seed, style: 'background:hsl(' + hue(seed + name) + ' 42% 40%)', text: initials(name), 'aria-hidden': 'true' });
+  }
+  /// A team's face: its own picture when it has one, else up to four of its
+  /// members fanned like a hand of cards, the first in the middle and in
+  /// front. One at work lifts out of the hand. 'm', 'l' or 'xl'.
+  var FAN_ANGLES = { 1: [0], 2: [-8, 8], 3: [-14, 0, 14], 4: [-18, -6, 6, 18] };
+  var FAN_SLOTS = { 1: [0], 2: [0, 1], 3: [1, 0, 2], 4: [1, 2, 0, 3] };
+  function teamFace(t, size) {
+    size = size || 'm';
+    var all = t.members || [];
+    var ms = all.slice(0, 4), n = ms.length;
+    if (PICTURES[t.id] || !n) return avatar(t.id, t.name, size);
+    var fan = h('span', { class: 'fan ' + size, 'aria-hidden': 'true' });
+    ms.forEach(function (m, i) {
+      var slot = FAN_SLOTS[n][i], id = m.workerId || m.name, pic = PICTURES[id];
+      fan.appendChild(h('span', {
+        class: 'fcard' + (m.state === 'working' ? ' working' : ''),
+        style: '--r:' + FAN_ANGLES[n][slot] + 'deg;--i:' + (slot - (n - 1) / 2) + ';z-index:' + (10 - i) + ';background:' + (pic ? picTint(id, m.name) : 'hsl(' + hue(id + m.name) + ' 42% 40%)'),
+      }, pic ? h('img', { src: pic, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : initials(m.name)));
+    });
+    if (all.length > n) fan.appendChild(h('span', { class: 'fmore', text: '+' + (all.length - n) }));
+    return fan;
   }
   /// People as names. Who asked, who manages, who decides arrive as Slack
   /// handles, emails or ids; the directory (/api/directory, loaded at sign-in)
@@ -3222,9 +3284,21 @@ export const CONSOLE_JS = String.raw`
     var out = host + (tail ? '/' + tail : '');
     return out.length > 60 ? out.slice(0, 59) + '…' : out;
   }
+  /// A step's report without the <output name="…"> markers it was asked to
+  /// wrap its deliverable in: the text inside stays, a self-closing pointer
+  /// to a file goes. Code blocks are left alone, as written.
+  function noOutputTags(src) {
+    var inFence = false;
+    var text = String(src || '').replace(/\r/g, '').split('\n').map(function (line) {
+      if (/^\s*(\x60{3}|~{3})/.test(line)) { inFence = !inFence; return line; }
+      if (inFence) return line;
+      return line.replace(/\s*<output\b[^>]*\/>\s*/gi, '').replace(/<output\b[^>]*>[ \t]*/gi, '').replace(/[ \t]*<\/output\s*>/gi, '');
+    }).join('\n');
+    return text.replace(/\n{3,}/g, '\n\n').trim();
+  }
   function md(src) {
     var root = h('div', { class: 'prose' });
-    var lines = String(src || '').replace(/\r/g, '').split('\n');
+    var lines = noOutputTags(src).split('\n');
     var FENCE = /^\s*(\x60{3}|~{3})/;
     var i = 0, list = null, para = [], m;
     var flush = function () {
@@ -5810,10 +5884,10 @@ export const CONSOLE_JS = String.raw`
         fill(body, [
           facts ? h('span', { class: 'faint', text: facts }) : null,
           st.error ? h('div', { class: 'msg err', text: st.error }) : null,
-          st.body ? h('div', { class: 'stack', style: 'gap:4px' }, h('span', { class: 't-kind', text: 'What it wrote' + (st.output ? ' · ' + st.output : '') }),
+          st.body ? h('div', { class: 'stack', style: 'gap:4px' }, h('div', { class: 't-answer-head' }, h('span', { class: 't-kind', text: 'What it wrote' + (st.output ? ' · ' + st.output : '') }), answerCopy(st.body)),
             /^diff --git|^--- a\//m.test(st.body) ? diffView(st.body) : h('div', { class: 'wc-out', style: 'margin-top:0' }, md(st.body))) : null,
           // In words, runs of the same kind as one line; the page scrolls, not a box in it.
-          st.activity.length ? h('div', { class: 'stack', style: 'gap:4px' }, h('span', { class: 't-kind', text: 'What it did' }),
+          st.activity.length ? h('div', { class: 'stack', style: 'gap:4px' }, h('div', { class: 't-answer-head' }, h('span', { class: 't-kind', text: 'What it did' }), answerCopy(activityText(groupActivity(st.activity)))),
             h('ol', { class: 'watch-list' }, groupActivity(st.activity).map(function (g) {
               var item = h('li', { class: 'watch-item ' + g.cls }, h('span', { class: 'faint watch-at', text: clock(g.at) }),
                 h('span', { class: 'stack', style: 'gap:4px;min-width:0' }, h('span', { class: g.cls === 'said' ? 'watch-said' : '', text: g.text }),
@@ -5825,6 +5899,15 @@ export const CONSOLE_JS = String.raw`
       });
     };
     return h('div', null, toggle, body);
+  }
+
+  /// A step's activity as plain text, the way it reads on the page: one line
+  /// per group with its time, and the exact lines under it when they differ.
+  function activityText(groups) {
+    return groups.map(function (g) {
+      var exact = g.raw.length > 1 || g.raw[0] !== g.text ? g.raw.map(function (l) { return '    ' + l; }).join('\n') : '';
+      return clock(g.at) + '  ' + g.text + (exact ? '\n' + exact : '');
+    }).join('\n');
   }
 
   /// What a run has changed so far, repo by repo, its diff a click away.
@@ -5928,10 +6011,13 @@ export const CONSOLE_JS = String.raw`
     // landing its branches came to a quiet line under it. The lander's own
     // note, when that's all there is, is a sentence, not a report.
     var reportIsAnswer = ok && ctx.merge && r.result && isMd && r.result.name !== 'pull-requests.md';
+    // Copy takes the whole report the summary was drawn from, so what's
+    // pasted elsewhere is the answer in full, not its first lines.
+    var fullAnswer = r.result && isMd ? r.result.body : r.summary;
     return h('div', { class: 't-run' },
       t.runs.length > 1 ? head : null,
       refusedCard(r, w, ctx),
-      ok ? h('div', { class: 't-answer' }, h('div', { class: 't-answer-head' }, h('span', { class: 't-kind', text: 'What it found' }), answerCopy(reportIsAnswer ? r.result.body : r.summary)),
+      ok ? h('div', { class: 't-answer' }, h('div', { class: 't-answer-head' }, h('span', { class: 't-kind', text: 'What it found' }), answerCopy(fullAnswer)),
           reportIsAnswer ? h('div', { class: 'wc-out t-answer-report' }, md(r.result.body))
             : r.summary ? h('p', { style: 'margin:0', text: r.summary }) : h('p', { class: 'muted', style: 'margin:0', text: r.result ? 'It wrote ' + r.result.name + '.' : 'It finished without writing a file.' }),
           reportIsAnswer ? h('span', { class: 'faint', style: 'font-size:12.5px', text: r.result.name + (r.landed && !(r.pullRequests && r.pullRequests.length) ? ' · ' + r.landed.replace(/\.$/, '') : '') }) : null)
@@ -5940,6 +6026,7 @@ export const CONSOLE_JS = String.raw`
       r.runId && r.state !== 'stopped' ? runFiles(r.runId, w.name + ' · ' + r.title) : null,
       h('div', { class: 't-top' },
         r.result && !reportIsAnswer ? h('details', { class: 't-report' }, h('summary', null, 'Read the full report · ', h('code', { text: r.result.name })),
+          h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:6px' }, answerCopy(r.result.body)),
           h('div', { class: 'wc-out' }, isMd ? md(r.result.body) : h('pre', { text: r.result.body }))) : h('span'),
         ok && r.entryId ? h('div', { class: 'row', style: 'gap:6px' }, h('span', { class: 'faint', text: 'Was this useful?' }), rateButtons({ entryId: r.entryId, workerName: w.name, rating: r.rating }, slot)) : null),
       slot);
@@ -5995,12 +6082,13 @@ export const CONSOLE_JS = String.raw`
       out);
   }
 
-  /// Copy for a run's answer: the report as it wrote it (markdown), or its
-  /// summary. Nothing to copy, no button.
+  /// A Copy button for a run's answer, a step's output or what a step did,
+  /// as plain text or the markdown it was written in. Nothing to copy, no
+  /// button.
   function answerCopy(text) {
     if (!text) return null;
     var b = h('button', { class: 'btn small', text: 'Copy' });
-    b.onclick = function () { copyText(text, b, 'Copy'); };
+    b.onclick = function () { copyText(noOutputTags(text), b, 'Copy'); };
     return b;
   }
 
@@ -10410,7 +10498,7 @@ export const CONSOLE_JS = String.raw`
         var fig = function (v, k) { return h('div', null, h('b', { text: v }), h('span', { text: k })); };
         return openCard('tmcard tb-card', 'Open ' + t.name, function () { go('team', { teamId: t.id }); },
           h('div', { class: 'tb-top' },
-            avatar(t.id, t.name, 'm'),
+            teamFace(t, 'm'),
             h('div', { style: 'min-width:0;flex:1' },
               h('span', { class: 'tmname', text: t.name }),
               t.purpose ? h('p', { class: 'tmpurpose', text: t.purpose }) : null),
@@ -10420,7 +10508,7 @@ export const CONSOLE_JS = String.raw`
             fig(m.medianCycleMs != null ? spanShort(m.medianCycleMs) : '—', 'median cycle time'),
             fig(money(m.spentUSD), m.budgetUSD ? 'of ' + money(m.budgetUSD) + ' budget' : 'spent · 30 days')) : null,
           h('div', { class: 'tmfoot tb-foot' },
-            h('span', { class: 'faces', title: t.members.map(function (x) { return x.name; }).join(', ') }, t.members.slice(0, 6).map(function (x) { return avatar(x.name, x.name, 's'); })),
+            h('span', { class: 'faces', title: t.members.map(function (x) { return x.name; }).join(', ') }, t.members.slice(0, 6).map(function (x) { return avatar(x.workerId || x.name, x.name, 's'); })),
             h('span', { class: 'faint tb-who', text: [plural(t.members.length, 'member', 'members'), teamBriefers(t)].concat(last ? ['delivered ' + ago(last)] : []).join(' · ') }),
             t.canBrief ? h('button', { class: 'btn small go', text: 'Give it a task', onclick: function (e) { e.stopPropagation(); go('team', { teamId: t.id, teamFocusBrief: true }); } }) : null));
       });
@@ -12611,7 +12699,8 @@ export const CONSOLE_JS = String.raw`
       var t = x.team;
       var nowSlot = h('div', { class: 'nowslot' });
       var kpiSlot = h('div', { class: 'kpis' });
-      var faces = h('div', { class: 'faces', 'aria-hidden': 'true' });
+      // The team's fan beside its name; redrawn so whoever is working lifts.
+      var fanSlot = h('span', { style: 'display:inline-flex;flex:none' }, teamFace(t, 'l'));
       var list = h('div', { class: 'stack', style: 'gap:14px' });
       var earlier = h('div');
       var membersBox = h('div', { class: 'members' });
@@ -12620,7 +12709,7 @@ export const CONSOLE_JS = String.raw`
       var timer = null;
       var draw = function (x) {
         var working = x.team.members.filter(function (m) { return m.state === 'working'; });
-        faces.replaceChildren.apply(faces, x.team.members.slice(0, 6).map(function (m) { return avatar(m.workerId, m.name, 's'); }));
+        fanSlot.replaceChildren(teamFace(x.team, 'l'));
         membersBox.replaceChildren.apply(membersBox, x.team.members.map(function (m) {
           return h('button', { class: 'member', onclick: function () { openWorker(m.workerId); } },
             avatar(m.workerId, m.name, 's'),
@@ -12708,9 +12797,9 @@ export const CONSOLE_JS = String.raw`
       var teamTab = TEAM_VIEWS[state.teamTab] ? state.teamTab : 'tasks';
       return [h('header', { class: 'page-head' },
           h('div', { style: 'min-width:0' },
-            h('div', { class: 'row', style: 'gap:12px;flex-wrap:nowrap' }, PICTURES[t.id] ? avatar(t.id, t.name, 'l') : null, h('h1', { class: 'page-title', text: t.name }), shortChip('/team', t.shortName)),
+            h('div', { class: 'row', style: 'gap:14px;flex-wrap:nowrap' }, fanSlot, h('h1', { class: 'page-title', text: t.name }), shortChip('/team', t.shortName)),
             t.purpose ? h('p', { class: 'page-sub', text: t.purpose }) : null),
-          h('div', { class: 'page-actions' }, faces, t.canBrief ? h('button', { class: 'btn go', onclick: teamTab === 'tasks' ? toComposer : function () { state.teamTab = null; render(); } }, icon('plus', 16), 'Give it a task') : null)),
+          h('div', { class: 'page-actions' }, t.canBrief ? h('button', { class: 'btn go', onclick: teamTab === 'tasks' ? toComposer : function () { state.teamTab = null; render(); } }, icon('plus', 16), 'Give it a task') : null)),
         nowSlot,
         kpiSlot,
         (state.teamId !== t.id ? null : setChrome([['Teams', function () { go('teams'); }], [t.name]], [{ id: 'tasks', label: 'Tasks', icon: 'list', count: x.tasks.length }, { id: 'reach', label: 'How to reach', icon: 'arrow' }, { id: 'settings', label: 'Settings', icon: HAS_ICON('gear') ? 'gear' : null }],
@@ -12980,6 +13069,8 @@ export const CONSOLE_JS = String.raw`
 
   function offer(hire, ctx) {
     var c = hire.contract;
+    // The face it will have, shown on the offer.
+    if (c.avatarUrl) PICTURES[hire.hireId] = c.avatarUrl;
     var reports = h('select', null, h('option', { value: '', text: 'Nobody, it’s at the top' }), ctx.workers.map(function (w) { return h('option', { value: w.id, text: w.name }); }));
     var vis = h('select', null, h('option', { value: 'private', text: 'Only me' }), h('option', { value: 'team', text: 'My team' }), h('option', { value: 'org', text: 'Everyone in the org' }));
     var budget = h('input', { type: 'number', min: '1', step: '1', value: String(c.budgetUSDPerMonth) });
@@ -13009,7 +13100,7 @@ export const CONSOLE_JS = String.raw`
       });
     };
     return h('div', { class: 'stack' }, steps(2), alreadyDoes(hire), h('article', { class: 'panel offer' },
-      h('div', { class: 'row', style: 'gap:16px;align-items:center' }, avatar('', c.name, 'l'),
+      h('div', { class: 'row', style: 'gap:16px;align-items:center' }, c.avatarUrl ? avatar(hire.hireId, c.name, 'xl') : avatar('', c.name, 'l'),
         h('div', null, h('h2', { class: 'offer-name', text: c.name }), c.tagline ? h('div', { class: 'offer-tag', text: c.tagline }) : null)),
       h('div', { class: 'offer-job quote', text: c.jobDescription }),
       h('div', { class: 'ofacts' },
@@ -13239,7 +13330,7 @@ export const CONSOLE_JS = String.raw`
       };
 
       var table = h('div', { class: 'tscroll' }, h('table', { class: 'data' },
-        h('thead', null, h('tr', null, ['Person', 'Can', 'Workers', 'Spend of allowance', 'Signed in on', ''].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
+        h('thead', null, h('tr', null, ['Person', 'Can', 'Workers', 'Spend of allowance', 'On others’ workers', 'Signed in on', ''].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
         h('tbody', null, ppl.people.map(function (p) { return personRows(p, ppl.people); }))));
 
       nodes.push(h('div', { class: 'people-grid' },
@@ -13336,6 +13427,24 @@ export const CONSOLE_JS = String.raw`
       h('span', { class: 'faint', text: 'Offboarding' }), h('div', { class: 'row' }, to, go_));
   }
 
+  /// What someone has cost workers they don't answer for this month. The
+  /// limit is per worker, so the meter is the worker they're nearest it on.
+  function othersCell(p) {
+    var lim = p.otherLimitUSD, used = p.usedOnOthers || [], most = used[0];
+    var limitText = lim == null ? 'no limit' : money(lim) + ' a worker' + (p.ownOtherLimit ? ' (their own)' : '');
+    if (!most) return h('td', { style: 'min-width:170px' }, h('div', { style: 'font-size:13px', text: money(0) }), h('div', { class: 'faint', style: 'font-size:12px', text: limitText }));
+    var pctO = lim ? Math.min(100, (most.spentUSD / lim) * 100) : 0;
+    return h('td', { style: 'min-width:170px' },
+      h('div', { style: 'font-size:13px', text: money(p.usedOnOthersUSD) + ' on ' + plural(used.length, 'worker', 'workers') + spendSourcesText(sumSources(used), p.usedOnOthersUSD) }),
+      lim ? h('div', { class: 'meter' + (pctO >= 100 ? ' high' : ''), style: 'margin-top:5px', title: most.name + ' ' + money(most.spentUSD) + ' of ' + money(lim) }, h('span', { style: 'width:' + pctO.toFixed(0) + '%' })) : null,
+      h('div', { class: pctO >= 100 ? 'msg need' : 'faint', style: 'font-size:12px;margin-top:3px', text: (lim ? 'Most on ' + most.name + ': ' + money(most.spentUSD) + ' of ' : '') + limitText + (pctO >= 100 ? ', stopped' : '') }));
+  }
+  function sumSources(rows) {
+    var out = {};
+    rows.forEach(function (r) { Object.keys(r.bySource || {}).forEach(function (k) { out[k] = (out[k] || 0) + r.bySource[k]; }); });
+    return out;
+  }
+
   function personRows(p, everyone) {
     var pct = p.allowanceUSD ? Math.min(100, (p.spentUSD / p.allowanceUSD) * 100) : 0;
     var manage = h('tr', { class: 'manage', hidden: true });
@@ -13355,8 +13464,20 @@ export const CONSOLE_JS = String.raw`
         out.textContent = ''; out.appendChild(msg(x, 'Allowance saved.'));
       });
     } });
-    append(manage, h('td', { colspan: '6' }, h('div', { class: 'stack' },
+    // Their own limit on each worker that isn't theirs. Empty: the org's.
+    var otherLimit = h('input', { type: 'number', min: '0', step: '10', value: p.ownOtherLimit ? String(p.otherLimitUSD == null ? 0 : p.otherLimitUSD) : '', placeholder: 'Org’s', 'aria-label': 'Limit on each worker that isn’t ' + p.name + '’s', style: 'width:110px' });
+    var saveOtherLimit = h('button', { class: 'btn small', text: 'Save limit', onclick: function () {
+      var v = otherLimit.value.trim();
+      api('POST', '/api/admin/people/other-limit', { slackUserId: p.slackUserId, limitUSD: v === '' ? null : Number(v) }).then(function (x) {
+        out.textContent = ''; out.appendChild(msg(x, v === '' ? p.name + ' is back on the org’s limit.' : Number(v) === 0 ? p.name + ' has no limit on others’ workers.' : 'Limit saved: ' + money(Number(v)) + ' a month on each worker that isn’t theirs.'));
+      });
+    } });
+    var usedOthers = (p.usedOnOthers || []).map(function (u) { return u.name + ' ' + money(u.spentUSD) + spendSourcesText(u.bySource, u.spentUSD); });
+    append(manage, h('td', { colspan: '7' }, h('div', { class: 'stack' },
       p.slackUserId ? h('div', { class: 'row' }, h('span', { class: 'faint', text: 'Monthly allowance (USD)' }), allowance, saveAllowance) : null,
+      p.slackUserId ? h('div', { class: 'stack', style: 'gap:6px' },
+        h('div', { class: 'row' }, h('span', { class: 'faint', text: 'Limit on each worker that isn’t theirs (USD a month; empty for the org’s, 0 for none)' }), otherLimit, saveOtherLimit),
+        usedOthers.length ? h('span', { class: 'faint', style: 'font-size:13px', text: 'This month: ' + usedOthers.join(' · ') }) : null) : null,
       h('div', { class: 'stack', style: 'gap:6px' }, h('span', { class: 'faint', text: 'Signed in on' }),
         p.devices.length ? h('ul', { class: 'devices' }, p.devices.map(function (d) {
           var li = h('li', null, h('span', { text: d.where }), h('span', { class: 'faint', text: d.lastUsedAt ? 'used ' + ago(d.lastUsedAt) : 'not used yet' }),
@@ -13380,6 +13501,7 @@ export const CONSOLE_JS = String.raw`
       h('td', { text: String(p.workers) }),
       h('td', { style: 'min-width:160px' }, h('div', { style: 'font-size:13px', text: money(p.spentUSD) + (p.allowanceUSD ? ' of ' + money(p.allowanceUSD) : ' · no limit') }),
         p.allowanceUSD ? h('div', { class: 'meter' + (pct >= 85 ? ' high' : ''), style: 'margin-top:5px' }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })) : null),
+      othersCell(p),
       h('td', { class: 'muted', style: 'font-size:13px', text: where }),
       h('td', { style: 'text-align:right;white-space:nowrap' },
         p.slackUserId && p.slackUserId !== state.me.slackUserId ? h('button', { class: 'btn small quiet', text: 'View as', title: 'See the console as ' + p.name + ' does, read only', onclick: function () { viewAs({ id: p.slackUserId, name: p.name }); } }) : null,
@@ -15121,7 +15243,8 @@ export const CONSOLE_JS = String.raw`
     var out = h('div', { 'aria-live': 'polite' });
     var now = h('div', { class: 'row', style: 'gap:12px' });
     var grid = h('div', { class: 'picgrid' });
-    var kind = 'fluent';
+    // Opens on the portraits; a search goes to Fluent.
+    var kind = 'portraits';
     var save = function (url, b) {
       var restore = b ? busy(b, '…') : function () {};
       return put(url).then(function (x) {
@@ -15136,7 +15259,7 @@ export const CONSOLE_JS = String.raw`
     };
     var drawNow = function () {
       // setChildren, not replaceChildren: that writes a null out as "null".
-      setChildren(now, [avatar(who.id, who.name, 'l'), toggle,
+      setChildren(now, [avatar(who.id, who.name, 'xxl'), toggle,
         who.avatarUrl ? h('button', { class: 'linkish', style: 'font-size:13px', text: 'Use initials', title: 'Its initials here, and on an initials tile in Slack', onclick: function (e) { save(null, e.target); } })
           : h('span', { class: 'faint', style: 'font-size:13px', text: 'Its initials, here and on its Slack messages.' })].filter(Boolean));
       // Every other place on the page it's drawn: the header, its rows.
@@ -15183,11 +15306,16 @@ export const CONSOLE_JS = String.raw`
       var mine = ++asked;
       drawn.textContent = kind === 'drawn' ? 'Draw more' : 'Drawn pictures';
       kinds.style.display = kind === 'drawn' ? 'flex' : 'none';
+      portraits.className = 'btn small' + (kind === 'portraits' ? '' : ' quiet');
+      // Skin tones are Fluent's; the portraits and drawn pictures have their own.
+      tones.style.display = kind === 'fluent' ? '' : 'none';
+      grid.className = 'picgrid' + (kind === 'portraits' ? ' portraits' : '');
+      grid.style.setProperty('--tint', picTint(who.id, who.name));
       if (!more) grid.replaceChildren(thinking(kind === 'drawn' ? 'Drawing some…' : 'Looking…'));
-      api('GET', '/api/avatars?' + (kind === 'drawn' ? 'kind=drawn' + (group ? '&group=' + encodeURIComponent(group) : '') : 'q=' + encodeURIComponent(q.value.trim()) + (tone ? '&tone=' + tone : ''))).then(function (x) {
+      api('GET', '/api/avatars?' + (kind === 'portraits' ? 'kind=portraits' : kind === 'drawn' ?'kind=drawn' + (group ? '&group=' + encodeURIComponent(group) : '') : 'q=' + encodeURIComponent(q.value.trim()) + (tone ? '&tone=' + tone : ''))).then(function (x) {
         if (mine !== asked) return;
         if (x.ok === false) { if (more) out.replaceChildren(msg(x)); else grid.replaceChildren(msg(x)); return; }
-        if (x.groups) drawKinds(x.groups);
+        if (x.groups && kind === 'drawn') drawKinds(x.groups);
         if (!x.choices.length) { grid.replaceChildren(h('p', { class: 'muted', style: 'margin:0;grid-column:1/-1', text: 'Nothing called that. Try one word: owl, robot, chart, judge.' })); return; }
         var pics = x.choices.map(function (c) {
           var b = h('button', { type: 'button', title: c.style, 'aria-pressed': c.url === who.avatarUrl ? 'true' : 'false', 'aria-label': 'Use ' + c.style.replace(/-/g, ' '), onclick: function () { save(c.url); } },
@@ -15195,12 +15323,23 @@ export const CONSOLE_JS = String.raw`
           b._url = c.url;
           return b;
         });
+        // Portraits come grouped: a label over each group.
+        if (kind === 'portraits' && x.groups) {
+          var labels = {}, last = null, headed = [];
+          x.groups.forEach(function (g) { labels[g.id] = g.label; });
+          x.choices.forEach(function (c, i) {
+            if (c.group && c.group !== last) { last = c.group; headed.push(h('div', { class: 'picgroup', text: labels[c.group] || c.group })); }
+            headed.push(pics[i]);
+          });
+          pics = headed;
+        }
         if (more) { grid.append.apply(grid, pics); grid.scrollTop = grid.scrollHeight; }
         else grid.replaceChildren.apply(grid, pics);
       });
     };
     q.oninput = function () { kind = 'fluent'; clearTimeout(timer); timer = setTimeout(load, 250); };
     var drawn = h('button', { class: 'btn small', text: 'Drawn pictures', onclick: function () { var more = kind === 'drawn'; kind = 'drawn'; q.value = ''; load(more); } });
+    var portraits = h('button', { class: 'btn small', text: 'Portraits', onclick: function () { kind = 'portraits'; q.value = ''; load(); } });
     var auto = pick ? h('button', { class: 'btn small', text: 'Pick one for me', title: 'Picks a picture that suits its job' }) : null;
     if (auto) auto.onclick = function () {
       var restore = busy(auto, 'Picking…');
@@ -15221,13 +15360,13 @@ export const CONSOLE_JS = String.raw`
     };
     panel = h('div', { class: 'picpanel', hidden: true },
       h('div', { class: 'row', style: 'gap:8px' }, q, tones),
-      h('div', { class: 'row', style: 'gap:8px' }, auto, drawn),
+      h('div', { class: 'row', style: 'gap:8px' }, portraits, auto, drawn),
       kinds,
       grid,
       h('details', null, h('summary', null, 'Use your own image…'),
         h('div', { class: 'stack', style: 'gap:8px' },
           h('div', { class: 'row', style: 'gap:8px' }, link, useLink),
-          h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Pictures: Fluent Emoji, © Microsoft, MIT licence. Drawn pictures: DiceBear’s public-domain styles (CC0), from random seeds. No names are sent.' }))));
+          h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Portraits: overcli’s own, public domain (CC0). Pictures: Fluent Emoji, © Microsoft, MIT licence. Drawn pictures: DiceBear’s public-domain styles (CC0), from random seeds. No names are sent.' }))));
     drawNow();
     // Its face in a page's header opens straight onto the picker.
     if (state.openPicker === who.id) { state.openPicker = null; setOpen(true); }
@@ -15778,6 +15917,103 @@ export const CONSOLE_JS = String.raw`
     return card('spenddays', 'Spend by day', null, h('div', { class: 'stack', style: 'gap:14px' }, controls, body));
   }
 
+  /// Where spend came from (shared/org/spendView.ts SpendSource): a label and
+  /// the colour it takes in the chart.
+  var SPEND_SOURCE = {
+    mcp: ['MCP', 'var(--need)'],
+    slack: ['Slack', 'var(--ok)'],
+    console: ['Console', 'var(--go)'],
+    trigger: ['Triggers', 'var(--info)'],
+    team: ['Teams', 'var(--violet)'],
+    other: ['Schedule or own work', 'var(--faint)'],
+  };
+  var SPEND_SOURCE_ORDER = ['mcp', 'slack', 'console', 'trigger', 'team', 'other'];
+
+  /// " via MCP" for one source, " (MCP $9 · Slack $1)" for several.
+  function spendSourcesText(bySource, total) {
+    var keys = SPEND_SOURCE_ORDER.filter(function (k) { return (bySource || {})[k] >= 0.005; });
+    if (!keys.length) return '';
+    if (keys.length === 1) return ' via ' + SPEND_SOURCE[keys[0]][0];
+    return ' (' + keys.map(function (k) { return SPEND_SOURCE[k][0] + ' ' + money(bySource[k]); }).join(', ') + ')';
+  }
+
+  /// A worker's spend by where it came from, people's and the untraced rest.
+  function workerSources(w) {
+    var out = {};
+    w.users.forEach(function (u) { Object.keys(u.bySource || {}).forEach(function (k) { out[k] = (out[k] || 0) + u.bySource[k]; }); });
+    if (w.otherUSD >= 0.005) out.other = (out.other || 0) + w.otherUSD;
+    return out;
+  }
+
+  /// A thin bar of spend by source, in the chart's colours.
+  function sourceBar(bySource, total, wide) {
+    var keys = SPEND_SOURCE_ORDER.filter(function (k) { return (bySource[k] || 0) >= 0.005; });
+    var label = keys.map(function (k) { return SPEND_SOURCE[k][0] + ' ' + money(bySource[k]); }).join(', ');
+    return h('span', { class: 'sp-src' + (wide ? ' wide' : ''), role: 'img', title: label, 'aria-label': label || 'Nothing spent' },
+      keys.map(function (k) { return h('i', { style: 'width:' + (total ? (bySource[k] / total) * 100 : 0).toFixed(2) + '%;background:' + SPEND_SOURCE[k][1] }); }));
+  }
+
+  /// Who used a worker, a team's tasks for several people as one entry.
+  function spendUsers(w) {
+    var out = [], teams = {};
+    w.users.forEach(function (u) {
+      if (!u.teamName) { out.push({ label: u.by, spentUSD: u.spentUSD }); return; }
+      if (!teams[u.teamName]) { teams[u.teamName] = { label: u.teamName, spentUSD: 0 }; out.push(teams[u.teamName]); }
+      teams[u.teamName].spentUSD += u.spentUSD;
+    });
+    return out.sort(function (a, b) { return b.spentUSD - a.spentUSD; });
+  }
+
+  /// By worker, one line each: what it spent of its budget, its pace, where
+  /// the spend came from and who it went on. A row opens the full split.
+  function spendWorkerTable(workers) {
+    var SORTS = {
+      spent: function (w) { return w.spentUSD; },
+      share: function (w) { return w.capUSD > 0 ? w.spentUSD / w.capUSD : 0; },
+      pace: function (w) { return w.capUSD > 0 && w.paceUSD != null ? w.paceUSD / w.capUSD : -1; },
+    };
+    var tbody = h('tbody'), headRow = h('tr');
+    var key = function () { return SORTS[state.spendSort] ? state.spendSort : 'spent'; };
+    var th = function (k, label, cls) {
+      var on = key() === k;
+      return h('th', { class: cls || null, 'aria-sort': on ? 'descending' : null },
+        k ? h('button', { 'aria-pressed': on ? 'true' : 'false', text: label + (on ? ' ↓' : ''), onclick: function () { state.spendSort = k; draw(); } }) : label);
+    };
+    var detailOf = function (w) {
+      var rows = w.users.map(function (u) {
+        return h('tr', null, h('td', { text: u.label }), h('td', { class: 'r', text: money(u.spentUSD) }), h('td', null, sourceBar(u.bySource || {}, u.spentUSD, true)),
+          h('td', { class: 'faint', text: SPEND_SOURCE_ORDER.filter(function (k) { return (u.bySource || {})[k] >= 0.005; }).map(function (k) { return SPEND_SOURCE[k][0] + ' ' + money(u.bySource[k]); }).join(' · ') }));
+      });
+      if (w.otherUSD >= 0.005) rows.push(h('tr', { class: 'faint' }, h('td', { text: 'Untraced' }), h('td', { class: 'r', text: money(w.otherUSD) }), h('td', null, sourceBar({ other: w.otherUSD }, w.otherUSD, true)), h('td', { text: 'Its schedule, its manager’s own work, or runs from before asks were recorded' })));
+      return h('div', { class: 'stack', style: 'gap:10px' },
+        rows.length ? h('table', { class: 'sp-split' }, h('tbody', null, rows)) : h('span', { class: 'faint', text: 'Nothing spent yet this month.' }),
+        h('div', null, h('button', { class: 'btn small', text: 'Open ' + w.name, onclick: function (e) { e.stopPropagation(); go('worker', { workerId: w.id, workerTab: 'settings' }); } })));
+    };
+    var draw = function () {
+      fill(headRow, [th(null, 'Worker'), th('spent', 'Spent', 'r'), th('share', 'Of budget'), th('pace', 'On pace for', 'r'), th(null, 'Where it came from'), th(null, 'Who used it')]);
+      var by = SORTS[key()];
+      var rows = workers.slice().sort(function (a, b) { return by(b) - by(a) || a.name.localeCompare(b.name); });
+      fill(tbody, rows.map(function (w) {
+        var hot = w.capUSD > 0 && w.paceUSD != null && w.paceUSD > w.capUSD;
+        var pct = w.capUSD > 0 ? Math.min(100, (w.spentUSD / w.capUSD) * 100) : 0;
+        var users = spendUsers(w), shownUsers = users.slice(0, 2);
+        var detail = h('tr', { class: 'run-detail', hidden: true }, h('td', { colspan: '6' }, detailOf(w)));
+        var toggle = function () { detail.hidden = !detail.hidden; row.setAttribute('aria-expanded', detail.hidden ? 'false' : 'true'); };
+        var row = h('tr', { class: 'link', tabindex: '0', 'aria-expanded': 'false', onclick: toggle, onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } },
+          h('td', null, h('div', { class: 'who' }, avatar(w.id, w.name, 's'), h('div', { style: 'min-width:0' }, h('b', { text: w.name }),
+            h('span', { class: 'sub', text: [w.manager ? w.manager + (w.managerOnSlack ? '' : ' (not on Slack)') : null, w.enabled ? null : 'Paused'].filter(Boolean).join(' · ') || ' ' })))),
+          h('td', { class: 'r', text: money(w.spentUSD) }),
+          h('td', null, h('div', { class: 'sp-of' }, h('div', { class: 'meter' + (w.capUSD > 0 && w.spentUSD >= w.capUSD ? ' high' : '') }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })), h('span', { class: 'faint', text: 'of ' + money(w.capUSD) }))),
+          h('td', { class: 'r' + (hot ? ' sp-hot' : ''), title: hot ? 'Over its budget at this rate' : null, text: w.paceUSD != null ? (hot ? '▲ ' : '') + money(w.paceUSD) : '–' }),
+          h('td', null, sourceBar(workerSources(w), w.spentUSD)),
+          h('td', { class: 'sp-users' }, users.length ? [shownUsers.map(function (u) { return u.label + ' ' + money(u.spentUSD); }).join(', '), users.length > 2 ? h('span', { class: 'faint', text: ' +' + (users.length - 2) }) : null] : h('span', { class: 'faint', text: w.spentUSD >= 0.005 ? 'Untraced only' : 'Nothing yet' })));
+        return [row, detail];
+      }));
+    };
+    draw();
+    return h('div', { class: 'tscroll' }, h('table', { class: 'data' }, h('thead', null, headRow), tbody));
+  }
+
   function spendDaysChart(s, rangeLabel) {
     var days = s.days, n = days.length;
     var names = {};
@@ -15790,6 +16026,10 @@ export const CONSOLE_JS = String.raw`
         rangeLabel ? h('span', { style: 'font-size:14px;font-weight:600', text: rangeLabel }) : null),
       h('span', { class: 'faint', text: [spendDay(s.from) + ' to ' + spendDay(s.to) + ' (' + plural(n, 'day', 'days') + ')', 'about ' + money(s.totalUSD / n) + ' a day', spentDays ? 'most on ' + spendDay(peak.date) + ', ' + money(peak.totalUSD) : null].filter(Boolean).join(' · ') }));
     if (!spentDays) return [summary, h('p', { class: 'muted', style: 'margin:10px 0 0', text: 'Nothing spent in this range.' })];
+    // Where the range's spend came from, in the bars' colours.
+    var legend = h('div', { class: 'sd-legend' }, SPEND_SOURCE_ORDER.filter(function (k) { return (s.bySource || {})[k] >= 0.005; }).map(function (k) {
+      return h('span', null, h('i', { class: 'sd-key', style: 'background:' + SPEND_SOURCE[k][1] }), SPEND_SOURCE[k][0] + ' ' + money(s.bySource[k]));
+    }));
     var top = niceMax(peak.totalUSD);
     var plot = h('div', { class: 'sd-plot' + (n > 60 ? ' dense' : ''), tabindex: '0', role: 'img',
       'aria-label': 'Spend by day, ' + spendDay(s.from) + ' to ' + spendDay(s.to) + ': ' + money(s.totalUSD) + ' in all, the most ' + money(peak.totalUSD) + ' on ' + spendDay(peak.date) + '. Use the arrow keys to read each day, or show the table.' });
@@ -15800,7 +16040,8 @@ export const CONSOLE_JS = String.raw`
     var tip = h('div', { class: 'sd-tip', hidden: true });
     var cols = days.map(function (d, i) {
       var pct = d.totalUSD >= 0.005 ? Math.max(1.5, (d.totalUSD / top) * 100) : 0;
-      var col = h('div', { class: 'sd-col' }, h('span', { class: 'sd-bar', style: 'height:' + pct.toFixed(2) + '%' }));
+      var segs = (d.bySource || []).map(function (x) { return h('i', { style: 'height:' + (d.totalUSD ? (x.costUSD / d.totalUSD) * 100 : 0).toFixed(2) + '%;background:' + SPEND_SOURCE[x.source][1] }); });
+      var col = h('div', { class: 'sd-col' }, h('span', { class: 'sd-bar', style: 'height:' + pct.toFixed(2) + '%' }, segs));
       col.onmouseenter = function () { show(i); };
       plot.appendChild(col);
       return col;
@@ -15813,7 +16054,9 @@ export const CONSOLE_JS = String.raw`
       var d = days[i], col = cols[i];
       col.classList.add('on');
       plot.classList.add('hovering');
-      var rows = d.byWorker.slice(0, 4).map(function (w) { return h('div', { class: 'sd-tip-row' }, h('span', { text: names[w.workerId] || 'A worker no longer here' }), h('span', { text: money(w.costUSD) })); });
+      var rows = (d.bySource || []).map(function (x) { return h('div', { class: 'sd-tip-row' }, h('span', { class: 'row', style: 'gap:6px' }, h('i', { class: 'sd-key', style: 'background:' + SPEND_SOURCE[x.source][1] }), SPEND_SOURCE[x.source][0]), h('span', { text: money(x.costUSD) })); });
+      if (rows.length && d.byWorker.length) rows.push(h('div', { style: 'border-top:1px solid var(--line);margin:4px 0' }));
+      d.byWorker.slice(0, 4).forEach(function (w) { rows.push(h('div', { class: 'sd-tip-row' }, h('span', { text: names[w.workerId] || 'A worker no longer here' }), h('span', { text: money(w.costUSD) }))); });
       if (d.byWorker.length > 4) rows.push(h('div', { class: 'faint', text: plural(d.byWorker.length - 4, 'more worker', 'more workers') }));
       fill(tip, [h('div', { class: 'sd-tip-row', style: 'margin-bottom:' + (rows.length ? '4px' : '0') }, h('b', { text: spendDay(d.date, true) }), h('b', { text: money(d.totalUSD) })), rows.length ? rows : h('div', { class: 'faint', text: 'Nothing spent.' })]);
       tip.hidden = false;
@@ -15839,12 +16082,14 @@ export const CONSOLE_JS = String.raw`
       xs.appendChild(h('span', { class: i === 0 ? 'first' : last ? 'last' : '', style: 'left:' + (i === 0 ? 0 : last ? 100 : ((i + 0.5) / n) * 100) + '%', text: spendDay(d.date) }));
     });
     var table = h('details', null, h('summary', { class: 'faint', style: 'cursor:pointer;font-size:13px', text: 'Show as a table' }),
-      h('table', { class: 'sd-table' }, h('thead', null, h('tr', null, h('th', { text: 'Day' }), h('th', { class: 'num', text: 'Spend' }), h('th', { text: 'Most of it' }))),
+      h('table', { class: 'sd-table' }, h('thead', null, h('tr', null, h('th', { text: 'Day' }), h('th', { class: 'num', text: 'Spend' }), h('th', { text: 'From' }), h('th', { text: 'Most of it' }))),
         h('tbody', null, days.slice().reverse().map(function (d) {
           var w = d.byWorker[0];
-          return h('tr', null, h('td', { text: spendDay(d.date, true) }), h('td', { class: 'num', text: money(d.totalUSD) }), h('td', { class: 'faint', text: w ? (names[w.workerId] || 'A worker no longer here') + ' ' + money(w.costUSD) : '' }));
+          return h('tr', null, h('td', { text: spendDay(d.date, true) }), h('td', { class: 'num', text: money(d.totalUSD) }),
+            h('td', { class: 'faint', text: (d.bySource || []).map(function (x) { return SPEND_SOURCE[x.source][0] + ' ' + money(x.costUSD); }).join(' · ') }),
+            h('td', { class: 'faint', text: w ? (names[w.workerId] || 'A worker no longer here') + ' ' + money(w.costUSD) : '' }));
         }))));
-    return [summary, h('div', { class: 'sd-wrap' }, plot, xs), table];
+    return [summary, legend, h('div', { class: 'sd-wrap' }, plot, xs), table];
   }
 
   /// Spend this month: how much, whether it fits, where it's heading, and for
@@ -15868,24 +16113,11 @@ export const CONSOLE_JS = String.raw`
         h('span', { class: 'faint', text: [s.paceUSD != null ? 'On pace for ' + money(s.paceUSD) : null, 'Worker budgets add up to ' + money(s.capsUSD)].filter(Boolean).join(' · ') }),
         over ? h('p', { class: 'msg need', style: 'margin:0', text: 'Worker budgets add up to ' + money(s.capsUSD - s.budgetUSD) + ' more than ' + (isOrg ? 'the org budget' : 'your allowance') + '. Lower one on its Settings tab if that isn’t what you want.' }) : null,
         s.budgetUSD ? null : (isOrg ? null : h('span', { class: 'faint', text: 'You have no allowance set, so there’s no total to compare against.' }))));
-      var rows = s.workers.map(function (w) {
-        var used = w.users.map(function (u) { return u.label + ' ' + money(u.spentUSD); });
-        if (w.otherUSD >= 0.005) used.push((w.users.length ? 'Its schedule, its own work or not recorded ' : 'Its schedule, its own work or not recorded ') + money(w.otherUSD));
-        var hot = w.capUSD > 0 && w.paceUSD != null && w.paceUSD > w.capUSD;
-        return h('div', { class: 'stack', style: 'gap:4px;padding:12px 18px;border-top:1px solid var(--line)' },
-          h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap' }, avatar(w.id, w.name, 's'),
-            h('button', { class: 'linkish', style: 'font-weight:600', text: w.name, onclick: function () { go('worker', { workerId: w.id, workerTab: 'settings' }); } }),
-            w.enabled ? null : h('span', { class: 'badge', text: 'Paused' }),
-            h('span', { style: 'margin-left:auto;white-space:nowrap', text: money(w.spentUSD) + ' of ' + money(w.capUSD) })),
-          bar(w.spentUSD, w.capUSD),
-          w.paceUSD != null ? h('span', { class: hot ? 'msg need' : 'faint', style: 'font-size:13px', text: 'On pace for ' + money(w.paceUSD) + (hot ? ', over its budget' : '') }) : null,
-          used.length ? h('span', { class: 'faint', style: 'font-size:13px', text: 'Used by: ' + used.join(' · ') }) : h('span', { class: 'faint', style: 'font-size:13px', text: 'Nothing spent yet this month.' }),
-          isOrg && w.manager ? h('span', { class: 'faint', style: 'font-size:13px', text: 'Manager: ' + w.manager + (w.managerOnSlack ? '' : ' (not linked to Slack)') }) : null);
-      });
-      var limit = s.limitUSD === null ? 'No limit on people using a worker that isn’t theirs.' : 'Someone using a worker that isn’t theirs is warned at ' + s.alertAtPercent + '% of ' + money(s.limitUSD) + ' a month, per worker, and stopped at the limit.';
+      var list = spendWorkerTable(s.workers);
+      var limit = s.limitUSD === null ? 'No limit on people using a worker that isn’t theirs.' : 'Someone using a worker that isn’t theirs is warned at ' + s.alertAtPercent + '% of ' + money(s.limitUSD) + ' a month, per worker, and stopped at the limit, unless People gives them a limit of their own.';
       return [head('Reports', 'Who your workers’ budgets went on, and where the month is heading.', seg), top, spendOverTime(isOrg),
-        card('spendlist', 'By worker · ' + s.workers.length, null, rows.length ? h('div', null, rows) : h('p', { class: 'muted', style: 'padding:12px 18px', text: 'You don’t manage any workers yet.' }), true),
-        h('p', { class: 'faint', text: limit + ' Spend is finished runs’ model cost, charged to the worker that ran them. Planning and chat turns aren’t included, so short answers cost more than this shows. Runs from before this page existed show as not recorded.' })];
+        card('spendlist', 'By worker · ' + s.workers.length, null, s.workers.length ? list : h('p', { class: 'muted', style: 'padding:12px 18px', text: 'You don’t manage any workers yet.' }), true),
+        h('p', { class: 'faint', text: limit + ' Spend is finished runs’ model cost, charged to the worker that ran them. Planning and chat turns aren’t included, so short answers cost more than this shows. Untraced is spend no one asked for: a worker’s schedule, its manager’s own work, or runs from before asks were recorded.' })];
     });
   }
 
@@ -18624,9 +18856,16 @@ export const CONSOLE_JS = String.raw`
         var originLabel = 'origin followed hourly' + (data.lastRefreshedAt ? ', last ' + ago(data.lastRefreshedAt) : '');
         var bit = function (label, value) { return value ? h('span', null, h('span', { class: 'faint', text: label + ' ' }), h('b', { style: 'font-weight:600', text: value })) : null; };
         var dot = function () { return h('span', { class: 'faint', 'aria-hidden': 'true', text: '·' }); };
+        var lim = data.prLimits || {};
+        var limLabel = data.prLimits === undefined ? '' : [lim.perWorker ? lim.perWorker + ' per worker' : '', lim.perRepo ? lim.perRepo + ' per repo' : ''].filter(Boolean).join(', ') || 'no limit';
+        var risk = data.riskRules || { high: [], low: [] };
+        var riskLabel = data.riskRules === undefined ? '' : risk.high.length || risk.low.length ? 'labelled' : 'off';
         var parts = [
           data.branchPrefix ? bit('Branches', data.branchPrefix + '…') : null,
           prLabel ? bit('Pull requests', prLabel) : null,
+          limLabel ? bit('Open PR limit', limLabel) : null,
+          riskLabel ? bit('Risk labels', riskLabel) : null,
+          data.coverageRule ? bit('High risk below', data.coverageRule.minPercent + '% coverage') : null,
           data.ticketStatus ? bit('Tickets move to', data.ticketStatus) : null,
           ciLabel ? bit('CI failures', ciLabel) : null,
         ].filter(Boolean);
@@ -18656,6 +18895,42 @@ export const CONSOLE_JS = String.raw`
             var pr = h('select', { 'aria-label': 'Pull requests', onchange: function () { pr.disabled = true; api('POST', '/api/repos/pr-mode', { mode: pr.value }).then(function (x) { pr.disabled = false; saved(x, 'Saved. The next push uses it.'); }); } },
               [['draft', 'Open as a draft'], ['open', 'Open for review'], ['link', 'Link only']].map(function (o) { return h('option', { value: o[0], text: o[1], selected: data.prMode === o[0] }); }));
             row('Pull requests', pr, 'After pushing, open the pull request on Bitbucket or GitHub with the worker’s title and description. A draft waits for a person to mark it ready. Needs pull request write access on the token.');
+          }
+          if (data.prLimits !== undefined) {
+            var limNum = function (v, label) { return h('input', { type: 'number', min: '1', max: '500', step: '1', value: v ? String(v) : '', placeholder: 'No limit', 'aria-label': label, style: 'width:110px' }); };
+            var perWorker = limNum(lim.perWorker, 'Most open pull requests per worker');
+            var perRepo = limNum(lim.perRepo, 'Most open pull requests per repo');
+            var saveLimits = function (e) { var restore = busy(e.target, 'Saving…'); api('POST', '/api/repos/pr-limits', { perWorker: perWorker.value, perRepo: perRepo.value }).then(function (x) { restore(); saved(x, 'Saved. The next push uses it.'); }); };
+            row('Open pull request limit',
+              h('div', { class: 'row', style: 'gap:8px 14px;flex-wrap:wrap;align-items:center' },
+                h('label', { class: 'row', style: 'gap:6px' }, h('span', { text: 'Per worker' }), perWorker),
+                h('label', { class: 'row', style: 'gap:6px' }, h('span', { text: 'Per repo' }), perRepo),
+                h('button', { class: 'btn small', text: 'Save', onclick: saveLimits })),
+              'Caps how many pull requests workers can have open at once, so they don’t outrun review and QA. “Per worker” counts one worker’s open pull requests across every repo; “per repo” counts all workers’ together in one repo. At the limit, the worker still pushes its branch — nothing is lost — but no pull request is opened: its run says so and leaves the link to open one by hand. Room comes back as open ones merge or close. Leave blank for no limit. Pull requests opened before a limit was set count towards “per repo” but not “per worker”.');
+          }
+          if (data.riskRules !== undefined) {
+            var patterns = function (list, label, eg) { return h('textarea', { rows: '4', 'aria-label': label, placeholder: eg, spellcheck: 'false', style: 'width:100%;max-width:420px;font-family:var(--mono, monospace);font-size:12.5px', text: list.join('\n') }); };
+            var high = patterns(risk.high, 'High-risk paths', 'src/billing/**\nsrc/auth/**\nmigrations/**');
+            var low = patterns(risk.low, 'Low-risk paths', 'docs/**\n**/*.md\n**/*.test.ts');
+            var saveRisk = function (e) { var restore = busy(e.target, 'Saving…'); api('POST', '/api/repos/risk-rules', { high: high.value, low: low.value }).then(function (x) { restore(); saved(x, 'Saved. The next pull request is labelled with it.'); }); };
+            row('Risk labels',
+              h('div', { style: 'display:grid;gap:8px' },
+                h('label', { style: 'display:grid;gap:4px' }, h('span', { text: 'High risk — any changed file matching one of these makes the pull request high risk' }), high),
+                h('label', { style: 'display:grid;gap:4px' }, h('span', { text: 'Low risk — only low if every changed file matches one of these' }), low),
+                h('div', null, h('button', { class: 'btn small', text: 'Save', onclick: saveRisk }))),
+              'Labels each new pull request risk: high, risk: medium or risk: low from the files it changes, and says why in its description. Anything neither high nor all-low is medium. One file pattern per line, from the repo root (** for any folders, * for any name); the same lists apply to every repo. GitHub gets a label; Bitbucket has no labels, so the title starts with [risk: high] instead. Use the label in your host’s rules — e.g. auto-merge low, require QA on high. Leave both empty to turn labels off.');
+          }
+          if (data.coverageRule !== undefined) {
+            var cov = data.coverageRule || {};
+            var covMin = h('input', { type: 'number', min: '1', max: '100', step: '1', value: cov.minPercent ? String(cov.minPercent) : '', placeholder: 'Off', 'aria-label': 'Coverage threshold, percent of changed lines', style: 'width:90px' });
+            var covCheck = h('input', { type: 'text', value: cov.check || '', placeholder: 'Find it (e.g. codecov/patch)', 'aria-label': 'Coverage check name', style: 'width:220px' });
+            var saveCov = function (e) { var restore = busy(e.target, 'Saving…'); api('POST', '/api/repos/coverage-rule', { minPercent: covMin.value, check: covCheck.value }).then(function (x) { restore(); saved(x, 'Saved. Applies when CI next finishes on a pull request.'); }); };
+            row('Low coverage raises risk',
+              h('div', { class: 'row', style: 'gap:8px 14px;flex-wrap:wrap;align-items:center' },
+                h('label', { class: 'row', style: 'gap:6px' }, h('span', { text: 'Below' }), covMin, h('span', { text: '% of changed lines covered' })),
+                h('label', { class: 'row', style: 'gap:6px' }, h('span', { text: 'from check' }), covCheck),
+                h('button', { class: 'btn small', text: 'Save', onclick: saveCov })),
+              'When CI finishes on a pull request a worker opened, overgo reads the coverage your CI reports for the lines that pull request changes. Below this number, the pull request becomes risk: high (GitHub label, or [risk: high] in a Bitbucket title) and gets one comment saying why. It only ever raises risk — good coverage never lowers it, since workers write their own tests — and once raised it stays high. Needs a CI check that reports coverage on changed lines, such as Codecov’s codecov/patch; leave the check name blank to find one by its name. No such check: nothing happens. Works with or without the risk paths above. Leave the number blank to turn it off.');
           }
           if (data.ticketStatus !== undefined) {
             var tstatus = h('input', { type: 'text', value: data.ticketStatus, placeholder: 'In review', 'aria-label': 'Move tickets to', style: 'width:200px' });

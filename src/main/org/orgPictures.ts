@@ -9,6 +9,8 @@ const ALLOWED: Array<{ host: string; path: RegExp }> = [
   { host: 'api.dicebear.com', path: /^\/\d+\.x\/[a-z0-9-]+\/(svg|png)$/i },
   // Fluent emoji, pinned in avatars.ts.
   { host: 'raw.githubusercontent.com', path: /^\/microsoft\/fluentui-emoji\/[0-9a-f]{40}\/assets\/[^?#]+\.(svg|png)$/i },
+  // overcli's own portraits, at a tag (avatars.ts).
+  { host: 'cdn.jsdelivr.net', path: /^\/gh\/overcodelions\/overcli-avatars@v\d+\/dist\/(128|512)\/[a-z0-9-]+\.(png|webp)$/ },
 ];
 const TYPES = /^image\/(svg\+xml|png|jpeg|webp|gif)(;|$)/i;
 const MAX_BYTES = 512 * 1024;

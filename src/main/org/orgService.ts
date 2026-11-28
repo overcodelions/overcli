@@ -13,7 +13,7 @@ import type { CheckTrial } from './repoSetup';
 import { collectKnownSecretValues, redactSecrets, scrubOutbound } from '../secretScrub';
 import type { LoginResult } from './toolLogin';
 import { draftPrompt, generalize, readDraft, readShape, readToolCall, setupPrompt } from './watchSetup';
-import { limitState, managerBudgets, paceFor, personSpendOn, spendByDay, spendDayWindow, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendDay, type WorkerUser } from '../../shared/org/spendView';
+import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
 import { randomUUID } from 'node:crypto';
 import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
@@ -46,19 +46,20 @@ import {
   hireDecision,
   isAdmin,
   otherPeopleLimit,
+  otherPeopleLimitFor,
   type OrgCaller,
   type OrgPolicy,
   type OrgRole, inAudience, isEmptyAudience, type Audience } from '../../shared/org/policy';
 import { isEphemeralWorker, sensitiveToolsHeld } from '../../shared/org/ephemeral';
 import { movedOnFrom, stalledRuns } from '../../shared/org/insights';
-import { buildThreads, nowLine, summarize, type WorkThread } from './workThreads';
+import { answerArtifact, buildThreads, nowLine, summarize, type WorkThread } from './workThreads';
 import { LANDED_ARTIFACT, pullRequestsIn, pullRequestsOpened, type LandedPullRequest } from './landBranches';
 import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools';
 import { stepsARunGrantCovers } from '../flows/stepEffect';
 import { parseFlowYaml, serializeFlow } from '../../shared/flows/yaml';
 import { copyFlowId, describeFlowEdit, holdFlowEdit, stepsOf, type FlowStepView } from './flowEdit';
 import { ORG_TUNING_DAYS, orgTuning, type OrgTuningSuggestion } from './orgTuning';
-import { defaultWorkerPicture, initialsPicture } from '../../shared/flows/avatars';
+import { defaultWorkerPicture, initialsPicture, portraitLink } from '../../shared/flows/avatars';
 import { readActivity, type ReviewInput, type ReviewResult, type ReviewedAnswer, type ReviewedRun } from './workerReview';
 import type { TuningWatchStartStore, WorkerReview, WorkerReviewStore } from './orgStores';
 import { SERVER_PR_STEP } from './serverFlow';
@@ -84,6 +85,7 @@ import { catalogFor, connectorTitle, connectorTool, TOOL_CATALOG, type CatalogTo
 import type { Discovery, SignInSummary } from './toolSignIn';
 import type { Deliverable, Destination, TriggerService, WorkerTrigger } from './triggers';
 import { argsFor, LISTEN_RULES, untrusted } from './triggers';
+import type { CoverageRule, PrLimits, RiskRules } from './prGate';
 import { checkGrantWarning, newPullRequestLink, prFlowId as prFlowIdFor, prFlowYaml as prFlowFor, workspaceFlowId, workspaceFlowYaml, type ConnectedRepo, type OrgWorkspace } from './repos';
 import type { ModelProvider, SecretStatus } from './secrets/service';
 import type { ToolTrouble } from './toolHealth';
@@ -168,6 +170,9 @@ export interface PendingHire {
   /// Hired for a team made while it waited on an approver: it joins that
   /// team, with this role, once it is hired.
   joinTeam?: { teamId: UUID; role: string };
+  /// Its face, picked when the offer is drafted so the offer shows it, and
+  /// kept when it is hired.
+  avatarUrl?: string;
   /// Published from someone's own install as a worker share file, rather
   /// than drafted here. The file is kept until the hire is made.
   imported?: {
@@ -515,6 +520,7 @@ export interface TeamMemberRow {
   role: string;
   state: WorkerState;
   doing?: string;
+  avatarUrl?: string;
 }
 
 /// One file in a team task's shared folder, for its Files tab.
@@ -790,6 +796,13 @@ export interface PersonRow {
   /// What they've asked for from Slack and elsewhere: how often, of whom.
   asked?: number;
   askedOf?: string[];
+  /// What they've cost workers they don't answer for this month, and the
+  /// limit on each such worker: their own (`ownOtherLimit`) or the org's.
+  /// Null: no limit.
+  usedOnOthersUSD: number;
+  usedOnOthers: Array<{ workerId: string; name: string; spentUSD: number; bySource: Partial<Record<SpendSource, number>> }>;
+  otherLimitUSD: number | null;
+  ownOtherLimit: boolean;
 }
 
 /// A tool a hire wants that this server has no install of.
@@ -808,6 +821,8 @@ export interface HireSummary {
   contract?: {
     name: string;
     tagline?: string;
+    /// The face it will have.
+    avatarUrl?: string;
     jobDescription: string;
     budgetUSDPerMonth: number;
     flows: string[];
@@ -1045,6 +1060,15 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     /// The status a ticket moves to once its pull request is pushed.
     ticketStatus?(): string | undefined;
     setTicketStatus?(status: string): Result;
+    /// The most pull requests workers may have open (prGate.ts).
+    prLimits?(): PrLimits;
+    setPrLimits?(raw: unknown): Result<{ limits: PrLimits }>;
+    /// Which paths make a pull request high or low risk (prGate.ts).
+    riskRules?(): RiskRules | undefined;
+    setRiskRules?(raw: unknown): Result<{ rules: RiskRules }>;
+    /// Low coverage on changed lines raises a pull request to high risk.
+    coverageRule?(): CoverageRule | undefined;
+    setCoverageRule?(raw: unknown): Result<{ rule: CoverageRule | null }>;
     /// Fixes a red CI build gets from its worker before its manager hears.
     ciRounds?(): number;
     setCiRounds?(n: number): Result;
@@ -2240,6 +2264,7 @@ export class OrgService {
     // trigger or a process stage was set up by someone who could.
     const use = !manages && via !== 'trigger' && !proposal ? this.useOfWorker(w, caller) : null;
     if (use?.state === 'stop') {
+      this.record({ ...caller, via }, `Stopped an ask of ${w.name} at ${caller.name}'s limit: ${use.text} this month.`);
       return { ok: false, error: `You've used ${use.text} on ${w.name} this month, so it can't take more from you until next month. ${managerFor(this.deps.workers.roster(), w.id)?.name ?? 'Its manager'} or an admin can help.` };
     }
     // A worker that only reads answers anyone allowed to ask it, as it would
@@ -2291,20 +2316,28 @@ export class OrgService {
     return { ok: true, askId: record.id, done, ...(use?.state === 'warn' ? { warning: `You've used ${use.text} on ${w.name} this month. It stops taking work from you at the limit.` } : {}) };
   }
 
+  /// What a run's cost is traced through: the asks, with where each came
+  /// from, and the runs team tasks launched.
+  private spendTrace(): { asks: SpendAsk[]; teamRuns: SpendTeamRun[] } {
+    const teamRuns = (this.deps.teams?.list().tasks ?? []).flatMap((t) =>
+      t.stages.flatMap((s) => s.assignments.flatMap((a) => (a.runId ? [{ runId: a.runId, teamName: t.teamName, ...(t.requestedBy ? { by: t.requestedBy.name, ...(t.requestedBy.slackUserId ? { slackUserId: t.requestedBy.slackUserId } : {}) } : {}) }] : []))),
+    );
+    const asks = this.allAsks().map((a) => ({ workerId: a.workerId, by: a.by, ...(a.slackUserId ? { slackUserId: a.slackUserId } : {}), ...(a.orchestrationId ? { orchestrationId: a.orchestrationId } : {}), ...(a.via ? { via: a.via } : {}) }));
+    return { asks, teamRuns };
+  }
+
   /// Who has cost each worker what this month, as far as it can be traced.
   private workerUsers(): Map<UUID, WorkerUser[]> {
     const runs = this.deps.workers.runCostsThisMonth?.() ?? [];
     if (!runs.length) return new Map();
-    const teamRuns = (this.deps.teams?.list().tasks ?? []).flatMap((t) =>
-      t.stages.flatMap((s) => s.assignments.flatMap((a) => (a.runId ? [{ runId: a.runId, teamName: t.teamName, ...(t.requestedBy ? { by: t.requestedBy.name, ...(t.requestedBy.slackUserId ? { slackUserId: t.requestedBy.slackUserId } : {}) } : {}) }] : []))),
-    );
-    return usersByWorker(runs, this.allAsks().map((a) => ({ workerId: a.workerId, by: a.by, ...(a.slackUserId ? { slackUserId: a.slackUserId } : {}), ...(a.orchestrationId ? { orchestrationId: a.orchestrationId } : {}) })), teamRuns);
+    const { asks, teamRuns } = this.spendTrace();
+    return usersByWorker(runs, asks, teamRuns);
   }
 
   /// Where someone stands on a worker that isn't theirs. Null: no limit here.
   private useOfWorker(w: Worker, caller: OrgCaller): { state: 'ok' | 'warn' | 'stop'; text: string } | null {
     const policy = this.policy();
-    const limit = otherPeopleLimit(policy);
+    const limit = otherPeopleLimitFor(policy, caller.slackUserId);
     if (limit === null || !this.deps.workers.runCostsThisMonth) return null;
     const spent = personSpendOn(this.workerUsers().get(w.id), caller);
     return { state: limitState(spent, limit, policy.alertAtPercent), text: `$${spent.toFixed(2)} of your $${limit} limit` };
@@ -2331,6 +2364,8 @@ export class OrgService {
     from: string;
     to: string;
     totalUSD: number;
+    /// The range's spend by where it came from.
+    bySource: Partial<Record<SpendSource, number>>;
     days: SpendDay[];
     workers: Array<{ id: UUID; name: string }>;
   }> {
@@ -2341,13 +2376,18 @@ export class OrgService {
     const { all, shown } = this.spendScope(caller, !!opts.all);
     if (opts.workerId && !shown.some((w) => w.id === opts.workerId)) return { ok: false, error: 'That worker isn’t one of the ones shown here.' };
     const ids = new Set(opts.workerId ? [opts.workerId] : shown.map((w) => w.id));
-    const days = spendByDay(read(win.fromMs, win.toMs).filter((r) => ids.has(r.workerId)), opts.from, opts.to, opts.tzOffsetMin);
+    const { asks, teamRuns } = this.spendTrace();
+    const trace = runTracer(asks, teamRuns);
+    const days = spendByDay(read(win.fromMs, win.toMs).filter((r) => ids.has(r.workerId)), opts.from, opts.to, opts.tzOffsetMin, (r) => trace(r).source);
+    const bySource: Partial<Record<SpendSource, number>> = {};
+    for (const d of days) for (const x of d.bySource) bySource[x.source] = (bySource[x.source] ?? 0) + x.costUSD;
     return {
       ok: true,
       scope: all ? 'all' : 'mine',
       from: opts.from,
       to: opts.to,
       totalUSD: days.reduce((n, d) => n + d.totalUSD, 0),
+      bySource,
       days,
       workers: shown.map((w) => ({ id: w.id, name: w.name })).sort((a, b) => a.name.localeCompare(b.name)),
     };
@@ -2372,7 +2412,18 @@ export class OrgService {
     const policy = this.policy();
     const { roster, admin, all, shown } = this.spendScope(caller, !!opts.all);
     const spent = this.deps.workers.spentThisMonth();
-    const users = this.workerUsers();
+    // Each person by the name the org knows them by now, not whatever they
+    // went by when they asked (a token's handle, an old Slack name).
+    const users = new Map(
+      [...this.workerUsers()].map(([id, rows]) => [
+        id,
+        rows.map((u) => {
+          const name = u.slackUserId ? this.namesFor([u.slackUserId])[0] : u.by;
+          const by = name && name !== u.slackUserId ? name : u.by;
+          return { ...u, by, label: u.teamName ? `${u.teamName}, for ${by}` : by };
+        }),
+      ]),
+    );
     const now = this.now();
     const workers = shown
       .map((w) => {
@@ -4434,6 +4485,7 @@ export class OrgService {
             contract: {
               name: c.name,
               ...(c.tagline ? { tagline: c.tagline } : {}),
+              ...(hire.avatarUrl ? { avatarUrl: hire.avatarUrl } : {}),
               jobDescription: c.jobDescription,
               budgetUSDPerMonth: hire.options.budgetUSDPerMonth ?? c.budgetUSDPerMonth,
               flows,
@@ -4555,6 +4607,11 @@ export class OrgService {
     } else {
       delete hire.questions;
       hire.drafted = res.drafted;
+      // Its face, so the offer shows who you're hiring: the one the drafter
+      // gave the persona it named, else one from a random seed.
+      const portrait = res.drafted.contract.portrait;
+      if (portrait) hire.avatarUrl = portraitLink(portrait);
+      else if (!hire.avatarUrl) hire.avatarUrl = defaultWorkerPicture(randomUUID());
     }
     this.putHire(hire);
     return { ok: true, hire: this.summarize(hire) };
@@ -4706,12 +4763,14 @@ export class OrgService {
         ...(hire.options.reportsTo ? { reportsTo: hire.options.reportsTo } : {}),
         ...(hire.options.visibility && hire.options.visibility !== 'private' ? { visibility: hire.options.visibility } : {}),
         ...(hire.role ? { role: hire.role.name } : {}),
+        // The face the offer showed.
+        ...(hire.avatarUrl ? { avatarUrl: hire.avatarUrl } : {}),
       },
     });
     if (!saved.ok) return saved;
     this.putHire(null, hire.id);
-    // Its face from the start: a pixel robot, its own from a random seed. No
-    // model turn; "Pick one for me" and the picker are there to change it.
+    // Its face from the start: the offer's portrait, or one from a random
+    // seed. No model turn; "Pick one for me" and the picker change it.
     // Hired from a role that works on the team's pull requests: it may push onto them (an admin made the role).
     const pictured = saved.worker.avatarUrl ? saved.worker : { ...saved.worker, avatarUrl: defaultWorkerPicture(randomUUID()) };
     const worker = hire.role?.teamPullRequests && !pictured.caps.continueOpenPrs ? { ...pictured, caps: { ...pictured.caps, continueOpenPrs: true } } : pictured;
@@ -5883,8 +5942,10 @@ export class OrgService {
     return Math.max(r.createdAt, ...(r.attempts ?? []).map((a) => a.endedAt ?? a.startedAt));
   }
 
+  /// A run's answer: its newest file, or the report its last step only
+  /// logged or sent, when that's what came last (answerArtifact).
   private static newestArtifact(r: FlowRun): { name: string; body: string } | undefined {
-    return Object.values(r.artifacts ?? {}).sort((a, b) => b.producedAt - a.producedAt)[0];
+    return answerArtifact(r);
   }
 
   private static runOutcome(r: FlowRun): RunPast['outcome'] {
@@ -7466,7 +7527,7 @@ export class OrgService {
   // ---- REPOS ------------------------------------------------------------
 
   /// Connected repos, and who works in each.
-  repoList(caller: OrgCaller): Result<{ repos: Array<ConnectedRepo & { workers: string[]; canPush: boolean; tokenEnv?: string; toolchainGaps?: KitUse[]; checkTrial?: { ok?: boolean; finishedAt: number } }>; workspaces: Array<OrgWorkspace & { workers: string[] }>; testsOff?: string; ciRounds?: number; prMode?: 'link' | 'draft' | 'open'; ticketStatus?: string; branchPrefix?: string; lastRefreshedAt?: number; checksWarning?: string }> {
+  repoList(caller: OrgCaller): Result<{ repos: Array<ConnectedRepo & { workers: string[]; canPush: boolean; tokenEnv?: string; toolchainGaps?: KitUse[]; checkTrial?: { ok?: boolean; finishedAt: number } }>; workspaces: Array<OrgWorkspace & { workers: string[] }>; testsOff?: string; ciRounds?: number; prMode?: 'link' | 'draft' | 'open'; prLimits?: PrLimits; riskRules?: RiskRules; coverageRule?: CoverageRule | null; ticketStatus?: string; branchPrefix?: string; lastRefreshedAt?: number; checksWarning?: string }> {
     if (!this.deps.repos) return { ok: false, error: 'Repos are not available on this server.' };
     if (!canHire(this.policy(), caller)) return { ok: false, error: 'Only people who may hire workers can see the repos.' };
     const roster = this.deps.workers.roster();
@@ -7489,6 +7550,9 @@ export class OrgService {
       ...(testsOff ? { testsOff } : {}),
       ...(repos.ciRounds ? { ciRounds: repos.ciRounds() } : {}),
       ...(repos.prMode ? { prMode: repos.prMode() } : {}),
+      ...(repos.prLimits ? { prLimits: repos.prLimits() } : {}),
+      ...(repos.riskRules ? { riskRules: repos.riskRules() ?? { high: [], low: [] } } : {}),
+      ...(repos.coverageRule ? { coverageRule: repos.coverageRule() ?? null } : {}),
       ...(repos.setTicketStatus ? { ticketStatus: repos.ticketStatus?.() ?? '' } : {}),
       ...(repos.branchPrefix ? { branchPrefix: repos.branchPrefix() } : {}),
       ...(repos.lastRefreshed?.() ? { lastRefreshedAt: repos.lastRefreshed!() } : {}),
@@ -7562,6 +7626,55 @@ export class OrgService {
     const s = status.trim();
     if (res.ok) this.record(caller, s ? `Set tickets to move to "${s}" once their pull request is pushed.` : 'Set tickets to move to whichever status means in review once their pull request is pushed.');
     return res;
+  }
+
+  /// The most pull requests workers may have open; empty is no limit.
+  prLimits(): PrLimits {
+    return this.deps.repos?.prLimits?.() ?? {};
+  }
+
+  setPrLimits(caller: OrgCaller, raw: unknown): Result {
+    const repos = this.deps.repos;
+    if (!repos?.setPrLimits) return { ok: false, error: 'Repos are not available on this server.' };
+    if (!isAdmin(this.policy(), caller)) return { ok: false, error: 'Only admins can change the open pull request limits.' };
+    const res = repos.setPrLimits(raw);
+    if (!res.ok) return res;
+    const { perWorker, perRepo } = res.limits;
+    const said = [perWorker ? `${perWorker} per worker` : 'no limit per worker', perRepo ? `${perRepo} per repo` : 'no limit per repo'].join(', ');
+    this.record(caller, `Set the open pull request limits: ${said}.`);
+    return { ok: true };
+  }
+
+  /// Which paths make a pull request high or low risk; undefined: no labels.
+  riskRules(): RiskRules | undefined {
+    return this.deps.repos?.riskRules?.();
+  }
+
+  setRiskRules(caller: OrgCaller, raw: unknown): Result {
+    const repos = this.deps.repos;
+    if (!repos?.setRiskRules) return { ok: false, error: 'Repos are not available on this server.' };
+    if (!isAdmin(this.policy(), caller)) return { ok: false, error: 'Only admins can change the risk paths.' };
+    const res = repos.setRiskRules(raw);
+    if (!res.ok) return res;
+    const { high, low } = res.rules;
+    this.record(caller, !high.length && !low.length ? 'Turned pull request risk labels off.' : `Set the risk paths: high ${high.length ? high.join(', ') : '(none)'}; low ${low.length ? low.join(', ') : '(none)'}.`);
+    return { ok: true };
+  }
+
+  /// Low coverage on changed lines raises a pull request to high risk; undefined: off.
+  coverageRule(): CoverageRule | undefined {
+    return this.deps.repos?.coverageRule?.();
+  }
+
+  setCoverageRule(caller: OrgCaller, raw: unknown): Result {
+    const repos = this.deps.repos;
+    if (!repos?.setCoverageRule) return { ok: false, error: 'Repos are not available on this server.' };
+    if (!isAdmin(this.policy(), caller)) return { ok: false, error: 'Only admins can change the coverage rule.' };
+    const res = repos.setCoverageRule(raw);
+    if (!res.ok) return res;
+    const r = res.rule;
+    this.record(caller, r ? `Set pull requests to be raised to high risk when coverage on changed lines is below ${r.minPercent}%${r.check ? ` (from ${r.check})` : ''}.` : 'Turned the coverage rule off.');
+    return { ok: true };
   }
 
   /// How many fixes a red CI build gets from its worker (ciWatch.ts).
@@ -9125,6 +9238,7 @@ export class OrgService {
         name: w?.name ?? 'a former worker',
         role: m.role,
         state: w ? workerState(w, runs) : ('idle' as WorkerState),
+        ...(w?.avatarUrl ? { avatarUrl: w.avatarUrl } : {}),
         ...(piece ? { doing: `${piece.t.stages[piece.t.stageIndex].title}: ${piece.a.ask.split(/(?<=[.!?])\s/)[0].slice(0, 140)}` } : {}),
       };
     });
@@ -9569,11 +9683,11 @@ export class OrgService {
   /// The teams someone can see: those with a member they can see. A
   /// disbanded team only with `disbanded`, for what it delivered (the
   /// Library, its task pages): it takes no work and lists nowhere.
-  teams(caller: OrgCaller, opts: { disbanded?: boolean } = {}): Array<{ id: UUID; name: string; shortName?: string; shortNameAuto?: boolean; purpose?: string; avatarUrl?: string; members: Array<{ name: string; role: string }>; canBrief: boolean; whoCanBrief: NonNullable<Team['whoCanBrief']>; picked?: true }> {
+  teams(caller: OrgCaller, opts: { disbanded?: boolean } = {}): Array<{ id: UUID; name: string; shortName?: string; shortNameAuto?: boolean; purpose?: string; avatarUrl?: string; members: Array<{ workerId: UUID; name: string; role: string; avatarUrl?: string }>; canBrief: boolean; whoCanBrief: NonNullable<Team['whoCanBrief']>; picked?: true }> {
     if (!this.deps.teams) return [];
     const policy = this.policy();
     const roster = this.deps.workers.roster();
-    const names = new Map(roster.map((w) => [w.id, w.name]));
+    const byId = new Map(roster.map((w) => [w.id, w]));
     const short = this.teamShortNames();
     return this.deps.teams
       .list()
@@ -9584,7 +9698,11 @@ export class OrgService {
         ...(short.has(t.id) ? { shortName: short.get(t.id), ...(t.shortName ? {} : { shortNameAuto: true }) } : {}),
         ...(t.purpose ? { purpose: t.purpose } : {}),
         ...(t.avatarUrl ? { avatarUrl: t.avatarUrl } : {}),
-        members: t.members.map((m) => ({ name: names.get(m.workerId) ?? 'a former worker', role: m.role })),
+        // Each member's face too, so a team's card can fan them out.
+        members: t.members.map((m) => {
+          const w = byId.get(m.workerId);
+          return { workerId: m.workerId, name: w?.name ?? 'a former worker', role: m.role, ...(w?.avatarUrl ? { avatarUrl: w.avatarUrl } : {}) };
+        }),
         canBrief: this.mayBrief(caller, t),
         // Who may give it tasks, for its card: the kind only. The people a
         // picked audience names stay on the team's own settings.
@@ -9726,12 +9844,17 @@ export class OrgService {
   }
 
   /// A worker's or team's picture, by id: what Slack posts it under. Its
-  /// initials when nobody picked one.
+  /// initials when nobody picked one. A team with no picture of its own posts
+  /// as its first member who has one, the one in front of its fan in the
+  /// console: a Slack icon is one image, so the fan itself can't go.
   pictureOf(id: string): string | undefined {
     const w = this.deps.workers.get(id);
     if (w) return w.avatarUrl ?? initialsPicture(w.id, w.name);
     const t = this.deps.teams?.list().teams.find((x) => x.id === id);
-    return t ? (t.avatarUrl ?? initialsPicture(t.id, t.name)) : undefined;
+    if (!t) return undefined;
+    if (t.avatarUrl) return t.avatarUrl;
+    const face = t.members.map((m) => this.deps.workers.get(m.workerId)?.avatarUrl).find(Boolean);
+    return face ?? initialsPicture(t.id, t.name);
   }
 
   /// Retire a team: its open work cancelled, and it takes no more, but what
@@ -10058,7 +10181,7 @@ export class OrgService {
     const roster = this.deps.workers.roster();
     const spent = this.deps.workers.spentThisMonth();
     const approvers = approversFor(policy);
-    const rows = new Map<string, PersonRow>();
+    const rows = new Map<string, Omit<PersonRow, 'usedOnOthersUSD' | 'usedOnOthers' | 'otherLimitUSD' | 'ownOtherLimit'>>();
     const key = (p: { name: string; slackUserId?: string }) => p.slackUserId ?? `name:${p.name}`;
     const roleOf = (id?: string, admin = false): PersonRow['role'] =>
       admin || (id && policy.admins.includes(id))
@@ -10106,7 +10229,7 @@ export class OrgService {
     // person, and has no Slack id here.
     const used = (who: { name: string; slackUserId?: string }, of: string, at: number) => {
       if (!who.slackUserId) return;
-      const row: PersonRow = rows.get(who.slackUserId) ?? { name: who.name, slackUserId: who.slackUserId, allowanceUSD: allowanceFor(policy, who.slackUserId), role: roleOf(who.slackUserId), workers: 0, spentUSD: 0, devices: [] };
+      const row = rows.get(who.slackUserId) ?? { name: who.name, slackUserId: who.slackUserId, allowanceUSD: allowanceFor(policy, who.slackUserId), role: roleOf(who.slackUserId), workers: 0, spentUSD: 0, devices: [] };
       row.asked = (row.asked ?? 0) + 1;
       row.askedOf = [...new Set([...(row.askedOf ?? []), of])];
       const seen = Math.max(row.lastSeen ?? 0, at);
@@ -10124,7 +10247,23 @@ export class OrgService {
       if (id) used({ name: a.via === 'trigger' && !a.slackUserId ? nameOf(id) : a.by, slackUserId: id }, a.workerName, a.at);
     }
     for (const t of this.deps.teams?.list().tasks ?? []) if (t.requestedBy?.slackUserId) used({ name: t.requestedBy.name, slackUserId: t.requestedBy.slackUserId }, t.teamName, t.createdAt);
-    return { ok: true, people: [...rows.values()].sort((a, b) => a.name.localeCompare(b.name)) };
+    // What each has cost workers they don't answer for, against their limit.
+    const others = useOfOthers(this.workerUsers(), (id) => managerFor(roster, id)?.slackUserId);
+    const nameOfWorker = new Map(roster.map((w) => [w.id as string, w.name]));
+    for (const id of others.keys()) {
+      if (!rows.has(id)) rows.set(id, { name: this.namesFor([id])[0], slackUserId: id, allowanceUSD: allowanceFor(policy, id), role: roleOf(id), workers: 0, spentUSD: 0, devices: [] });
+    }
+    const people: PersonRow[] = [...rows.values()].map((r) => {
+      const use = r.slackUserId ? others.get(r.slackUserId) : undefined;
+      return {
+        ...r,
+        usedOnOthersUSD: use?.totalUSD ?? 0,
+        usedOnOthers: (use?.workers ?? []).map((w) => ({ ...w, name: nameOfWorker.get(w.workerId) ?? 'A worker no longer here' })),
+        otherLimitUSD: otherPeopleLimitFor(policy, r.slackUserId),
+        ownOtherLimit: !!r.slackUserId && policy.otherPeopleLimits?.[r.slackUserId] !== undefined,
+      };
+    });
+    return { ok: true, people: people.sort((a, b) => a.name.localeCompare(b.name)) };
   }
 
   /// Setup → Tuning: what goes wrong across every worker's runs, with the

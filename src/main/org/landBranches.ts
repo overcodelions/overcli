@@ -39,7 +39,16 @@ export interface LandDeps {
   /// What every pushed branch starts with (the console's setting). Absent: `overcli/`.
   branchPrefix?(): string;
   /// Open (or find) the pull request for a pushed branch. Null: links only.
-  openPr?(repo: ConnectedRepo, branch: string, title: string, body: string): Promise<{ url: string; draft: boolean; existed?: true } | { error: string } | null>;
+  /// `held`: not opened, on purpose (an open pull request limit), and why.
+  /// `ctx`: the worker it's for and the files the branch changes, for the
+  /// limits and the risk label (prGate.ts).
+  openPr?(
+    repo: ConnectedRepo,
+    branch: string,
+    title: string,
+    body: string,
+    ctx?: { workerId?: string; files?: string[] },
+  ): Promise<{ url: string; draft: boolean; existed?: true } | { error: string } | { held: string } | null>;
   /// After a run's branches are pushed: the ticket follow-up hangs off this.
   onLanded?(run: FlowRun, landed: Landed[]): void;
   /// Nothing pushed anywhere: a CI fix that changed nothing hangs off this.
@@ -60,6 +69,8 @@ export interface Landed {
   existed?: true;
   /// Why the pull request couldn't be opened; the link to open one stands.
   prError?: string;
+  /// Why it wasn't opened on purpose (an open pull request limit); the link stands.
+  prHeld?: string;
   error?: string;
 }
 
@@ -154,7 +165,7 @@ export class BranchLander {
       const repo = this.deps.repos().find((r) => r.path === place.projectPath);
       out.push(
         await this.landOne(place, repo, `${o.branch}-fix`, message, '', o.head, undefined, o.branch)
-          .then((l) => (l.updated ? l : this.withPr(l, repo, message, '')))
+          .then((l) => (l.updated ? l : this.withPr(l, repo, message, '', place.worktreePath, run.workerId)))
           .catch((err: unknown) => ({ repo: o.repo, error: err instanceof Error ? err.message : String(err) })),
       );
     }
@@ -176,7 +187,7 @@ export class BranchLander {
       // One repo going wrong must not cost the others their links.
       out.push(
         await this.landOne(place, repo, branch, title, body, baseline, run.createdAt, run.continues)
-          .then((l) => this.withPr(l, repo, title, body))
+          .then((l) => this.withPr(l, repo, title, body, place.worktreePath, run.workerId))
           .catch((err: unknown) => ({ repo: place.name, error: err instanceof Error ? err.message : String(err) })),
       );
     }
@@ -287,10 +298,19 @@ export class BranchLander {
 
   /// A pushed branch's pull request, opened through the host when the Repos
   /// page says so. Failing that, the link to open one stays.
-  private async withPr(l: Landed, repo: ConnectedRepo | undefined, title: string, body: string): Promise<Landed> {
+  private async withPr(l: Landed, repo: ConnectedRepo | undefined, title: string, body: string, cwd?: string, workerId?: string): Promise<Landed> {
     if (!repo || !l.branch || l.error || l.skipped || !this.deps.openPr) return l;
-    const pr = await this.deps.openPr(repo, l.branch, title, body).catch((err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }));
+    // What the branch changes against the default branch, for the risk label.
+    const diff = cwd ? await this.deps.git(['diff', '--name-only', `origin/${repo.defaultBranch}...HEAD`], cwd).catch(() => null) : null;
+    const files = diff?.ok ? diff.stdout.split('\n').map((f) => f.trim()).filter(Boolean) : undefined;
+    const pr = await this.deps
+      .openPr(repo, l.branch, title, body, { ...(workerId ? { workerId } : {}), ...(files ? { files } : {}) })
+      .catch((err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }));
     if (!pr) return l;
+    if ('held' in pr) {
+      this.deps.log(`Didn't open the pull request for ${l.repo} ${l.branch}: ${pr.held}`);
+      return { ...l, prHeld: pr.held };
+    }
     if ('error' in pr) {
       this.deps.log(`Couldn't open the pull request for ${l.repo} ${l.branch}: ${pr.error}`);
       return { ...l, prError: pr.error };
@@ -329,9 +349,9 @@ export function describe(landed: Landed[]): string {
         : l.pr
         ? `${l.pr === 'draft' ? 'Opened a draft pull request' : 'Opened a pull request'} for ${l.repo}: ${l.url} (branch ${l.branch})`
         : l.url
-        ? `Open a pull request for ${l.repo}: ${l.url} (branch ${l.branch})${l.prError ? ` (it couldn't be opened for you: ${l.prError})` : ''}`
+        ? `Open a pull request for ${l.repo}: ${l.url} (branch ${l.branch})${l.prHeld ? ` (held back: ${l.prHeld})` : l.prError ? ` (it couldn't be opened for you: ${l.prError})` : ''}`
         : l.branch
-          ? `${l.repo}: pushed branch ${l.branch}${l.prError ? ` (no pull request: ${l.prError})` : ''}`
+          ? `${l.repo}: pushed branch ${l.branch}${l.prHeld ? ` (no pull request, held back: ${l.prHeld})` : l.prError ? ` (no pull request: ${l.prError})` : ''}`
           : l.skipped
             ? `${l.repo}: not pushed — ${l.skipped}`
             : `${l.repo}: could not push — ${pushAdvice(l.error ?? '')}`,

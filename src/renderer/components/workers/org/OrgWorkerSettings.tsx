@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { OrgServerStatus } from '@shared/types';
 import { ago, enc, money, orgCall, useDirectoryData, useOrgTab, type OrgWorker } from './orgTabStore';
 import { Face } from './OrgPane';
+import { PortraitPicker } from '../PortraitPicker';
 
 type Audience = { people?: string[]; groups?: string[]; roles?: string[] };
 type Cadence = { kind: 'daily'; time: string; days?: number[] } | { kind: 'interval'; everyMinutes: number; days?: number[] } | null;
@@ -278,9 +279,12 @@ export function OrgWorkerSettings({ server, detail, onChanged, top = 0 }: { serv
                 <Field id="s-tag" label="What it does, in a line" help="The line under its name, here and wherever it is listed.">
                   <input id="s-tag" value={f.tagline} onChange={(e) => set('tagline', e.target.value)} className={field} />
                 </Field>
-                <Field id="s-pic" label="Picture" help="A link to an image, or leave it empty for initials. Pick from the console’s gallery there.">
+                <Field id="s-pic" label="Picture" help="Pick a portrait, link an image of your own, or leave it empty for initials. The console has more.">
                   <input id="s-pic" value={f.avatarUrl} onChange={(e) => set('avatarUrl', e.target.value)} placeholder="https://…" className={field} />
                 </Field>
+                <div className="md:col-span-2">
+                  <PortraitPicker value={f.avatarUrl} onPick={(url) => set('avatarUrl', url)} disabled={!can} />
+                </div>
               </div>
             </div>
             <JobEditor serverId={server.id} workerId={w.id} name={w.name} job={f.job} initial={initial.job} onJob={(j) => set('job', j)} disabled={!can} />

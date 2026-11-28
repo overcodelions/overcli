@@ -12,6 +12,7 @@ import type { FlowRun } from './schema';
 import type { ScheduleTrigger } from './schedule';
 import { SCHEDULE_AUTO_APPROVE_MAX, describeTrigger, parseTimeOfDay } from './schedule';
 import { cronError, cronIntervalMinutes, parseCron } from './cron';
+import { knownPortrait } from './avatars';
 
 export type WorkerTrustLevel = 'probation' | 'trusted' | 'autonomous';
 /// HISTORICAL ONLY. The desk used to make you classify each message as a
@@ -932,6 +933,10 @@ export interface WorkerContract {
   /// extra, and a starter written from the real job beats anything the
   /// roster could derive later.
   errandStarters?: string[];
+  /// The portrait the drafter gave the persona it named (avatars.ts). The
+  /// drafter, not a list of names, because it knows who it imagined: "Dana"
+  /// or "Sam" could be anyone.
+  portrait?: string;
   jobDescription: string;
   /// `null` when the job is one you drive yourself — see `Worker.cadence`.
   cadence: ScheduleTrigger | null;
@@ -1192,6 +1197,7 @@ export function parseWorkerContract(
     name: name || 'Worker',
     tagline,
     errandStarters: errandStarters.length > 0 ? errandStarters : undefined,
+    ...(knownPortrait(e.portrait) ? { portrait: knownPortrait(e.portrait) } : {}),
     jobDescription,
     cadence: coerceCadence(e.cadence),
     maxItemsPerShift: cappedItems,

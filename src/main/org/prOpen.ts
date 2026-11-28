@@ -7,6 +7,7 @@
 // handed back, never a second pull request.
 
 import { authFor, slugOf } from './ciWatch';
+import { OWN_MARK } from './prWatch';
 import type { ConnectedRepo } from './repos';
 
 export type PrMode = 'link' | 'draft' | 'open';
@@ -63,7 +64,7 @@ export async function findOpenPullRequest(
 
 export async function openPullRequest(
   repo: ConnectedRepo,
-  pr: { branch: string; title: string; body: string; draft: boolean },
+  pr: { branch: string; title: string; body: string; draft: boolean; labels?: string[] },
   deps: { env(name: string): string | undefined; fetchImpl?: typeof fetch },
 ): Promise<Opened> {
   const slug = slugOf(repo);
@@ -72,7 +73,9 @@ export async function openPullRequest(
   if (!auth) return { ok: false, error: 'There is no token for this repo’s host.' };
   const f = deps.fetchImpl ?? fetch;
   const headers = { ...auth, Accept: 'application/json', 'Content-Type': 'application/json' };
-  const title = pr.title.slice(0, 250);
+  const labels = pr.labels?.filter(Boolean) ?? [];
+  // Bitbucket pull requests have no labels, so the title carries them.
+  const title = (slug.host === 'bitbucket' && labels.length ? `${labels.map((l) => `[${l}]`).join(' ')} ${pr.title}` : pr.title).slice(0, 250);
   if (slug.host === 'bitbucket') {
     const base = `${BB}/${slug.owner}/${slug.name}/pullrequests`;
     // One already open from this branch: that's the one, as it is. Asked
@@ -98,7 +101,11 @@ export async function openPullRequest(
   const gh = { ...headers, 'X-GitHub-Api-Version': '2022-11-28' };
   const res = await f(`${GH}/${slug.owner}/${slug.name}/pulls`, { method: 'POST', headers: gh, body: JSON.stringify({ title, body: pr.body, head: pr.branch, base: repo.defaultBranch, draft: pr.draft }) });
   if (res.ok) {
-    const j = (await res.json()) as { html_url?: string };
+    const j = (await res.json()) as { html_url?: string; number?: number };
+    // A label that won't go on (no Issues permission) leaves the pull request as it is.
+    if (j.number && labels.length) {
+      await f(`${GH}/${slug.owner}/${slug.name}/issues/${j.number}/labels`, { method: 'POST', headers: gh, body: JSON.stringify({ labels }) }).catch(() => undefined);
+    }
     if (j.html_url) return { ok: true, url: j.html_url };
   }
   const why = res.ok ? '' : await said(res);
@@ -107,4 +114,42 @@ export async function openPullRequest(
     .catch(() => null);
   if (found?.[0]?.html_url) return { ok: true, url: found[0].html_url, existed: true };
   return { ok: false, error: `GitHub said ${res.status}${why ? `: ${why}` : ''}.${scopeHint('github', res.status)}` };
+}
+
+/// Raise an open pull request to high risk: the label (GitHub) or the title's
+/// tag (Bitbucket) becomes `risk: high`, and a comment says why. Its other
+/// risk labels go. Ends with OWN_MARK, so the PR watcher doesn't wake a worker for it.
+export async function raiseToHighRisk(
+  repo: ConnectedRepo,
+  prUrl: string,
+  why: string,
+  deps: { env(name: string): string | undefined; fetchImpl?: typeof fetch },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const slug = slugOf(repo);
+  const auth = authFor(repo, deps.env);
+  if (!slug || !auth) return { ok: false, error: 'There is no token for this repo’s host.' };
+  const f = deps.fetchImpl ?? fetch;
+  const headers = { ...auth, Accept: 'application/json', 'Content-Type': 'application/json' };
+  const comment = `Raised to **risk: high**: ${why}.\n\n${OWN_MARK}`;
+  if (slug.host === 'bitbucket') {
+    const id = /\/pull-requests\/(\d+)/.exec(prUrl)?.[1];
+    if (!id) return { ok: false, error: `${prUrl} isn't a Bitbucket pull request link.` };
+    const base = `${BB}/${slug.owner}/${slug.name}/pullrequests/${id}`;
+    const got = await f(base, { headers }).then((r) => (r.ok ? (r.json() as Promise<{ title?: string }>) : null)).catch(() => null);
+    if (!got?.title) return { ok: false, error: `Bitbucket wouldn't give the pull request ${id}.` };
+    const title = `[risk: high] ${got.title.replace(/^(\[risk: (?:low|medium|high)\]\s*)+/, '')}`.slice(0, 250);
+    const put = await f(base, { method: 'PUT', headers, body: JSON.stringify({ title }) });
+    if (!put.ok) return { ok: false, error: `Bitbucket said ${put.status}: ${await said(put)}` };
+    await f(`${base}/comments`, { method: 'POST', headers, body: JSON.stringify({ content: { raw: comment } }) }).catch(() => undefined);
+    return { ok: true };
+  }
+  const num = /\/pull\/(\d+)/.exec(prUrl)?.[1];
+  if (!num) return { ok: false, error: `${prUrl} isn't a GitHub pull request link.` };
+  const gh = { ...headers, 'X-GitHub-Api-Version': '2022-11-28' };
+  const issue = `${GH}/${slug.owner}/${slug.name}/issues/${num}`;
+  for (const old of ['risk: low', 'risk: medium']) await f(`${issue}/labels/${encodeURIComponent(old)}`, { method: 'DELETE', headers: gh }).catch(() => undefined);
+  const add = await f(`${issue}/labels`, { method: 'POST', headers: gh, body: JSON.stringify({ labels: ['risk: high'] }) });
+  if (!add.ok) return { ok: false, error: `GitHub said ${add.status}: ${await said(add)} (labels need Issues: write on the token)` };
+  await f(`${issue}/comments`, { method: 'POST', headers: gh, body: JSON.stringify({ body: comment }) }).catch(() => undefined);
+  return { ok: true };
 }

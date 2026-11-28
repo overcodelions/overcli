@@ -53,7 +53,7 @@ import { fleetStatus, fleetTokensFile, fleetUrlProblem, loadFleetTokens, saveFle
 import { host } from '../main/host';
 import { Store } from '../main/store';
 import type { ScheduleTrigger } from '../shared/flows/schedule';
-import { DRAWN_GROUPS, PICTURE_TONES, avatarChoices, drawnForSearch, searchPictures } from '../shared/flows/avatars';
+import { DRAWN_GROUPS, PICTURE_TONES, PORTRAIT_GROUPS, avatarChoices, drawnForSearch, portraitChoices, searchPictures } from '../shared/flows/avatars';
 import { FLUENT_EMOJI } from '../shared/flows/fluentEmoji';
 import type { AccessService, PersonRole } from '../main/org/accessService';
 import { withoutEmails } from '../main/org/peopleDirectory';
@@ -241,6 +241,7 @@ function accessRoutes(org: OrgService, access: AccessService, slackPeople?: () =
     },
     { method: 'POST', path: /^\/api\/admin\/people\/role$/, handle: (c, b) => access.setRole(c, str(b.slackUserId), role(b.role), money(b.allowanceUSD)) },
     { method: 'POST', path: /^\/api\/admin\/people\/allowance$/, handle: (c, b) => access.setAllowance(c, str(b.slackUserId), typeof b.allowanceUSD === 'number' ? b.allowanceUSD : null) },
+    { method: 'POST', path: /^\/api\/admin\/people\/other-limit$/, handle: (c, b) => access.setOtherPeopleLimit(c, str(b.slackUserId), typeof b.limitUSD === 'number' ? b.limitUSD : null) },
     { method: 'POST', path: /^\/api\/admin\/people\/signout$/, handle: (c, b) => access.signOutEverywhere(c, str(b.slackUserId)) },
     { method: 'POST', path: /^\/api\/admin\/open-join$/, handle: (c, b) => access.setOpenJoin(c, b.on === true) },
     { method: 'GET', path: /^\/api\/admin\/rules$/, handle: (c) => access.rules(c) },
@@ -1519,6 +1520,9 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     { method: 'POST', path: /^\/api\/toolchains\/default$/, handle: (c, b) => org.setToolchainDefault(c, str(b.kit), str(b.version)) },
     { method: 'POST', path: /^\/api\/toolchains\/([^/]+)\/remove$/, handle: (c, _b, [id]) => org.removeToolchain(c, decodeURIComponent(id)) },
     { method: 'POST', path: /^\/api\/repos\/pr-mode$/, handle: (c, b) => org.setPrMode(c, str(b.mode)) },
+    { method: 'POST', path: /^\/api\/repos\/pr-limits$/, handle: (c, b) => org.setPrLimits(c, { perWorker: b.perWorker, perRepo: b.perRepo }) },
+    { method: 'POST', path: /^\/api\/repos\/risk-rules$/, handle: (c, b) => org.setRiskRules(c, { high: b.high, low: b.low }) },
+    { method: 'POST', path: /^\/api\/repos\/coverage-rule$/, handle: (c, b) => org.setCoverageRule(c, { minPercent: b.minPercent, check: b.check }) },
     { method: 'POST', path: /^\/api\/repos\/ticket-status$/, handle: (c, b) => org.setTicketStatus(c, str(b.status)) },
     { method: 'POST', path: /^\/api\/repos\/ci-rounds$/, handle: (c, b) => org.setCiRounds(c, Number(b.rounds)) },
     { method: 'POST', path: /^\/api\/repos\/([^/]+)\/toolchain$/, handle: (c, b, [name]) => org.setRepoToolchain(c, decodeURIComponent(name), str(b.kit), str(b.version) || null) },
@@ -1876,9 +1880,11 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     {
       method: 'GET',
       path: /^\/api\/avatars$/,
-      // Fluent pictures by search (the picks with none), or drawn avatars.
+      // Portraits, Fluent pictures by search (the picks with none), or drawn avatars.
       handle: (_c, _b, _p, url) =>
-        url.searchParams.get('kind') === 'drawn'
+        url.searchParams.get('kind') === 'portraits'
+          ? { ok: true, groups: PORTRAIT_GROUPS.map((g) => ({ id: g.id, label: g.label })), choices: portraitChoices() }
+          : url.searchParams.get('kind') === 'drawn'
           ? { ok: true, groups: DRAWN_GROUPS.map((g) => ({ id: g.id, label: g.label })), choices: avatarChoices(() => randomBytes(6).toString('hex'), url.searchParams.get('group') ?? undefined) }
           : {
               ok: true,

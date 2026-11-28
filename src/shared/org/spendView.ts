@@ -16,7 +16,18 @@ export interface SpendAsk {
   orchestrationId?: string;
   by: string;
   slackUserId?: string;
+  /// Where it was asked: the console, Slack, a desktop's MCP tools, a trigger.
+  via?: string;
 }
+
+/// Where a run's cost came from: how the ask that started it arrived, a team's
+/// task, or nothing traceable (its schedule, its manager's own work).
+export type SpendSource = 'mcp' | 'slack' | 'console' | 'trigger' | 'team' | 'other';
+
+export const SPEND_SOURCES: readonly SpendSource[] = ['mcp', 'slack', 'console', 'trigger', 'team', 'other'];
+
+const sourceOfVia = (via: string | undefined): SpendSource =>
+  via === 'mcp' || via === 'slack' || via === 'trigger' ? via : 'console';
 
 export interface SpendTeamRun {
   runId: string;
@@ -31,6 +42,33 @@ export interface WorkerUser {
   by: string;
   slackUserId?: string;
   spentUSD: number;
+  /// The same spend by where it was asked, only the sources that have any.
+  bySource: Partial<Record<SpendSource, number>>;
+  /// Set when it was a team's task, given by this person.
+  teamName?: string;
+}
+
+/// Who a run is charged to and where it came from, traced through the ask
+/// that launched it or the team task it was part of.
+export interface RunTrace {
+  source: SpendSource;
+  by?: string;
+  slackUserId?: string;
+  teamName?: string;
+}
+
+/// A tracer for runs: by id, then by the batch an ask launched.
+export function runTracer(asks: readonly SpendAsk[], teamRuns: readonly SpendTeamRun[]): (r: { id?: string; parentOrchestrationId?: string }) => RunTrace {
+  const askBy = new Map<string, SpendAsk>();
+  for (const a of asks) if (a.orchestrationId) askBy.set(a.orchestrationId, a);
+  const teamBy = new Map(teamRuns.map((t) => [t.runId, t]));
+  return (r) => {
+    const team = r.id ? teamBy.get(r.id) : undefined;
+    if (team) return { source: 'team', teamName: team.teamName, ...(team.by ? { by: team.by } : {}), ...(team.slackUserId ? { slackUserId: team.slackUserId } : {}) };
+    const ask = r.parentOrchestrationId ? askBy.get(r.parentOrchestrationId) : undefined;
+    if (ask) return { source: sourceOfVia(ask.via), by: ask.by, ...(ask.slackUserId ? { slackUserId: ask.slackUserId } : {}) };
+    return { source: 'other' };
+  };
 }
 
 const personKey = (p: { by: string; slackUserId?: string }) => p.slackUserId ?? `name:${p.by.trim().toLowerCase()}`;
@@ -38,20 +76,18 @@ const personKey = (p: { by: string; slackUserId?: string }) => p.slackUserId ?? 
 /// Each worker's month by who caused it, biggest first. Runs traced to nobody
 /// aren't listed: they're what's left of the worker's total.
 export function usersByWorker(runs: readonly RunCost[], asks: readonly SpendAsk[], teamRuns: readonly SpendTeamRun[]): Map<string, WorkerUser[]> {
-  const askBy = new Map<string, SpendAsk>();
-  for (const a of asks) if (a.orchestrationId) askBy.set(a.orchestrationId, a);
-  const teamBy = new Map(teamRuns.map((t) => [t.runId, t]));
+  const trace = runTracer(asks, teamRuns);
   const out = new Map<string, Map<string, WorkerUser>>();
   for (const r of runs) {
-    const team = teamBy.get(r.id);
-    const ask = r.parentOrchestrationId ? askBy.get(r.parentOrchestrationId) : undefined;
-    const who = team?.by ? { by: team.by, slackUserId: team.slackUserId } : ask;
-    if (!who && !team) continue;
-    const by = who?.by ?? 'someone';
-    const key = team ? `team:${team.teamName}:${personKey({ by, slackUserId: who?.slackUserId })}` : personKey({ by, slackUserId: who?.slackUserId });
+    const t = trace(r);
+    if (t.source === 'other') continue;
+    const by = t.by ?? 'someone';
+    const who = { by, ...(t.slackUserId ? { slackUserId: t.slackUserId } : {}) };
+    const key = t.teamName ? `team:${t.teamName}:${personKey(who)}` : personKey(who);
     const users = out.get(r.workerId) ?? new Map<string, WorkerUser>();
-    const row = users.get(key) ?? { label: team ? `${team.teamName}, for ${by}` : by, by, ...(who?.slackUserId ? { slackUserId: who.slackUserId } : {}), spentUSD: 0 };
+    const row = users.get(key) ?? { label: t.teamName ? `${t.teamName}, for ${by}` : by, ...who, ...(t.teamName ? { teamName: t.teamName } : {}), spentUSD: 0, bySource: {} };
     row.spentUSD += r.costUSD;
+    row.bySource[t.source] = (row.bySource[t.source] ?? 0) + r.costUSD;
     users.set(key, row);
     out.set(r.workerId, users);
   }
@@ -63,6 +99,36 @@ export function usersByWorker(runs: readonly RunCost[], asks: readonly SpendAsk[
 export function personSpendOn(users: readonly WorkerUser[] | undefined, person: { name: string; slackUserId?: string }): number {
   const key = personKey({ by: person.name, slackUserId: person.slackUserId });
   return (users ?? []).filter((u) => personKey(u) === key).reduce((sum, u) => sum + u.spentUSD, 0);
+}
+
+/// What each person has cost workers they don't answer for this month, by
+/// Slack id: the total, and each such worker biggest first. `managerOf` names
+/// the Slack id a worker's spend is someone's own for.
+export interface UseOfOthers {
+  totalUSD: number;
+  workers: Array<{ workerId: string; spentUSD: number; bySource: Partial<Record<SpendSource, number>> }>;
+}
+
+export function useOfOthers(users: ReadonlyMap<string, readonly WorkerUser[]>, managerOf: (workerId: string) => string | undefined): Map<string, UseOfOthers> {
+  const out = new Map<string, Map<string, { spentUSD: number; bySource: Partial<Record<SpendSource, number>> }>>();
+  for (const [workerId, rows] of users) {
+    const boss = managerOf(workerId);
+    for (const u of rows) {
+      if (!u.slackUserId || u.slackUserId === boss) continue;
+      const per = out.get(u.slackUserId) ?? new Map();
+      const cell = per.get(workerId) ?? { spentUSD: 0, bySource: {} };
+      cell.spentUSD += u.spentUSD;
+      for (const [k, v] of Object.entries(u.bySource) as Array<[SpendSource, number]>) cell.bySource[k] = (cell.bySource[k] ?? 0) + v;
+      per.set(workerId, cell);
+      out.set(u.slackUserId, per);
+    }
+  }
+  return new Map(
+    [...out].map(([id, per]) => {
+      const workers = [...per].map(([workerId, c]) => ({ workerId, ...c })).sort((a, b) => b.spentUSD - a.spentUSD);
+      return [id, { totalUSD: workers.reduce((n, w) => n + w.spentUSD, 0), workers }];
+    }),
+  );
 }
 
 /// Where someone stands against the limit on a worker that isn't theirs.
@@ -140,6 +206,8 @@ export interface DatedRunCost {
   workerId: string;
   costUSD: number;
   at: number;
+  id?: string;
+  parentOrchestrationId?: string;
 }
 
 export interface SpendDay {
@@ -148,6 +216,8 @@ export interface SpendDay {
   totalUSD: number;
   /// Largest first.
   byWorker: Array<{ workerId: string; costUSD: number }>;
+  /// Where it came from, in `SPEND_SOURCES` order, only sources with any.
+  bySource: Array<{ source: SpendSource; costUSD: number }>;
 }
 
 /// The longest range the chart draws, in days.
@@ -172,26 +242,31 @@ export function spendDayWindow(from: string, to: string, tzOffsetMin: number): {
 }
 
 /// Spend per day over the range, every day present (a quiet day is zero).
-export function spendByDay(runs: readonly DatedRunCost[], from: string, to: string, tzOffsetMin: number): SpendDay[] {
+/// `sourceOf` says where each run came from; without it, all is `other`.
+export function spendByDay(runs: readonly DatedRunCost[], from: string, to: string, tzOffsetMin: number, sourceOf?: (r: DatedRunCost) => SpendSource): SpendDay[] {
   const win = spendDayWindow(from, to, tzOffsetMin);
   if (!win) return [];
   const start = Date.parse(`${from}T00:00:00Z`);
-  const days = new Map<string, Map<string, number>>();
+  const days = new Map<string, { workers: Map<string, number>; sources: Map<SpendSource, number> }>();
   const order: string[] = [];
   for (let i = 0; i < win.days; i++) {
     const d = new Date(start + i * DAY_MS).toISOString().slice(0, 10);
     order.push(d);
-    days.set(d, new Map());
+    days.set(d, { workers: new Map(), sources: new Map() });
   }
   for (const r of runs) {
     if (r.at < win.fromMs || r.at >= win.toMs) continue;
     const d = new Date(r.at - tzOffsetMin * 60_000).toISOString().slice(0, 10);
     const per = days.get(d);
-    if (per) per.set(r.workerId, (per.get(r.workerId) ?? 0) + r.costUSD);
+    if (!per) continue;
+    per.workers.set(r.workerId, (per.workers.get(r.workerId) ?? 0) + r.costUSD);
+    const src = sourceOf?.(r) ?? 'other';
+    per.sources.set(src, (per.sources.get(src) ?? 0) + r.costUSD);
   }
   return order.map((date) => {
     const per = days.get(date)!;
-    const byWorker = [...per].map(([workerId, costUSD]) => ({ workerId, costUSD })).sort((x, y) => y.costUSD - x.costUSD);
-    return { date, totalUSD: byWorker.reduce((n, w) => n + w.costUSD, 0), byWorker };
+    const byWorker = [...per.workers].map(([workerId, costUSD]) => ({ workerId, costUSD })).sort((x, y) => y.costUSD - x.costUSD);
+    const bySource = SPEND_SOURCES.flatMap((source) => (per.sources.has(source) ? [{ source, costUSD: per.sources.get(source)! }] : []));
+    return { date, totalUSD: byWorker.reduce((n, w) => n + w.costUSD, 0), byWorker, bySource };
   });
 }

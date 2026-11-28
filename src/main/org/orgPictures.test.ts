@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { defaultWorkerPicture } from '../../shared/flows/avatars';
+import { defaultWorkerPicture, portraitLink, portraitPreview } from '../../shared/flows/avatars';
 import { clearOrgPictures, orgPicture, pictureAllowed } from './orgPictures';
 
 describe('pictureAllowed', () => {
@@ -7,7 +7,12 @@ describe('pictureAllowed', () => {
     expect(pictureAllowed(defaultWorkerPicture('seed-1'))).toBe(true);
     expect(pictureAllowed('https://api.dicebear.com/9.x/pixel-art/svg?seed=x')).toBe(true);
     expect(pictureAllowed('https://raw.githubusercontent.com/microsoft/fluentui-emoji/1ffb34c752ecf5d402f04cfb4b392c77f57c54bc/assets/Robot/Flat/robot_flat.svg')).toBe(true);
+    expect(pictureAllowed(portraitLink('ginger-beard'))).toBe(true);
+    expect(pictureAllowed(portraitPreview('mint-alien'))).toBe(true);
     for (const bad of [
+      'https://cdn.jsdelivr.net/gh/someone/else@v1/dist/512/a.png',
+      'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@main/dist/512/a.png',
+      'https://cdn.jsdelivr.net/npm/anything/a.png',
       'http://api.dicebear.com/9.x/pixel-art/svg',
       'https://api.dicebear.com.evil.example/9.x/a/svg',
       'https://user:pw@api.dicebear.com/9.x/a/svg',

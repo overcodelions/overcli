@@ -22,6 +22,7 @@ import path from 'node:path';
 import { stripSecrets } from './secrets';
 import { isSafeIdSegment } from '../../shared/flows/safeId';
 import { DEFAULT_PR_MODE, PR_MODES, type PrMode } from './prOpen';
+import { hasRiskRules, parseCoverageRule, parsePrLimits, parseRiskRules, type CoverageRule, type PrLimits, type RiskRules } from './prGate';
 import { activeWorkerUser } from './workerUser';
 
 export type RepoHost = 'github' | 'bitbucket' | 'other';
@@ -164,6 +165,13 @@ export interface RepoState {
   /// (ticketFollowUp.ts), as the tracker names it: "Ready for QA". Absent:
   /// whichever means it is in review.
   ticketStatus?: string;
+  /// The most pull requests workers may have open (prGate.ts). Absent: no limit.
+  prLimits?: PrLimits;
+  /// Which paths make a pull request high or low risk, for its label
+  /// (prGate.ts). Absent: pull requests aren't labelled.
+  riskRules?: RiskRules;
+  /// Low coverage on changed lines raises a pull request to high risk (prGate.ts). Absent: off.
+  coverageRule?: CoverageRule;
 }
 
 export const DEFAULT_CI_ROUNDS = 3;
@@ -355,6 +363,40 @@ export class RepoService {
     return this.deps.store.load().ticketStatus || undefined;
   }
 
+  prLimits(): PrLimits {
+    return this.deps.store.load().prLimits ?? {};
+  }
+
+  /// Blank or 0 for either is "no limit".
+  setPrLimits(raw: unknown): Result<{ limits: PrLimits }> {
+    const res = parsePrLimits(raw);
+    if (res.ok) this.save({ prLimits: res.limits });
+    return res;
+  }
+
+  riskRules(): RiskRules | undefined {
+    const r = this.deps.store.load().riskRules;
+    return hasRiskRules(r) ? r : undefined;
+  }
+
+  coverageRule(): CoverageRule | undefined {
+    return this.deps.store.load().coverageRule;
+  }
+
+  /// Blank threshold turns it off.
+  setCoverageRule(raw: unknown): Result<{ rule: CoverageRule | null }> {
+    const res = parseCoverageRule(raw);
+    if (res.ok) this.save({ coverageRule: res.rule });
+    return res;
+  }
+
+  /// Both lists empty turns the labels off.
+  setRiskRules(raw: unknown): Result<{ rules: RiskRules }> {
+    const res = parseRiskRules(raw);
+    if (res.ok) this.save({ riskRules: res.rules });
+    return res;
+  }
+
   /// Empty goes back to "whichever means in review".
   setTicketStatus(status: string): Result {
     const s = status.replace(/\s+/g, ' ').trim();
@@ -481,12 +523,25 @@ export class RepoService {
     return { ok: true };
   }
 
-  private save(patch: Partial<RepoState>): void {
+  private save(patch: Partial<Omit<RepoState, 'coverageRule'>> & { coverageRule?: CoverageRule | null }): void {
     const state = this.deps.store.load();
     const ciRounds = patch.ciRounds ?? state.ciRounds;
     const prMode = patch.prMode ?? state.prMode;
     const ticketStatus = patch.ticketStatus ?? state.ticketStatus;
-    this.deps.store.save({ repos: patch.repos ?? state.repos, workspaces: patch.workspaces ?? state.workspaces ?? [], ...(ciRounds !== undefined ? { ciRounds } : {}), ...(prMode ? { prMode } : {}), ...(ticketStatus ? { ticketStatus } : {}) });
+    const prLimits = patch.prLimits ?? state.prLimits;
+    const riskRules = patch.riskRules ?? state.riskRules;
+    // null: turned off; undefined: as it was.
+    const coverageRule = patch.coverageRule === null ? undefined : (patch.coverageRule ?? state.coverageRule);
+    this.deps.store.save({
+      repos: patch.repos ?? state.repos,
+      workspaces: patch.workspaces ?? state.workspaces ?? [],
+      ...(ciRounds !== undefined ? { ciRounds } : {}),
+      ...(prMode ? { prMode } : {}),
+      ...(ticketStatus ? { ticketStatus } : {}),
+      ...(prLimits && (prLimits.perWorker || prLimits.perRepo) ? { prLimits } : {}),
+      ...(hasRiskRules(riskRules) ? { riskRules } : {}),
+      ...(coverageRule ? { coverageRule } : {}),
+    });
   }
 
   // ---- WORKSPACES ----

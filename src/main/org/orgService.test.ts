@@ -7,6 +7,7 @@ import type { Worker } from '../../shared/flows/worker';
 import type { Team, TeamTask } from '../../shared/flows/team';
 import { DEFAULT_ORG_POLICY, type OrgCaller, type OrgPolicy } from '../../shared/org/policy';
 import { OrgService, type PendingHire } from './orgService';
+import { portraitOf } from '../../shared/flows/avatars';
 import type { DraftedHire } from './hireDraft';
 
 const PAT = 'U0ACMEPAT';
@@ -464,13 +465,23 @@ describe('a picture picked for a worker', () => {
 });
 
 describe('a team’s picture', () => {
+  it('posts as its first member with a picture until it has its own, initials when nobody has one', async () => {
+    const ours = (id: string, over: Partial<Worker> = {}) => worker(id, { manager: { name: 'Pat', slackUserId: PAT }, ...over });
+    const h = harness({ roster: [ours('vantage'), ours('nova')], policy: { hirers: '*', budgetAllowanceUSD: 100 }, teams: true });
+    const made = await h.svc.makeTeamWithHires(pat, { name: 'Council', budgetUSDPerTask: 50, members: [{ workerId: 'vantage', role: 'Drafts' }, { workerId: 'nova', role: 'Checks' }], hires: [] });
+    if (!made.ok) throw new Error(made.error);
+    const id = [...h.teams.values()][0].id;
+    expect(h.svc.pictureOf(id)).toMatch(/\/initials\/png\?seed=C&/);
+  });
+
   it('is set by whoever may change the team, and Slack posts the team and its workers under their pictures, initials otherwise', async () => {
     const ours = (id: string, over: Partial<Worker> = {}) => worker(id, { manager: { name: 'Pat', slackUserId: PAT }, ...over });
     const h = harness({ roster: [ours('vantage'), ours('lena', { avatarUrl: 'https://img.acme.example/lena.png' })], policy: { hirers: '*', budgetAllowanceUSD: 100 }, teams: true });
     const made = await h.svc.makeTeamWithHires(pat, { name: 'Council', budgetUSDPerTask: 50, members: [{ workerId: 'vantage', role: 'Drafts' }, { workerId: 'lena', role: 'Customers' }], hires: [] });
     if (!made.ok) throw new Error(made.error);
     const id = [...h.teams.values()][0].id;
-    expect(h.svc.pictureOf(id)).toMatch(/\/initials\/png\?seed=C&/);
+    // No picture of its own: its first member who has one (Vantage has none).
+    expect(h.svc.pictureOf(id)).toBe('https://img.acme.example/lena.png');
     expect(h.svc.updateTeamSettings(pat, id, { avatarUrl: 'http://img.acme.example/t.png' }).ok).toBe(false);
     expect(h.svc.updateTeamSettings(pat, id, { avatarUrl: 'https://img.acme.example/t.png' }).ok).toBe(true);
     expect(h.svc.pictureOf(id)).toBe('https://img.acme.example/t.png');
@@ -479,6 +490,7 @@ describe('a team’s picture', () => {
     expect(h.svc.pictureOf('vantage')).toMatch(/\/initials\/png\?seed=V&/);
     expect(h.svc.updateTeamSettings(pat, id, { avatarUrl: null }).ok).toBe(true);
     expect(h.teams.get(id)!.avatarUrl).toBeUndefined();
+    expect(h.svc.pictureOf(id)).toBe('https://img.acme.example/lena.png');
   });
 });
 
@@ -1109,7 +1121,7 @@ describe('OrgService hiring', () => {
     expect(h.hires()[0].conversation).toEqual([]);
   });
 
-  it('gives a new worker a pixel robot straight away, without a model turn', async () => {
+  it('gives a new worker a portrait straight away, without a model turn', async () => {
     let asked = 0;
     const base = harness({ policy: { hirers: '*', budgetAllowanceUSD: 100 }, draft: drafted() });
     const svc = new OrgService({
@@ -1120,10 +1132,10 @@ describe('OrgService hiring', () => {
     if (!d.ok) throw new Error(d.error);
     expect(svc.confirmHire(pat, d.hire.hireId)).toMatchObject({ ok: true });
     const url = new URL(base.roster.get('ana')!.avatarUrl!);
-    expect(url.pathname).toBe('/11.x/pixelbot/png');
-    expect(url.searchParams.get('seed')).toBeTruthy();
+    expect(portraitOf(url.href)).not.toBeNull();
     // Nothing about the worker goes out in the link.
     expect(url.href).not.toContain('Watch');
+    expect(url.href).not.toContain('ana');
     await new Promise((r) => setTimeout(r, 0));
     expect(asked).toBe(0);
   });
@@ -1427,6 +1439,38 @@ describe('spend on a worker, and who it went on', () => {
     await spendSome(h);
     expect(h.svc.startAsk(riley, 'shared', 'more')).toMatchObject({ ok: false, error: expect.stringContaining('$20.00 of your $20 limit') });
     expect(h.svc.startAsk(riley, 'shared', 'more')).toMatchObject({ error: expect.stringContaining('Pat') });
+  });
+
+  it('puts a stopped ask on the record, with where it came from', async () => {
+    const h = setUp({ otherPeopleLimitUSD: 20 }, 20);
+    const log: Array<{ what: string; by: string; via?: string }> = [];
+    (h.svc as unknown as { deps: { audit: unknown } }).deps.audit = { append: (e: { what: string; by: string }) => log.push(e), recent: () => log };
+    await spendSome(h);
+    h.svc.startAsk(riley, 'shared', 'more', 'mcp');
+    expect(log.at(-1)).toMatchObject({ by: 'Riley', via: 'mcp', what: expect.stringContaining("Stopped an ask of Shared at Riley's limit") });
+  });
+
+  it('uses someone’s own limit over the org’s', async () => {
+    const h = setUp({ otherPeopleLimitUSD: 20, otherPeopleLimits: { [PERSON]: 300 } }, 50);
+    await spendSome(h);
+    expect(h.svc.startAsk(riley, 'shared', 'more')).toMatchObject({ ok: true });
+    const off = setUp({ otherPeopleLimitUSD: 20, otherPeopleLimits: { [PERSON]: 0 } }, 5000);
+    await spendSome(off);
+    expect(off.svc.startAsk(riley, 'shared', 'more')).toMatchObject({ ok: true });
+  });
+
+  it('shows on People what someone has cost workers that aren’t theirs', async () => {
+    const h = setUp({ otherPeopleLimitUSD: 20, admins: ['U0ADMIN'] }, 12);
+    await spendSome(h);
+    const res = h.svc.people({ slackUserId: 'U0ADMIN', name: 'Robin', admin: true });
+    if (!res.ok) throw new Error(res.error);
+    expect(res.people.find((p) => p.slackUserId === PERSON)).toMatchObject({
+      usedOnOthersUSD: 12,
+      usedOnOthers: [{ workerId: 'shared', name: 'Shared', spentUSD: 12, bySource: { console: 12 } }],
+      otherLimitUSD: 20,
+      ownOtherLimit: false,
+    });
+    expect(res.people.find((p) => p.slackUserId === PAT)?.usedOnOthersUSD).toBe(0);
   });
 
   it('has no limit when it’s set to none', async () => {

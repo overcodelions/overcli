@@ -735,3 +735,34 @@ describe('where a ticket moves after its pull request', () => {
     expect(svc.ticketStatus()).toBeUndefined();
   });
 });
+
+describe('open pull request limits and risk paths', () => {
+  it('are off until set, survive other settings saved later, and clear when emptied', () => {
+    const { svc } = service();
+    expect(svc.prLimits()).toEqual({});
+    expect(svc.riskRules()).toBeUndefined();
+    expect(svc.setPrLimits({ perWorker: '3', perRepo: '' }).ok).toBe(true);
+    expect(svc.setRiskRules({ high: 'src/billing/**', low: 'docs/**' }).ok).toBe(true);
+    expect(svc.setPrMode('open').ok).toBe(true);
+    expect(svc.prLimits()).toEqual({ perWorker: 3 });
+    expect(svc.riskRules()).toEqual({ high: ['src/billing/**'], low: ['docs/**'] });
+    expect(svc.setPrLimits({ perWorker: 'x' }).ok).toBe(false);
+    expect(svc.prLimits()).toEqual({ perWorker: 3 });
+    expect(svc.setPrLimits({ perWorker: '', perRepo: '' }).ok).toBe(true);
+    expect(svc.setRiskRules({ high: '', low: '' }).ok).toBe(true);
+    expect(svc.prLimits()).toEqual({});
+    expect(svc.riskRules()).toBeUndefined();
+  });
+});
+
+describe('the coverage rule', () => {
+  it('is off until set, survives other settings, and a blank threshold turns it off', () => {
+    const { svc } = service();
+    expect(svc.coverageRule()).toBeUndefined();
+    expect(svc.setCoverageRule({ minPercent: '70', check: 'codecov/patch' }).ok).toBe(true);
+    expect(svc.setPrMode('open').ok).toBe(true);
+    expect(svc.coverageRule()).toEqual({ minPercent: 70, check: 'codecov/patch' });
+    expect(svc.setCoverageRule({ minPercent: '' }).ok).toBe(true);
+    expect(svc.coverageRule()).toBeUndefined();
+  });
+});

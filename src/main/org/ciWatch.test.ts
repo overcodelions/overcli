@@ -27,7 +27,7 @@ const bitbucket = (states: string[], seen: Array<Record<string, string>> = []) =
     return undefined;
   });
 
-function harness(opts: { fetchImpl: typeof fetch; rounds?: number; env?: Record<string, string>; tail?: CiDeps['tail'] }) {
+function harness(opts: { fetchImpl: typeof fetch; rounds?: number; env?: Record<string, string>; tail?: CiDeps['tail']; settled?: CiDeps['settled'] }) {
   let state: CiState = { watches: [] };
   const saves: number[] = [];
   let onAsk: (() => void) | undefined;
@@ -54,6 +54,7 @@ function harness(opts: { fetchImpl: typeof fetch; rounds?: number; env?: Record<
       return { ok: true };
     },
     ...(opts.tail ? { tail: opts.tail } : {}),
+    ...(opts.settled ? { settled: opts.settled } : {}),
     tell: async (_w, text) => {
       told.push(text);
       return true;
@@ -100,6 +101,18 @@ describe('closing the loop', () => {
     expect(h.all()[0].status).toBe('passed');
     expect(h.told).toEqual([]);
     expect(h.attached[0]).toContain('Passed.');
+  });
+
+  it('hands each finished verdict, red or green, to whoever reads coverage from it, and none still running', async () => {
+    let states = ['INPROGRESS'];
+    const seen: string[] = [];
+    const h = harness({ fetchImpl: fakeFetch((url) => (url.includes('/statuses') ? { values: states.map((s) => ({ state: s, name: 'codecov/patch', description: '50% of diff hit' })) } : undefined)), settled: (w, v) => void seen.push(`${w.branch} ${v.state} ${v.checks[0]?.description}`) });
+    h.watch();
+    await h.ci.poll();
+    expect(seen).toEqual([]);
+    states = ['FAILED'];
+    await h.ci.poll();
+    expect(seen).toEqual(['feature/acme-9 failed 50% of diff hit']);
   });
 
   it('carries the fix on in the run that made the change, and starts a fix run only when it cannot', async () => {

@@ -1,6 +1,65 @@
 import { describe, expect, it } from 'vitest';
-import { ALSO, AVATAR_STYLES, DRAWN_GROUPS, PICKS, SLACK_ICON_BACKGROUND, avatarChoices, avatarLink, drawnForSearch, initialsPicture, searchPictures, slackIcon } from './avatars';
+import { ALSO, AVATAR_STYLES, DRAWN_GROUPS, PICKS, PORTRAITS, PORTRAIT_GROUPS, SLACK_ICON_BACKGROUND, avatarChoices, avatarLink, defaultWorkerPicture, drawnForSearch, initialsPicture, knownPortrait, portraitChoices, portraitLink, portraitOf, portraitPreview, searchPictures, slackIcon } from './avatars';
 import { FLUENT_EMOJI } from './fluentEmoji';
+import { parseWorkerContract } from './worker';
+
+describe('portraits', () => {
+  it('links each to a PNG Slack can use, pinned to a tag, with a small WebP to show', () => {
+    expect(portraitLink('ginger-beard')).toBe('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v2/dist/512/ginger-beard.png');
+    expect(portraitPreview('ginger-beard')).toBe('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v2/dist/128/ginger-beard.webp');
+  });
+
+  it('still knows a face saved under the first tag', () => {
+    expect(portraitOf('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v1/dist/512/ginger-beard.png')).toBe('ginger-beard');
+  });
+
+  it('has thirty, each with its own id, in a known group', () => {
+    expect(PORTRAITS).toHaveLength(30);
+    expect(new Set(PORTRAITS.map((p) => p.id)).size).toBe(30);
+    const groups = PORTRAIT_GROUPS.map((g) => g.id) as string[];
+    expect(PORTRAITS.every((p) => groups.includes(p.group) && /^[a-z0-9-]+$/.test(p.id))).toBe(true);
+    expect(PORTRAITS.find((p) => p.id === 'ginger-beard')?.label).toBe('Ginger beard');
+  });
+
+  it('describes each face for the drafter, and takes only the ids it knows', () => {
+    expect(PORTRAITS.every((p) => p.look.length > 10)).toBe(true);
+    expect(knownPortrait(' Coral-Blouse ')).toBe('coral-blouse');
+    expect(knownPortrait('someone-else')).toBeUndefined();
+    expect(knownPortrait(7)).toBeUndefined();
+  });
+
+  it('carries the drafter\'s pick through the contract, and drops one it made up', () => {
+    const block = (portrait: string) => `<worker>{"name":"Dana","jobDescription":"Answers questions from company data with the query behind each number.","portrait":"${portrait}","flows":[{"flowRequest":"x"}]}</worker>`;
+    const opts = { knownFlowIds: [], defaultHeartbeatModel: 'claude-haiku-5-5' };
+    expect(parseWorkerContract(block('coral-blouse'), opts)?.portrait).toBe('coral-blouse');
+    expect(parseWorkerContract(block('made-up'), opts)?.portrait).toBeUndefined();
+  });
+
+  it('offers every portrait in the picker', () => {
+    const choices = portraitChoices();
+    expect(choices.map((c) => c.url)).toEqual(PORTRAITS.map((p) => portraitLink(p.id)));
+    expect(choices.every((c) => c.preview?.endsWith('.webp'))).toBe(true);
+    // Grouped in order, so the picker can label each run once.
+    const runs = choices.map((c) => c.group).filter((g, i, all) => i === 0 || g !== all[i - 1]);
+    expect(runs).toEqual(PORTRAIT_GROUPS.map((g) => g.id));
+  });
+
+  it('knows a saved portrait from any other picture', () => {
+    expect(portraitOf(portraitLink('mint-alien'))).toBe('mint-alien');
+    expect(portraitOf('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v2/dist/512/mint-alien.png')).toBe('mint-alien');
+    expect(portraitOf('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v1/dist/512/not-one.png')).toBeNull();
+    expect(portraitOf('https://cdn.jsdelivr.net/gh/someone/else@v1/dist/512/mint-alien.png')).toBeNull();
+    expect(portraitOf(avatarLink('pixelbot', 'x'))).toBeNull();
+    expect(portraitOf(undefined)).toBeNull();
+  });
+
+  it('gives a new worker a portrait, spread across them by its random seed', () => {
+    expect(portraitOf(defaultWorkerPicture('seed-1'))).not.toBeNull();
+    expect(defaultWorkerPicture('seed-1')).toBe(defaultWorkerPicture('seed-1'));
+    const picked = new Set(Array.from({ length: 200 }, (_, i) => defaultWorkerPicture(`seed-${i}`)));
+    expect(picked.size).toBeGreaterThan(15);
+  });
+});
 
 describe('worker pictures', () => {
   it('draws people in every style, each from its own seed', () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { FlowStep } from '../../shared/flows/schema';
-import { resolveStepEffect, runGrantCovers, stepGrantAllows, stepOutsideTools, stepsARunGrantCovers } from './stepEffect';
+import { resolveStepEffect, runGrantCovers, stepActsOutside, stepGrantAllows, stepOutsideTools, stepsARunGrantCovers } from './stepEffect';
 
 const step = (id: string, tools: string[], extra: Partial<FlowStep> = {}): FlowStep =>
   ({ id, role: 'researcher', output: `${id}.md`, tools, systemPromptOverride: 'Count the issues by month.', ...extra }) as unknown as FlowStep;
@@ -16,6 +16,22 @@ describe('what reaches outside', () => {
     expect(stepOutsideTools(step('ship', ['Bash'], { role: 'shipper' } as Partial<FlowStep>))).toBeNull();
     expect(stepOutsideTools(step('post', ['Bash'], { systemPromptOverride: 'Post the chart to the Slack channel.' }))).toBeNull();
     expect(stepOutsideTools(step('any', []))).toBeNull();
+  });
+});
+
+describe('what a step is for', () => {
+  it('acts outside when it says so, is a shipper, or was given a service tool that writes', () => {
+    expect(stepActsOutside(step('log', ['Read'], { effect: 'external' }))).toBe(true);
+    expect(stepActsOutside(step('ship', ['Bash'], { role: 'shipper' } as Partial<FlowStep>))).toBe(true);
+    expect(stepActsOutside(step('post', ['Bash'], { systemPromptOverride: 'Post the chart to the Slack channel.' }))).toBe(true);
+    expect(stepActsOutside(step('insight', ['Read', 'mcp__acme-tracker__create_note']))).toBe(true);
+  });
+
+  it('only could act outside with bare Bash, a web fetch or no tool list, so it does not', () => {
+    expect(stepActsOutside(step('explore', ['Read', 'Bash', 'Grep']))).toBe(false);
+    expect(stepActsOutside(step('look-up', ['WebFetch']))).toBe(false);
+    expect(stepActsOutside(step('any', []))).toBe(false);
+    expect(stepActsOutside(step('read', ['Read', 'mcp__atlassian__searchJiraIssuesUsingJql']))).toBe(false);
   });
 });
 
