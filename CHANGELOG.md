@@ -4,6 +4,11 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-11-29
+
+### Fixed
+- **Show me on a worker's banner opens the thread.** The banner above a worker's tabs ("waiting for your OK to start …") now opens its thread on the right and marks it in the list, clearing a filter or search that hid it, and switches to Conversation from another tab. Before, it did nothing when another thread was open. (#1297)
+
 ## [0.28.0] - 2026-11-28
 
 ### Added
@@ -1594,7 +1599,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.1...HEAD
+[0.28.1]: https://github.com/overcodelions/overcli/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/overcodelions/overcli/compare/v0.27.5...v0.28.0
 [0.27.5]: https://github.com/overcodelions/overcli/compare/v0.27.4...v0.27.5
 [0.27.4]: https://github.com/overcodelions/overcli/compare/v0.27.3...v0.27.4
