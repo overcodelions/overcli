@@ -6400,8 +6400,13 @@ export const CONSOLE_JS = String.raw`
       if (!n) return;
       var waitingOnYou = /waiting/.test(n.sentence) && !moving;
       var go_ = h('button', { class: 'linkish', style: 'color:var(--go);font-size:13px', text: state.workerTab && state.workerTab !== 'talk' ? 'Open it in Conversation' : 'Show me', onclick: function () {
-        var jump = function () { var el = document.getElementById('thread-' + n.threadId); if (el) { el.scrollIntoView({ behavior: 'smooth', block: 'center' }); el.classList.add('flash'); setTimeout(function () { el.classList.remove('flash'); }, 1600); } };
-        if ((state.workerTab || 'talk') !== 'talk') { state.workerTab = 'talk'; render(); setTimeout(jump, 600); } else jump();
+        // The conversation shows one thread at a time: pick it there, so it
+        // opens on the right. Scrolling to it found nothing when another was open.
+        state.wlSel = state.wlSel || {};
+        state.wlSel[w.id] = n.threadId;
+        var opener = threadOpener[w.id];
+        if ((state.workerTab || 'talk') !== 'talk' || !opener || !opener.alive()) { state.workerTab = 'talk'; render(); }
+        else opener.open(n.threadId);
       } });
       append(box, h('section', { class: 'nowbar' + (waitingOnYou ? ' need' : ''), 'aria-live': 'polite', 'aria-label': 'What ' + w.name + ' is doing now' },
         h('div', { class: 'line' },
@@ -6643,6 +6648,9 @@ export const CONSOLE_JS = String.raw`
   /// now. What's typed is kept if it's closed unsent. Started, the new
   /// thread is the one shown on the Conversation tab.
   var taskStarted = {};
+  /// Per worker, set by its open conversation: opens a thread on the right,
+  /// for the bar above the tabs' "Show me".
+  var threadOpener = {};
   function newTaskDialog(w) {
     if (!w.enabled) return;
     var said = h('div', { 'aria-live': 'polite' });
@@ -7191,6 +7199,14 @@ export const CONSOLE_JS = String.raw`
       if (nowBarSync) nowBarSync();
     };
     q.oninput = drawList;
+    threadOpener[w.id] = { alive: function () { return list.isConnected; }, open: function (id) {
+      sel = id; state.wlSel[w.id] = id;
+      // A filter or search that hides it would leave nothing marked on the left.
+      var t = data && threadFor(data.threads, id);
+      if (t && !(inFilter(t) && matches(t))) { filter = 'all'; state.wlFilter = 'all'; q.value = ''; }
+      drawList(); drawDetail(true);
+      detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } };
     // Until the first load, say so in both panes, so the page doesn't jump
     // from empty to full.
     if (!liveFor(w.id).data) {
