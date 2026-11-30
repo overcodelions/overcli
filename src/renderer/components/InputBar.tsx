@@ -9,7 +9,8 @@ import { useConversation, useConversationRoot, useSlashCommands } from '../hooks
 import { projectPathsForConversation, serviceWorkspaceIdsForConversation } from '../conversationLookup';
 import { useEffect, useMemo } from 'react';
 import { useWorkersStore } from '../workersStore';
-import { parseWorkerMention, workersInScope } from '@shared/workerMentions';
+import { useOrchestratorStore } from '../orchestratorStore';
+import { holdingWorker, parseWorkerMention, workersInScope } from '@shared/workerMentions';
 
 export function InputBar({ conversationId }: { conversationId: UUID }) {
   const send = useStore((s) => s.send);
@@ -37,6 +38,15 @@ export function InputBar({ conversationId }: { conversationId: UUID }) {
     () => workersInScope(Object.values(workers), projectPathsForConversation({ projects, workspaces }, conversationId)),
     [workers, projects, workspaces, conversationId],
   );
+  // On a worktree, a draft that mentions a worker shows where it'll work.
+  const setWorkerPlace = useStore((s) => s.setWorkerPlace);
+  const draft = useStore((s) => s.conversationDrafts[conversationId] ?? '');
+  const onWorktree = !!conv?.worktreePath && !!conv?.branchName;
+  const showPlace = onWorktree && draft.includes('@worker:');
+  const place = conv?.workerPlace ?? 'here';
+  // A worker changing this worktree holds the thread's agent until it's done.
+  const batches = useOrchestratorStore((s) => s.orchestrations);
+  const holder = useMemo(() => holdingWorker(conv?.workerAsks, batches), [conv?.workerAsks, batches]);
   const slashCommands = useSlashCommands(conv?.primaryBackend, conversationId);
   const hasSlash = slashCommands.length > 0;
   // `/chrome <prose>` never reaches the model — rewrite it, or offer the
@@ -70,6 +80,30 @@ export function InputBar({ conversationId }: { conversationId: UUID }) {
       {chrome.banner}
       {design.banner}
       {conv?.primaryBackend === 'claude' && <ChromeToolFailureNotice conversationId={conversationId} />}
+      {holder && (
+        <div className="mx-3 mb-1.5 rounded-md bg-amber-500/10 text-amber-500 text-xs px-3 py-1.5">
+          {holder} is changing this worktree. This thread's agent waits until it's done, so the two don't edit the same files. Stop it from its card to carry on now.
+        </div>
+      )}
+      {showPlace && !holder && (
+        <div className="mx-3 mb-1.5 flex items-center gap-1.5 text-xs text-ink-faint min-w-0">
+          <span className="shrink-0">The worker works</span>
+          {(['here', 'branch'] as const).map((p) => (
+            <button
+              key={p}
+              type="button"
+              onClick={() => setWorkerPlace(conversationId, p)}
+              className={
+                'rounded-full px-2 py-0.5 border shrink-0 ' +
+                (place === p ? 'border-accent text-ink bg-accent/10' : 'border-card-strong hover:text-ink-muted')
+              }
+            >
+              {p === 'here' ? 'in this worktree' : 'on its own branch'}
+            </button>
+          ))}
+          <span className="font-mono truncate">{conv?.branchName}</span>
+        </div>
+      )}
       <Composer
         draftKey={conversationId}
         variant="compact"
@@ -77,6 +111,8 @@ export function InputBar({ conversationId }: { conversationId: UUID }) {
         rootPath={rootPath ?? undefined}
         serviceWorkspaceIds={serviceWorkspaceIds}
         workerMentions={mentionableWorkers}
+        disabled={!!holder}
+        disabledPlaceholder={holder ? `${holder} is changing this worktree…` : undefined}
         slashCommands={design.annotate(slashCommands)}
         autoFocus
         onSend={onSend}

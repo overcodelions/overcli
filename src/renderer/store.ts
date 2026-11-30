@@ -66,6 +66,12 @@ import {
 import { appendContextNotice } from '@shared/contextNotices';
 import {
   buildWorkerAskInstruction,
+  errandOutcomeNote,
+  errandPlaceFor,
+  isWritingItem,
+  type WorktreeSnapshot,
+  newlySettled,
+  type ErrandItemLike,
   workerAskContextNote,
   workerThreadKey,
   type ThreadTurn,
@@ -636,6 +642,12 @@ interface StoreState {
   /// `@worker:` from a thread: ask that worker, show its reply inline, and
   /// hand the reply to the thread's own agent on its next turn.
   askWorker(conversationId: UUID, worker: { id: string; name: string }, question: string): Promise<void>;
+  /// A worker's batch changed. If it came from an `@worker:` ask, tell that
+  /// thread's agent (once) about any of its work that finished or failed.
+  noteWorkerErrandUpdate(o: { id: string; items: readonly ErrandItemLike[] }): void;
+  /// On a worktree: where workers asked from this thread do their work.
+  setWorkerPlace(conversationId: UUID, place: 'here' | 'branch'): void;
+  patchWorkerAsk(conversationId: UUID, askId: string, patch: Partial<WorkerAsk>): void;
   loadHistoryIfNeeded(conversationId: UUID): Promise<void>;
   /// Fill a subagent's drawer from its transcript file when the live stream
   /// carried none of its steps (a background agent). Leaves streamed
@@ -4033,10 +4045,61 @@ export const useStore = create<StoreState>((set, get) => ({
     });
   },
 
+  setWorkerPlace(conversationId, place) {
+    mutateConversation(set, get, conversationId, (c) => ({ ...c, workerPlace: place }));
+  },
+
+  patchWorkerAsk(conversationId, askId, patch) {
+    mutateConversation(set, get, conversationId, (c) => ({
+      ...c,
+      workerAsks: (c.workerAsks ?? []).map((a) => (a.id === askId ? { ...a, ...patch } : a)),
+    }));
+  },
+
+  noteWorkerErrandUpdate(o) {
+    const s = get();
+    const conversations = [
+      ...s.projects.flatMap((p) => p.conversations),
+      ...s.workspaces.flatMap((w) => w.conversations ?? []),
+    ];
+    for (const conv of conversations) {
+      for (const ask of conv.workerAsks ?? []) {
+        if (ask.orchestrationId !== o.id) continue;
+        const settled = newlySettled(o.items, ask.reported);
+        if (!settled.length) continue;
+        const note = errandOutcomeNote(ask.workerName, settled);
+        mutateConversation(set, get, conv.id, (c) => ({
+          ...c,
+          pendingContextUpdate: appendContextNotice(c.pendingContextUpdate, note),
+          workerAsks: (c.workerAsks ?? []).map((a) =>
+            a.id === ask.id ? { ...a, reported: [...(a.reported ?? []), ...settled.map((i) => i.candidate.id)] } : a,
+          ),
+        }));
+      }
+    }
+  },
+
   async askWorker(conversationId, worker, question) {
     const conv = findConversation(get(), conversationId);
     if (!conv) return;
     const turns = threadTurns(getRunner(conversationId)?.events ?? []);
+    // On a worktree, the work goes where the thread chose. A thread ask is
+    // its owner asking, so its work may start on its own; working here, the
+    // worktree is saved first so whatever starts has an Undo. If the save
+    // fails, nothing starts on its own and each piece waits for Start (which
+    // saves again, and won't start without one).
+    const place = errandPlaceFor(conv);
+    let saved: WorktreeSnapshot | undefined;
+    let holdLaunch = false;
+    if (place?.kind === 'here') {
+      try {
+        const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
+        if (snap.ok) saved = snap.snapshot;
+        else holdLaunch = true;
+      } catch {
+        holdLaunch = true;
+      }
+    }
     const ask: WorkerAsk = {
       id: uuid(),
       workerId: worker.id,
@@ -4044,6 +4107,7 @@ export const useStore = create<StoreState>((set, get) => ({
       question,
       askedAt: Date.now(),
       status: 'asking',
+      ...(place ? { place } : {}),
     };
     set((s) => ({ conversationDrafts: { ...s.conversationDrafts, [conversationId]: '' } }));
     mutateConversation(set, get, conversationId, (c) => ({ ...c, workerAsks: [...(c.workerAsks ?? []), ask] }));
@@ -4061,6 +4125,8 @@ export const useStore = create<StoreState>((set, get) => ({
         id: worker.id,
         instruction: buildWorkerAskInstruction(question, turns),
         conversation: workerThreadKey(conversationId),
+        ...(place ? { place } : {}),
+        ...(holdLaunch ? { holdLaunch: true } : {}),
       });
     } catch (e) {
       res = { ok: false, error: e instanceof Error ? e.message : String(e) };
@@ -4078,6 +4144,26 @@ export const useStore = create<StoreState>((set, get) => ({
       ...(res.result.choices?.length ? { choices: res.result.choices } : {}),
     };
     patchAsk(answered);
+    // Whatever started on its own in this worktree gets the save taken before
+    // the ask as its Undo point.
+    if (saved && res.result.queued > 0 && res.result.orchestrationId) {
+      try {
+        const batch = await window.overcli.invoke('orchestrator:get', { id: res.result.orchestrationId });
+        const startedHere = (batch?.items ?? []).filter((i) => i.status !== 'proposed' && i.status !== 'cancelled' && isWritingItem(i));
+        if (startedHere.length) {
+          const snapshot = saved;
+          const cur = findConversation(get(), conversationId)?.workerAsks?.find((a) => a.id === ask.id);
+          patchAsk({
+            restorePoints: {
+              ...(cur?.restorePoints ?? {}),
+              ...Object.fromEntries(startedHere.map((i) => [i.candidate.id, snapshot])),
+            },
+          });
+        }
+      } catch {
+        // The work still runs; it just has no Undo.
+      }
+    }
     // The thread's own agent sees the reply once, on its next turn.
     const note = workerAskContextNote({ ...ask, ...answered });
     mutateConversation(set, get, conversationId, (c) => ({
@@ -4947,6 +5033,7 @@ export const useStore = create<StoreState>((set, get) => ({
       void import('./orchestratorStore').then(({ useOrchestratorStore }) => {
         useOrchestratorStore.getState().applyOrchestrationUpdate(event.orchestration);
       });
+      useStore.getState().noteWorkerErrandUpdate(event.orchestration);
     } else if (event.type === 'orchestrationDeleted') {
       void import('./orchestratorStore').then(({ useOrchestratorStore }) => {
         useOrchestratorStore.getState().removeOrchestration(event.id);

@@ -86,6 +86,7 @@ import {
   ANSWERS_AT_ONCE_MAX,
   isCodingWorker,
 } from '../../shared/flows/worker';
+import { errandLaunchRule, placeAdoption, type ErrandPlace } from '../../shared/workerMentions';
 import {
   DEFAULT_TREASURY_USD,
   allocateTreasury,
@@ -204,6 +205,9 @@ export interface WorkerParker {
     flowId: string;
     runIn: 'cwd' | 'worktree';
     baseBranch?: string;
+    adoptWorktrees?: AdoptedWorktrees;
+    /// Where the planning turn runs, when not the project itself.
+    producerCwd?: string;
     maxConcurrent: number;
     title?: string;
     autoApprove?: { maxItems: number };
@@ -338,6 +342,10 @@ export interface WorkerEngineDeps {
     /// The `<flow_request>` body: what the flow must do, in the worker's words.
     request: string;
     runIn: 'cwd' | 'worktree';
+    /// Asked from a thread on a worktree (see ErrandPlace): work in that
+    /// worktree, or fork from its branch.
+    adoptWorktrees?: AdoptedWorktrees;
+    baseBranch?: string;
     /// Start it now. Otherwise it waits for its manager's OK, as any other
     /// work the worker proposes would.
     launch: boolean;
@@ -1714,7 +1722,10 @@ export class WorkerEngine {
     /// `atDesk`: its owner, typing at the desktop app's own desk, where a
     /// question's investigation starts as soon as it's drafted.
     /// `prLinks`: the pull requests it's about, for its thread (PrLink).
-    opts: { conversation?: string; untrusted?: boolean; mayLaunch?: boolean; atDesk?: boolean; prLinks?: PrLink[] } = {},
+    /// `place`: asked from a thread on a worktree — work there, or on a
+    /// branch of its own off the thread's branch (see ErrandPlace).
+    /// `holdLaunch`: start nothing on its own this time (see errandLaunchRule).
+    opts: { conversation?: string; untrusted?: boolean; mayLaunch?: boolean; atDesk?: boolean; prLinks?: PrLink[]; place?: ErrandPlace; holdLaunch?: boolean } = {},
   ): Promise<{ ok: true; result: WorkerErrandResult } | { ok: false; error: string }> {
     const w = this.workers.get(id);
     if (!w) return { ok: false, error: 'Worker not found.' };
@@ -1737,6 +1748,8 @@ export class WorkerEngine {
       ...(opts.mayLaunch ? { mayLaunch: true } : {}),
       ...(opts.atDesk ? { atDesk: true } : {}),
       ...(opts.prLinks?.length ? { prLinks: opts.prLinks } : {}),
+      ...(opts.place ? { place: opts.place } : {}),
+      ...(opts.holdLaunch ? { holdLaunch: true } : {}),
     });
     this.arm();
     if (!res.ok) return res;
@@ -2192,6 +2205,8 @@ export class WorkerEngine {
       mayLaunch?: boolean;
       atDesk?: boolean;
       prLinks?: PrLink[];
+      place?: ErrandPlace;
+      holdLaunch?: boolean;
       /// Checked when the turn reaches the front of the queue: true means the
       /// caller has put the work back on hold, so skip it.
       deferIfAway?: () => boolean;
@@ -2248,6 +2263,8 @@ export class WorkerEngine {
       mayLaunch?: boolean;
       atDesk?: boolean;
       prLinks?: PrLink[];
+      place?: ErrandPlace;
+      holdLaunch?: boolean;
     },
   ): Promise<{ ok: true; errand?: WorkerErrandResult } | { ok: false; error: string }> {
     const now = this.now();
@@ -2311,7 +2328,7 @@ export class WorkerEngine {
 
     // Errands share the firing guard and budget gate, but they are not shifts:
     // never stamp cadence bookkeeping before their planning turn.
-    if (opts.errand) return await this.fireErrand(w, opts.errand, opts.attachments, opts.from, opts.conversation, opts.untrusted, opts.mayLaunch, opts.atDesk, opts.prLinks);
+    if (opts.errand) return await this.fireErrand(w, opts.errand, opts.attachments, opts.from, opts.conversation, opts.untrusted, opts.mayLaunch, opts.atDesk, opts.prLinks, opts.place, opts.holdLaunch);
 
     // Stamp BEFORE awaiting the planning turn — it can run for minutes, long
     // enough for another tick to read a stale lastShiftAt and double-fire.
@@ -2531,10 +2548,32 @@ export class WorkerEngine {
     mayLaunch?: boolean,
     atDesk?: boolean,
     prLinks?: PrLink[],
+    place?: ErrandPlace,
+    holdLaunch?: boolean,
   ): Promise<{ ok: true; errand: WorkerErrandResult } | { ok: false; error: string }> {
     const at = this.now();
     const rejected = this.journal.rejectedTitles(w.id);
-    const runIn = this.effectiveRunIn(w);
+    // What starts on its own: one rule for the drafted answer flow and for
+    // proposals (see errandLaunchRule).
+    const launchRule = errandLaunchRule({
+      atDesk,
+      fromWorker: !!from,
+      untrusted,
+      mayLaunch,
+      holdLaunch,
+      inTheirWorktree: place?.kind === 'here',
+      autoApproveCap: workerAutoApproveCap(this.judged(w)),
+    });
+    // Asked from a thread on a worktree: the work happens in that worktree
+    // (adopted, so the run owns nothing), or in one of its own forked from
+    // the thread's branch. Otherwise the worker's own setting decides.
+    const runIn = place ? 'worktree' : this.effectiveRunIn(w);
+    const placed =
+      place?.kind === 'here'
+        ? { adoptWorktrees: placeAdoption(place, w.projectPath) }
+        : place?.kind === 'branch'
+          ? { baseBranch: place.baseBranch }
+          : {};
     // Calculate before awaiting the planner: tests and fast callers can share
     // a frozen clock, and journal append is intentionally idempotent.
     const entryId = this.errandEntryId(w.id, at);
@@ -2587,6 +2626,10 @@ export class WorkerEngine {
         attachments,
         flowId: defaultFlowOf(w),
         runIn,
+        ...placed,
+        // Asked from a thread on a worktree: answer from that checkout, so the
+        // files being discussed (uncommitted edits too) are the ones it reads.
+        ...(place?.worktreePath ? { producerCwd: place.worktreePath } : {}),
         maxConcurrent: Math.min(w.caps.maxItemsPerShift, 4),
         title: `[Errand] ${errandLabel(errand)}`,
         // Its manager asking: as much starts on its own as a shift may, by
@@ -2596,7 +2639,11 @@ export class WorkerEngine {
         // a sentence. Anyone else asking proposes, and waits for an OK.
         // Someone else asking a worker that only reads: the same, since
         // nothing it can do needs its manager's say (`changesOf`).
-        ...((!from && !untrusted) || mayLaunch) && workerAutoApproveCap(this.judged(w)) > 0 ? { autoApprove: { maxItems: workerAutoApproveCap(this.judged(w)) } } : {},
+        // Never in a thread's own worktree: that's your live branch, and the
+        // ask carries quoted thread text, so a person says go there.
+        // In a thread's worktree, the desktop saved it for Undo before asking;
+        // when it couldn't, the ask arrives held and nothing starts.
+        ...(launchRule.autoApprove > 0 ? { autoApprove: { maxItems: launchRule.autoApprove } } : {}),
         model: w.heartbeatModel,
         backend: w.heartbeatBackend,
         maxItems: w.caps.maxItemsPerShift,
@@ -2687,12 +2734,13 @@ export class WorkerEngine {
       // the manager). The flow only reads, but a run still spends its budget
       // and minutes, and on Asks first nothing starts alone. Its owner at the
       // desktop desk is right there, so theirs starts as it always has.
-      const launch = (atDesk === true && !from) || (((!from && !untrusted) || mayLaunch === true) && workerAutoApproveCap(this.judged(w)) > 0);
+      const launch = launchRule.launch;
       const built = await this.deps.generatedFlow({
         worker: w,
         errand,
         request,
         runIn,
+        ...placed,
         launch,
       });
       if (built.ok) {

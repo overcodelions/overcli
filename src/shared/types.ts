@@ -54,7 +54,7 @@ import type { OrgImportReport } from './org/orgImport';
 import type { ScheduleTrigger } from './flows/schedule';
 import type { FlowTemplate } from './flows/templates';
 import type { ChangelogRelease } from './changelog';
-import type { WorkerAsk } from './workerMentions';
+import type { ErrandPlace, WorkerAsk, WorktreeSnapshot } from './workerMentions';
 import type { InboundHandoff } from './handoff';
 import type { BranchStatus, PromptHit, RepoBranch, RunTranscript, WorkLogEntry, WorkPr } from './workRecords';
 // Type-only, so the types ⇄ modelCatalog cycle is erased at compile time.
@@ -633,6 +633,9 @@ export interface Conversation {
   /// Workers asked from this thread with `@worker:`, oldest first. See
   /// src/shared/workerMentions.ts.
   workerAsks?: WorkerAsk[];
+  /// On a worktree: whether workers asked from here work in it (`here`, the
+  /// default) or on a branch of their own off it.
+  workerPlace?: 'here' | 'branch';
 }
 
 export interface Project {
@@ -3095,7 +3098,17 @@ export interface IPCInvokeMap {
     /// the thread is a conversation of its own for the worker, and what it
     /// proposes starts only within its trust cap.
     conversation?: string;
+    /// With `conversation`, when the thread is on a worktree.
+    place?: ErrandPlace;
+    /// Start nothing on its own this time: the worktree couldn't be saved
+    /// for Undo, so its work waits for Start.
+    holdLaunch?: boolean;
   }) => { ok: true; result: WorkerErrandResult } | { ok: false; error: string };
+  /// Save a worktree's full state before a worker works in it (see
+  /// src/main/worktreeSnapshot.ts), put it back, or merge a branch into it.
+  'git:snapshotWorktree': (args: { cwd: string }) => { ok: true; snapshot: WorktreeSnapshot } | { ok: false; error: string };
+  'git:restoreWorktreeSnapshot': (args: { cwd: string; snapshot: WorktreeSnapshot }) => { ok: true } | { ok: false; error: string };
+  'git:mergeBranchInto': (args: { cwd: string; branch: string; expectBranch?: string }) => { ok: true } | { ok: false; error: string };
   /// Everything in the worker's own directory, newest first. Deliverables the
   /// engine filed there plus anything the worker wrote for itself.
   /// Persist the roster's reading order, top first. The full list, not a

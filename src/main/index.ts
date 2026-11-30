@@ -899,7 +899,7 @@ export function registerIpc(): void {
       const saved = saveFlow({ flow: piece, target: 'generated' });
       return saved.ok ? { ok: true, flowId: piece.id } : saved;
     },
-    generatedFlow: async ({ worker, errand, request, runIn, launch }) => {
+    generatedFlow: async ({ worker, errand, request, runIn, launch, adoptWorktrees, baseBranch }) => {
       const drafted = await draftFlowFromPrompt(
         {
           description:
@@ -926,6 +926,10 @@ export function registerIpc(): void {
         prompt: errand,
         flowId: flow.id,
         runIn,
+        // Asked from a thread on a worktree: read that worktree, or fork from
+        // its branch, rather than the worker's own checkout.
+        ...(adoptWorktrees ? { adoptWorktrees } : {}),
+        ...(baseBranch ? { baseBranch } : {}),
         maxConcurrent: 1,
         // `resolveStepEffect` is a heuristic over step text — a "report the
         // answer" step can still read as external. Stamped through the shared
@@ -3216,10 +3220,32 @@ export function registerIpc(): void {
   ipcMain.handle('workers:workShiftNow', (_e, { id }) =>
     workerEngine ? workerEngine.workShiftNow(id) : ({ ok: false, error: 'Worker engine not initialized.' } as const),
   );
-  ipcMain.handle('workers:runErrand', (_e, { id, instruction, attachments, conversation }) =>
+  ipcMain.handle('workers:runErrand', (_e, { id, instruction, attachments, conversation, place, holdLaunch }) =>
     workerEngine
-      ? workerEngine.runErrand(id, instruction, attachments, conversation ? { conversation } : { atDesk: true })
+      ? workerEngine.runErrand(
+          id,
+          instruction,
+          attachments,
+          // From a chat thread: the question is yours, but the thread's turns
+          // ride along and can quote anything (files, issues, web pages), so
+          // nothing in it is written to the worker's memory (`untrusted`). It
+          // is still its owner asking at the desktop (`atDesk`), so its work
+          // starts as it would at the desk, unless the worktree couldn't be
+          // saved for Undo (`holdLaunch`). See errandLaunchRule.
+          conversation
+            ? { conversation, untrusted: true, atDesk: true, ...(holdLaunch ? { holdLaunch: true } : {}), ...(place ? { place } : {}) }
+            : { atDesk: true },
+        )
       : ({ ok: false, error: 'Worker engine not initialized.' } as const),
+  );
+  // A worker's errand in a thread's worktree: save it first, put it back on
+  // Undo, or bring in a worker's own branch.
+  ipcMain.handle('git:snapshotWorktree', async (_e, { cwd }) => (await import('./worktreeSnapshot')).snapshotWorktree(cwd));
+  ipcMain.handle('git:restoreWorktreeSnapshot', async (_e, { cwd, snapshot }) =>
+    (await import('./worktreeSnapshot')).restoreWorktreeSnapshot(cwd, snapshot),
+  );
+  ipcMain.handle('git:mergeBranchInto', async (_e, { cwd, branch, expectBranch }) =>
+    (await import('./worktreeSnapshot')).mergeBranchInto(cwd, branch, expectBranch),
   );
   ipcMain.handle('workers:reorder', (_e, { ids }) =>
     workerEngine ? workerEngine.reorder(ids) : ({ ok: true } as const),
