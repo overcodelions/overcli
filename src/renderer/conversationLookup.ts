@@ -187,6 +187,18 @@ export function serviceWorkspaceIdsForConversation(src: LookupSource, id: UUID):
     .map((workspace) => workspace.id);
 }
 
+/// The projects a conversation works in, by path: its own project, or every
+/// project in its workspace. Decides which workers it can `@`.
+export function projectPathsForConversation(src: LookupSource, id: UUID): string[] {
+  const hit = findConvLocation(src, id);
+  if (!hit) return [];
+  if (hit.kind === 'project') return [hit.project.path];
+  if (hit.kind === 'flow') return [hit.run.sourceProjectPath ?? hit.run.projectPath];
+  return hit.workspace.projectIds
+    .map((projectId) => src.projects.find((p) => p.id === projectId)?.path)
+    .filter((p): p is string => !!p);
+}
+
 /// Service stacks for a flow run must be resolved from the checkout it came
 /// from, not only its current cwd: worktree runs use a freshly minted path
 /// that intentionally differs from every saved project/workspace root.

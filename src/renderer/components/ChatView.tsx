@@ -23,6 +23,7 @@ import { EasterEggBubble } from './EasterEggBubble';
 import { useConversation, useTranscriptLevel } from '../hooks';
 import { openTurnActivity, TurnActivity, turnActivityByResult, type MessageActivity } from './TurnActivity';
 import type { TranscriptLevel } from '@shared/transcriptLevel';
+import { WorkerAskCard } from './WorkerAskCard';
 
 export function ChatView({
   conversationId,
@@ -573,6 +574,8 @@ const EventRow = memo(function EventRow({
       return <MetaReminder text={event.kind.text} />;
     case 'taskNotification':
       return <TaskNotification summary={event.kind.summary} body={event.kind.body} />;
+    case 'workerAsk':
+      return <WorkerAskCard conversationId={conversationId} askId={event.kind.askId} />;
     case 'easterEgg':
       return <EasterEggBubble text={event.kind.text} from={event.kind.from} />;
     default:

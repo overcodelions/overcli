@@ -63,7 +63,21 @@ import {
   placeholderName,
   shouldRetitle,
 } from '@shared/conversationTitle';
-import { appendContextNotice } from '@shared/contextNotices';
+import { appendContextNotice, wrapAgentContext } from '@shared/contextNotices';
+import {
+  buildWorkerAskInstruction,
+  errandOutcomeNote,
+  errandPlaceFor,
+  isWritingItem,
+  worksInThreadCheckout,
+  type WorktreeSnapshot,
+  newlySettled,
+  type ErrandItemLike,
+  workerAskContextNote,
+  workerThreadKey,
+  type ThreadTurn,
+  type WorkerAsk,
+} from '@shared/workerMentions';
 import {
   findConversation as findConversationFromIndex,
   findContainerPath as findContainerPathFromIndex,
@@ -626,6 +640,21 @@ interface StoreState {
     requestId: string,
     answers: Record<string, { answers: string[] }>,
   ): Promise<void>;
+  /// `@worker:` from a thread: ask that worker, show its reply inline, and
+  /// hand the reply to the thread's own agent on its next turn.
+  /// `runsInCheckout`: the worker works in its project's checkout rather than
+  /// forking worktrees, so off a worktree it works in this thread's files.
+  askWorker(
+    conversationId: UUID,
+    worker: { id: string; name: string; projectPath?: string; runsInCheckout?: boolean },
+    question: string,
+  ): Promise<void>;
+  /// A worker's batch changed. If it came from an `@worker:` ask, tell that
+  /// thread's agent (once) about any of its work that finished or failed.
+  noteWorkerErrandUpdate(o: { id: string; items: readonly ErrandItemLike[] }): void;
+  /// On a worktree: where workers asked from this thread do their work.
+  setWorkerPlace(conversationId: UUID, place: 'here' | 'branch'): void;
+  patchWorkerAsk(conversationId: UUID, askId: string, patch: Partial<WorkerAsk>): void;
   loadHistoryIfNeeded(conversationId: UUID): Promise<void>;
   /// Fill a subagent's drawer from its transcript file when the live stream
   /// carried none of its steps (a background agent). Leaves streamed
@@ -3790,7 +3819,9 @@ export const useStore = create<StoreState>((set, get) => ({
     // the practical way to surface mid-session workspace edits to the
     // agent without restarting the thread.
     if (conv.pendingContextUpdate) {
-      outgoingPrompt = `${conv.pendingContextUpdate}\n\n${outgoingPrompt}`;
+      // Tagged, so the bubble can show what went with the message rather
+      // than the notes themselves (visibleUserPrompt).
+      outgoingPrompt = wrapAgentContext(conv.pendingContextUpdate, outgoingPrompt);
     }
     if (conv.forkPreamble || conv.pendingContextUpdate) {
       mutateConversation(set, get, conversationId, (c) => ({
@@ -4023,6 +4054,151 @@ export const useStore = create<StoreState>((set, get) => ({
     });
   },
 
+  setWorkerPlace(conversationId, place) {
+    mutateConversation(set, get, conversationId, (c) => ({ ...c, workerPlace: place }));
+  },
+
+  patchWorkerAsk(conversationId, askId, patch) {
+    mutateConversation(set, get, conversationId, (c) => ({
+      ...c,
+      workerAsks: (c.workerAsks ?? []).map((a) => (a.id === askId ? { ...a, ...patch } : a)),
+    }));
+  },
+
+  noteWorkerErrandUpdate(o) {
+    const s = get();
+    const conversations = [
+      ...s.projects.flatMap((p) => p.conversations),
+      ...s.workspaces.flatMap((w) => w.conversations ?? []),
+    ];
+    for (const conv of conversations) {
+      for (const ask of conv.workerAsks ?? []) {
+        if (ask.orchestrationId !== o.id) continue;
+        const settled = newlySettled(o.items, ask.reported);
+        if (!settled.length) continue;
+        const note = errandOutcomeNote(ask.workerName, settled);
+        mutateConversation(set, get, conv.id, (c) => ({
+          ...c,
+          pendingContextUpdate: appendContextNotice(c.pendingContextUpdate, note),
+          workerAsks: (c.workerAsks ?? []).map((a) =>
+            a.id === ask.id ? { ...a, reported: [...(a.reported ?? []), ...settled.map((i) => i.candidate.id)] } : a,
+          ),
+        }));
+      }
+    }
+  },
+
+  async askWorker(conversationId, worker, question) {
+    const conv = findConversation(get(), conversationId);
+    if (!conv) return;
+    const turns = threadTurns(getRunner(conversationId)?.events ?? []);
+    // On a worktree, the work goes where the thread chose. A thread ask is
+    // its owner asking, so its work may start on its own; working here, the
+    // worktree is saved first so whatever starts has an Undo. If the save
+    // fails, nothing starts on its own and each piece waits for Start (which
+    // saves again, and won't start without one).
+    const place = errandPlaceFor(conv, { checkoutPath: findContainerPath(get(), conversationId), worker });
+    // The card and the cleared box come first, so the click registers at
+    // once; the save (which walks the whole tree) runs after, still before
+    // the worker is asked.
+    const ask: WorkerAsk = {
+      id: uuid(),
+      workerId: worker.id,
+      workerName: worker.name,
+      question,
+      askedAt: Date.now(),
+      status: 'asking',
+      ...(place ? { place } : {}),
+    };
+    set((s) => ({ conversationDrafts: { ...s.conversationDrafts, [conversationId]: '' } }));
+    mutateConversation(set, get, conversationId, (c) => ({ ...c, workerAsks: [...(c.workerAsks ?? []), ask] }));
+    useRunnersStore.getState().patchRunner(conversationId, (runner) => ({
+      events: [...runner.events, ...workerAskEvents([ask])],
+    }));
+    let saved: WorktreeSnapshot | undefined;
+    let holdLaunch = false;
+    if (worksInThreadCheckout(place)) {
+      try {
+        const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
+        if (snap.ok) saved = snap.snapshot;
+        else holdLaunch = true;
+      } catch {
+        holdLaunch = true;
+      }
+    }
+    const patchAsk = (patch: Partial<WorkerAsk>) =>
+      mutateConversation(set, get, conversationId, (c) => ({
+        ...c,
+        workerAsks: (c.workerAsks ?? []).map((a) => (a.id === ask.id ? { ...a, ...patch } : a)),
+      }));
+    let res: Awaited<ReturnType<typeof window.overcli.invoke<'workers:runErrand'>>>;
+    try {
+      res = await window.overcli.invoke('workers:runErrand', {
+        id: worker.id,
+        instruction: buildWorkerAskInstruction(question, turns),
+        conversation: workerThreadKey(conversationId),
+        ...(place ? { place } : {}),
+        ...(holdLaunch ? { holdLaunch: true } : {}),
+      });
+    } catch (e) {
+      res = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (!res.ok) {
+      patchAsk({ status: 'failed', error: res.error });
+      return;
+    }
+    const answered: Partial<WorkerAsk> = {
+      status: 'answered',
+      reply: res.result.reply,
+      orchestrationId: res.result.orchestrationId,
+      proposed: res.result.count,
+      started: res.result.queued,
+      ...(res.result.choices?.length ? { choices: res.result.choices } : {}),
+    };
+    patchAsk(answered);
+    // Whatever started on its own in this worktree gets the save taken before
+    // the ask as its Undo point.
+    if (saved && res.result.queued > 0 && res.result.orchestrationId) {
+      try {
+        const batch = await window.overcli.invoke('orchestrator:get', { id: res.result.orchestrationId });
+        const startedHere = (batch?.items ?? []).filter((i) => i.status !== 'proposed' && i.status !== 'cancelled' && isWritingItem(i));
+        if (startedHere.length) {
+          const snapshot = saved;
+          const cur = findConversation(get(), conversationId)?.workerAsks?.find((a) => a.id === ask.id);
+          patchAsk({
+            restorePoints: {
+              ...(cur?.restorePoints ?? {}),
+              ...Object.fromEntries(startedHere.map((i) => [i.candidate.id, snapshot])),
+            },
+          });
+        }
+      } catch {
+        // The work still runs; it just has no Undo.
+      }
+    }
+    // The answer itself can change files, outside any errand. If nothing
+    // started and the worktree moved on from the save while it answered,
+    // save it again now: Undo reverses just the difference between the two,
+    // so whatever else changes from here on is kept.
+    if (saved && worksInThreadCheckout(place) && !(res.result.queued > 0)) {
+      try {
+        const moved = await window.overcli.invoke('git:changedSinceSnapshot', { cwd: place.worktreePath, snapshot: saved });
+        if (moved.ok && moved.changed) {
+          const after = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
+          if (after.ok) patchAsk({ answerChange: { before: saved, after: after.snapshot } });
+        }
+      } catch {
+        // No Undo for the answer; the files are as it left them.
+      }
+    }
+    // The thread's own agent sees the reply once, on its next turn.
+    const note = workerAskContextNote({ ...ask, ...answered });
+    mutateConversation(set, get, conversationId, (c) => ({
+      ...c,
+      pendingContextUpdate: appendContextNotice(c.pendingContextUpdate, note),
+    }));
+  },
+
   async loadHistoryIfNeeded(conversationId) {
     const state = get();
     const conv = findConversation(state, conversationId);
@@ -4084,6 +4260,9 @@ export const useStore = create<StoreState>((set, get) => ({
         conversationLastActiveAt: conv.lastActiveAt,
         syntheticPrompts: conv.syntheticPrompts,
       });
+      // Worker asks aren't in the agent's transcript; they live on the
+      // conversation. Merged here, they sort into place by timestamp below.
+      events = [...events, ...workerAskEvents(conv.workerAsks)];
     } catch (e) {
       // The main-process load can reject — e.g. fs.readFileSync throwing on
       // an oversized JSONL from a long-running watched flow, or any other
@@ -4881,6 +5060,7 @@ export const useStore = create<StoreState>((set, get) => ({
       void import('./orchestratorStore').then(({ useOrchestratorStore }) => {
         useOrchestratorStore.getState().applyOrchestrationUpdate(event.orchestration);
       });
+      useStore.getState().noteWorkerErrandUpdate(event.orchestration);
     } else if (event.type === 'orchestrationDeleted') {
       void import('./orchestratorStore').then(({ useOrchestratorStore }) => {
         useOrchestratorStore.getState().removeOrchestration(event.id);
@@ -5358,6 +5538,30 @@ async function saveConversationState(get: () => StoreState): Promise<void> {
 /// equivalent — and it leaves untouched groups referentially stable, which
 /// is what keeps the sidebar from re-rendering wholesale on every completed
 /// turn.
+/// One transcript row per worker ask. The row carries only the id; the card
+/// reads the ask from the conversation, so it updates as the reply lands.
+function workerAskEvents(asks: readonly WorkerAsk[] | undefined): StreamEvent[] {
+  return (asks ?? []).map((ask) => ({
+    id: `worker-ask-${ask.id}`,
+    timestamp: ask.askedAt,
+    raw: '',
+    kind: { type: 'workerAsk', askId: ask.id },
+    revision: 0,
+  }));
+}
+
+/// The thread's turns as plain text, for the context a worker is asked with.
+/// Main-agent prose only: no subagent rows, no reviewer commentary.
+function threadTurns(events: readonly StreamEvent[]): ThreadTurn[] {
+  const turns: ThreadTurn[] = [];
+  for (const e of events) {
+    if (e.parentToolUseId || e.reviewer) continue;
+    if (e.kind.type === 'localUser' && e.kind.text.trim()) turns.push({ who: 'user', text: e.kind.text });
+    else if (e.kind.type === 'assistant' && e.kind.info.text.trim()) turns.push({ who: 'assistant', text: e.kind.info.text });
+  }
+  return turns;
+}
+
 function mutateConversation(
   set: (fn: (s: StoreState) => Partial<StoreState>) => void,
   _get: () => StoreState,

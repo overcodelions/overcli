@@ -581,6 +581,13 @@ export class OrchestratorImpl {
     flowId: string;
     runIn: RunIn;
     baseBranch?: string;
+    /// Work in these existing worktrees instead of forking (a worker asked
+    /// from a thread on a worktree). The batch adopts them and owns nothing.
+    adoptWorktrees?: AdoptedWorktrees;
+    /// Run the planning turn here instead of in `projectPath` — a checkout of
+    /// the same project, such as the worktree a worker was asked from. The
+    /// batch still belongs to `projectPath`.
+    producerCwd?: string;
     maxConcurrent: number;
     /// Title for the batch, already carrying its `[SR-n]` sequence so two
     /// mornings' worth of the same schedule are tellable apart in the ledger.
@@ -637,7 +644,7 @@ export class OrchestratorImpl {
 
     const produced = await this.propose({
       message: args.prompt,
-      projectPath,
+      projectPath: args.producerCwd?.trim() || projectPath,
       model: args.model,
       backend: args.backend,
       priorPrompt: args.priorPrompt,
@@ -690,6 +697,7 @@ export class OrchestratorImpl {
       projectPath,
       runIn,
       baseBranch,
+      ...(runIn === 'worktree' && args.adoptWorktrees ? { adoptWorktrees: args.adoptWorktrees } : {}),
       maxConcurrent:
         runIn === 'cwd' ? 1 : Math.max(1, Math.min(8, Math.floor(args.maxConcurrent) || 1)),
       producer: { prompt: args.prompt, reply: produced.reply },

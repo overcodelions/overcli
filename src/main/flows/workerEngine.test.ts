@@ -1476,6 +1476,29 @@ describe('WorkerEngine errands', () => {
     expect(starts.map((e: any) => e.warm)).toEqual([false, true]);
   });
 
+  it('in a thread\'s own worktree, starts work only for its owner at the desktop, and not when held', async () => {
+    const h = makeHarness({ seed: [seedWorker({ trust: 'trusted' })] });
+    h.engine.start();
+    const here = { kind: 'here' as const, worktreePath: '/wt/a', branch: 'feat/a' };
+    const thread = { conversation: 'overcli-thread:c1', untrusted: true, place: here };
+    // Its owner asking from a desktop thread: starts, as at the desk.
+    await h.engine.runErrand('worker-1', 'Tidy this up', undefined, { ...thread, atDesk: true });
+    expect(h.parked[0].autoApprove).toEqual({ maxItems: 2 });
+    // The worktree couldn't be saved for Undo: held, nothing starts.
+    await h.engine.runErrand('worker-1', 'Tidy this up', undefined, { ...thread, atDesk: true, holdLaunch: true });
+    expect(h.parked[1].autoApprove).toBeUndefined();
+    // Anyone else, even with the say-so: never in someone's own checkout.
+    await h.engine.runErrand('worker-1', 'Tidy this up', undefined, { ...thread, mayLaunch: true });
+    expect(h.parked[2].autoApprove).toBeUndefined();
+    // On its own branch, the usual rules.
+    await h.engine.runErrand('worker-1', 'Tidy this up', undefined, {
+      conversation: 'overcli-thread:c1',
+      mayLaunch: true,
+      place: { kind: 'branch', baseBranch: 'feat/a', worktreePath: '/wt/a' },
+    });
+    expect(h.parked[3].autoApprove).toEqual({ maxItems: 2 });
+  });
+
   it('lets a worker that only reads start work for whoever may ask it, and reads through its flow\'s connectors on a quick turn', async () => {
     const reads: WorkerEngineDeps['flowsFor'] = (ids) => ids.map((id) => ({ id, name: id, stepTools: [{ tools: ['mcp__claude_ai_Acme_Tracker__getIssue', 'mcp__claude_ai_Acme_Tracker__editIssue'] }] }));
     const h = makeHarness({ seed: [seedWorker({ trust: 'trusted', mcpServers: ['acme-wiki'] })], flowsFor: reads });

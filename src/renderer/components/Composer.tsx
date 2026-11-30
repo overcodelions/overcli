@@ -56,6 +56,9 @@ export interface ComposerProps {
   /// Workspace stacks whose live services join file results in the @ menu.
   /// Picking one inserts `@service:<name>`; send resolves its newest log tail.
   serviceWorkspaceIds?: string[];
+  /// Workers this composer can `@worker:` — those scoped to its projects.
+  /// Picking one inserts the mention; the caller decides what sending it does.
+  workerMentions?: ReadonlyArray<MentionableWorker>;
   /// Slash commands available to the active backend. When a non-empty
   /// list is provided, typing `/` at the start of the draft opens a
   /// filterable popover. Names are bare (no leading `/`).
@@ -117,14 +120,19 @@ function pickOwenLine(): string {
 
 
 /// Stable empty-array reference used by the attachments selector below.
+import { formatWorkerMention, rankWorkerMentions, type MentionableWorker } from '@shared/workerMentions';
+
 /// Returning a fresh `[]` from the selector made Zustand think the value
 /// changed on every store tick, which re-triggered the selector, which
 /// re-rendered… infinite loop. Module-scoped constant means the selector
 /// always returns the same reference when no attachments are queued.
 const EMPTY_ATTACHMENTS: ReadonlyArray<Attachment> = Object.freeze([]);
 
+const EMPTY_WORKERS: ReadonlyArray<MentionableWorker> = Object.freeze([]);
+
 type ServiceMentionEntry = ReturnType<typeof runningServiceMentions>[number];
 type MentionEntry =
+  | { kind: 'worker'; worker: MentionableWorker }
   | { kind: 'service'; service: ServiceMentionEntry }
   | { kind: 'file'; path: string };
 
@@ -142,6 +150,7 @@ export function Composer({
   focusSignal,
   rootPath,
   serviceWorkspaceIds = [],
+  workerMentions = EMPTY_WORKERS,
   slashCommands,
   disabled,
   historyConvId,
@@ -289,14 +298,19 @@ export function Composer({
 
   const mentionMatches = useMemo(() => {
     if (!mention) return [];
+    const workers = rankWorkerMentions(workerMentions, mention.query)
+      .slice(0, 4)
+      .map((worker): MentionEntry => ({ kind: 'worker', worker }));
+    // `@worker:` typed out means a worker, not a file named "worker".
+    if (/^worker:/i.test(mention.query)) return workers;
     const services = rankServiceMentionMatches(mentionServices ?? storeServices, mention.query)
       .map((service): MentionEntry => ({ kind: 'service', service }));
     const files = rootPath
       ? rankMentionMatches(mentionFiles ?? [], mention.query, rootPath)
           .map((path): MentionEntry => ({ kind: 'file', path }))
       : [];
-    return [...services, ...files].slice(0, 8);
-  }, [mention, mentionFiles, mentionServices, storeServices, rootPath]);
+    return [...workers, ...services, ...files].slice(0, 8);
+  }, [mention, mentionFiles, mentionServices, storeServices, rootPath, workerMentions]);
 
   useEffect(() => {
     setMentionSelected(0);
@@ -309,9 +323,11 @@ export function Composer({
     const before = draft.slice(0, mention.at);
     const afterStart = mention.at + 1 + mention.query.length;
     const after = draft.slice(afterStart);
-    const insertion = entry.kind === 'service'
-      ? `${formatServiceMention(entry.service.name)} `
-      : `@${relativeTo(entry.path, rootPath ?? '')} `;
+    const insertion = entry.kind === 'worker'
+      ? `${formatWorkerMention(entry.worker.name)} `
+      : entry.kind === 'service'
+        ? `${formatServiceMention(entry.service.name)} `
+        : `@${relativeTo(entry.path, rootPath ?? '')} `;
     const next = before + insertion + after;
     setDraft(draftKey, next);
     setMention(null);
@@ -376,7 +392,7 @@ export function Composer({
   };
 
   const updateMentionFromCaret = (value: string, caret: number) => {
-    if (!rootPath && serviceWorkspaceIds.length === 0) return;
+    if (!rootPath && serviceWorkspaceIds.length === 0 && workerMentions.length === 0) return;
     // Walk backward from the caret looking for an `@` that's either at
     // start-of-text or preceded by whitespace, with no whitespace between
     // it and the caret. That's our trigger — anything else closes the
@@ -837,21 +853,27 @@ function MentionPopover({
       }
     >
       <div className="px-3 py-1.5 text-[10px] uppercase tracking-wide text-ink-faint border-b border-card">
-        Reference a running service or file
+        {matches.some((m) => m.kind === 'worker') ? 'Ask a worker, or reference a service or file' : 'Reference a running service or file'}
       </div>
       <div className="max-h-[260px] overflow-y-auto py-1">
         {matches.map((entry, i) => {
           const rel = entry.kind === 'file' ? relativeTo(entry.path, rootPath) : '';
           const slash = rel.lastIndexOf('/');
-          const name = entry.kind === 'service'
-            ? entry.service.name
-            : slash >= 0 ? rel.slice(slash + 1) : rel;
-          const detail = entry.kind === 'service'
-            ? `${formatServiceMention(entry.service.name)} · ${entry.service.status}`
-            : slash >= 0 ? rel.slice(0, slash) : '';
-          const key = entry.kind === 'service'
-            ? `service:${entry.service.workspaceId}:${entry.service.serviceId}`
-            : `file:${entry.path}`;
+          const name = entry.kind === 'worker'
+            ? entry.worker.name
+            : entry.kind === 'service'
+              ? entry.service.name
+              : slash >= 0 ? rel.slice(slash + 1) : rel;
+          const detail = entry.kind === 'worker'
+            ? `worker · ${entry.worker.enabled === false ? 'paused' : entry.worker.tagline?.trim() || 'answers here'}`
+            : entry.kind === 'service'
+              ? `${formatServiceMention(entry.service.name)} · ${entry.service.status}`
+              : slash >= 0 ? rel.slice(0, slash) : '';
+          const key = entry.kind === 'worker'
+            ? `worker:${entry.worker.id}`
+            : entry.kind === 'service'
+              ? `service:${entry.service.workspaceId}:${entry.service.serviceId}`
+              : `file:${entry.path}`;
           return (
             <button
               key={key}

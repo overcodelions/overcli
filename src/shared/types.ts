@@ -54,6 +54,7 @@ import type { OrgImportReport } from './org/orgImport';
 import type { ScheduleTrigger } from './flows/schedule';
 import type { FlowTemplate } from './flows/templates';
 import type { ChangelogRelease } from './changelog';
+import type { ErrandPlace, WorkerAsk, WorktreeSnapshot } from './workerMentions';
 import type { InboundHandoff } from './handoff';
 import type { BranchStatus, PromptHit, RepoBranch, RunTranscript, WorkLogEntry, WorkPr } from './workRecords';
 // Type-only, so the types ⇄ modelCatalog cycle is erased at compile time.
@@ -376,6 +377,10 @@ export type StreamEventKind =
   /// without this they render as something the user typed.
   | { type: 'taskNotification'; summary: string; body: string }
   | { type: 'easterEgg'; text: string; from: string }
+  /// A worker asked from this thread with `@worker:`. The card reads the ask
+  /// itself from `Conversation.workerAsks` by id, so it updates in place as
+  /// the reply lands and survives a restart.
+  | { type: 'workerAsk'; askId: string }
   | { type: 'stderr'; line: string }
   | { type: 'parseError'; message: string }
   | { type: 'streamDelta' }
@@ -625,6 +630,12 @@ export interface Conversation {
   /// member projects without needing a session restart — the rewritten
   /// CLAUDE.md / AGENTS.md / GEMINI.md only matters at session start.
   pendingContextUpdate?: string;
+  /// Workers asked from this thread with `@worker:`, oldest first. See
+  /// src/shared/workerMentions.ts.
+  workerAsks?: WorkerAsk[];
+  /// On a worktree: whether workers asked from here work in it (`here`, the
+  /// default) or on a branch of their own off it.
+  workerPlace?: 'here' | 'branch';
 }
 
 export interface Project {
@@ -3083,7 +3094,29 @@ export interface IPCInvokeMap {
     id: UUID;
     instruction: string;
     attachments?: Attachment[];
+    /// Asked from a chat thread (`@worker:`), not typed at the worker's desk:
+    /// the thread is a conversation of its own for the worker, and what it
+    /// proposes starts only within its trust cap.
+    conversation?: string;
+    /// With `conversation`, when the thread is on a worktree.
+    place?: ErrandPlace;
+    /// Start nothing on its own this time: the worktree couldn't be saved
+    /// for Undo, so its work waits for Start.
+    holdLaunch?: boolean;
   }) => { ok: true; result: WorkerErrandResult } | { ok: false; error: string };
+  /// Save a worktree's full state before a worker works in it (see
+  /// src/main/worktreeSnapshot.ts), put it back, or merge a branch into it.
+  'git:snapshotWorktree': (args: { cwd: string }) => { ok: true; snapshot: WorktreeSnapshot } | { ok: false; error: string };
+  /// Whether the worktree has moved on from a save: new commits or files.
+  'git:changedSinceSnapshot': (args: { cwd: string; snapshot: WorktreeSnapshot }) =>
+    | { ok: true; changed: boolean }
+    | { ok: false; error: string };
+  /// Reverse only what changed between two saves, keeping everything since.
+  'git:revertSnapshotChange': (args: { cwd: string; before: WorktreeSnapshot; after: WorktreeSnapshot }) =>
+    | { ok: true; files: number }
+    | { ok: false; error: string };
+  'git:restoreWorktreeSnapshot': (args: { cwd: string; snapshot: WorktreeSnapshot }) => { ok: true } | { ok: false; error: string };
+  'git:mergeBranchInto': (args: { cwd: string; branch: string; expectBranch?: string }) => { ok: true } | { ok: false; error: string };
   /// Everything in the worker's own directory, newest first. Deliverables the
   /// engine filed there plus anything the worker wrote for itself.
   /// Persist the roster's reading order, top first. The full list, not a
@@ -4261,7 +4294,8 @@ export type MenuCommand =
   | 'shortcuts'
   | 'whatsNew'
   | 'about'
-  | 'settings';
+  | 'settings'
+  | 'closeTab';
 
 /// One shell in the terminal drawer, as main reports it.
 export interface TerminalSession {

@@ -115,7 +115,21 @@ On a [documents project](workspaces-and-documents.md#documents-projects-overcli-
 
 Files are added, never overwritten, and a version is saved so you can undo.
 
+## Ask a worker from a chat
+
+In any thread, type `@worker:Name` (or `@` and pick from the menu) to ask one of the project's workers. It answers in the thread, reading the last few turns for context, and the thread's agent sees the reply on its next turn.
+
+If the answer needs real work, the worker proposes it on its card. It's you asking, so its work starts as it would if you'd asked at its desk, up to its trust; the rest waits for **Start**. The thread's text can quote files, issues and web pages, so none of it goes into the worker's memory, and nobody else's ask can start work in your own checkout.
+
+On a worktree you choose where the work happens:
+
+- **This worktree**: on the thread's own branch. The worktree is saved before any work starts (if it can't be, nothing starts until you press Start), the thread's agent waits while the worker edits, and **Undo** puts back the newest saved state. Undo refuses if a different branch is checked out or the branch was rewritten. It leaves ignored files alone.
+- **Its own branch**: forked from the thread's branch. When it's done, **Apply to this worktree** merges it in, but only onto that branch and only on a clean tree.
+
+In a thread without a worktree, a worker set to work in the project's checkout (only autonomous workers can be) works in the thread's own files, so it's saved first and has **Undo** the same way. And whenever any worker's run is changing the files a thread works in, however it was started, that thread's agent waits and says which worker it's waiting for.
+
 ## Sharing a worker
+
 
 **Settings → Share → Save file…** exports `<name>.worker.yaml`: the job, cadence, caps, budget and its full flows. It does *not* carry trust (imports always start on probation), history, or your project path.
 

@@ -20,6 +20,7 @@ import { ExplorerPane } from './components/ExplorerPane';
 import { DocumentsPane } from './components/DocumentsPane';
 import { isEverydayProject } from '@shared/everydayProjects';
 import type { MenuCommand } from '@shared/types';
+import { closeActiveTab } from './closeActiveTab';
 import { FlowsLibraryPane } from './components/flows/FlowsLibraryPane';
 import { OrchestratorPane } from './components/orchestrator/OrchestratorPane';
 import { WorkersPane } from './components/workers/WorkersPane';
@@ -422,6 +423,9 @@ export function App() {
           return;
         case 'settings':
           openSheet({ type: 'settings' });
+          return;
+        case 'closeTab':
+          closeActiveTab();
           return;
       }
     },

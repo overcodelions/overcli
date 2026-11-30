@@ -1,4 +1,5 @@
 import { BATCHING_DIRECTIVE } from '@shared/turbo';
+import { splitAgentContext } from '@shared/contextNotices';
 
 /// The consolidation nudge buildResponseModePrompt puts in front of a Full
 /// mode prompt. Replayed transcripts carry it, so it's stripped like the
@@ -25,6 +26,9 @@ export function visibleUserPrompt(text: string, attachmentsRendered = false): st
   // arrives behind a `---` rule; drop that too, or every codex bubble ends in
   // a stray horizontal line.
   rest = rest.replace(LEADING_CONSOLIDATION_NUDGE, '');
+  // Notes sent ahead for the agent (worker replies, workspace updates). The
+  // bubble says what went with it (agentContextLabels), not the notes.
+  rest = splitAgentContext(rest)?.message ?? rest;
   if (rest.startsWith(BATCHING_DIRECTIVE)) {
     rest = rest.slice(BATCHING_DIRECTIVE.length).trimStart();
   }
@@ -36,4 +40,11 @@ export function visibleUserPrompt(text: string, attachmentsRendered = false): st
     ? ''
     : imageLabels.map((label) => `Attached: ${label}`).join('\n');
   return [attachmentSummary, rest].filter(Boolean).join('\n');
+}
+
+/// What was sent ahead of this message for the agent, one short label each
+/// ("Mender's reply"), for a quiet line under the bubble.
+export function agentContextLabels(text: string): string[] {
+  const rest = text.trimStart().replace(LEADING_CONSOLIDATION_NUDGE, '');
+  return splitAgentContext(rest)?.labels ?? [];
 }

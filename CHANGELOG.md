@@ -4,6 +4,19 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Ask a worker from a chat thread.** Type `@worker:Name` in a thread to ask one of the project's workers. It answers in the thread from the thread's last few turns, and the thread's agent hears the reply on its next turn. What it proposes starts as it would if you'd asked at its desk, up to its trust, or waits for Start on its card; nobody else's ask starts work in your worktree, and nothing from the thread goes into its memory.
+- **Choose where it works.** On a worktree, a worker you ask works in this worktree or on its own branch off it. In this worktree, the thread's agent waits while it changes files, and the worktree is saved before any work starts (nothing starts there if it can't be), and Undo puts it back (refused if the branch changed or was rewritten since). On its own branch, Apply merges it into the branch it came from, on a clean tree, with the repo's hooks off. A saved worktree is kept under `refs/overcli/snapshots/` until it's used.
+- **Reply to a worker.** Its card has Reply, which starts your next message to it, and the answers it offers are buttons that send straight back. File names in its reply open in the editor.
+- **Undo what a worker changed while answering.** When a worker's answer changes files, Undo on its card reverses only that change, staged or not, and keeps whatever you or the thread's agent changed since. If the same lines were changed again, it changes nothing.
+- **A thread's own checkout is protected too.** In a thread without a worktree, a worker set to work in the project's checkout works in the thread's own files, so they're saved first and have Undo. Any worker run changing a thread's files, however it was started, makes the thread's agent wait, and the banner names the worker.
+
+### Changed
+- **⌘W closes the tab you're on, not the window.** It closes the open sheet, the file tab when the editor has focus, or the conversation tab. ⇧⌘W closes the window, and the Window menu or a Dock click brings the main window back.
+
+### Fixed
+- **Notes for the agent stay out of your message.** A worker's reply or a workspace update sent along with your message shows as a short "Sent with …" line, not the whole note.
+
 ## [0.28.1] - 2026-11-29
 
 ### Fixed

@@ -899,7 +899,7 @@ export function registerIpc(): void {
       const saved = saveFlow({ flow: piece, target: 'generated' });
       return saved.ok ? { ok: true, flowId: piece.id } : saved;
     },
-    generatedFlow: async ({ worker, errand, request, runIn, launch }) => {
+    generatedFlow: async ({ worker, errand, request, runIn, launch, adoptWorktrees, baseBranch }) => {
       const drafted = await draftFlowFromPrompt(
         {
           description:
@@ -926,6 +926,10 @@ export function registerIpc(): void {
         prompt: errand,
         flowId: flow.id,
         runIn,
+        // Asked from a thread on a worktree: read that worktree, or fork from
+        // its branch, rather than the worker's own checkout.
+        ...(adoptWorktrees ? { adoptWorktrees } : {}),
+        ...(baseBranch ? { baseBranch } : {}),
         maxConcurrent: 1,
         // `resolveStepEffect` is a heuristic over step text — a "report the
         // answer" step can still read as external. Stamped through the shared
@@ -3216,10 +3220,38 @@ export function registerIpc(): void {
   ipcMain.handle('workers:workShiftNow', (_e, { id }) =>
     workerEngine ? workerEngine.workShiftNow(id) : ({ ok: false, error: 'Worker engine not initialized.' } as const),
   );
-  ipcMain.handle('workers:runErrand', (_e, { id, instruction, attachments }) =>
+  ipcMain.handle('workers:runErrand', (_e, { id, instruction, attachments, conversation, place, holdLaunch }) =>
     workerEngine
-      ? workerEngine.runErrand(id, instruction, attachments, { atDesk: true })
+      ? workerEngine.runErrand(
+          id,
+          instruction,
+          attachments,
+          // From a chat thread: the question is yours, but the thread's turns
+          // ride along and can quote anything (files, issues, web pages), so
+          // nothing in it is written to the worker's memory (`untrusted`). It
+          // is still its owner asking at the desktop (`atDesk`), so its work
+          // starts as it would at the desk, unless the worktree couldn't be
+          // saved for Undo (`holdLaunch`). See errandLaunchRule.
+          conversation
+            ? { conversation, untrusted: true, atDesk: true, ...(holdLaunch ? { holdLaunch: true } : {}), ...(place ? { place } : {}) }
+            : { atDesk: true },
+        )
       : ({ ok: false, error: 'Worker engine not initialized.' } as const),
+  );
+  // A worker's errand in a thread's worktree: save it first, put it back on
+  // Undo, or bring in a worker's own branch.
+  ipcMain.handle('git:snapshotWorktree', async (_e, { cwd }) => (await import('./worktreeSnapshot')).snapshotWorktree(cwd));
+  ipcMain.handle('git:changedSinceSnapshot', async (_e, { cwd, snapshot }) =>
+    (await import('./worktreeSnapshot')).changedSinceSnapshot(cwd, snapshot),
+  );
+  ipcMain.handle('git:revertSnapshotChange', async (_e, { cwd, before, after }) =>
+    (await import('./worktreeSnapshot')).revertSnapshotChange(cwd, before, after),
+  );
+  ipcMain.handle('git:restoreWorktreeSnapshot', async (_e, { cwd, snapshot }) =>
+    (await import('./worktreeSnapshot')).restoreWorktreeSnapshot(cwd, snapshot),
+  );
+  ipcMain.handle('git:mergeBranchInto', async (_e, { cwd, branch, expectBranch }) =>
+    (await import('./worktreeSnapshot')).mergeBranchInto(cwd, branch, expectBranch),
   );
   ipcMain.handle('workers:reorder', (_e, { ids }) =>
     workerEngine ? workerEngine.reorder(ids) : ({ ok: true } as const),
@@ -4468,7 +4500,25 @@ function buildMenu(): void {
           click: () => menuCommand('newConversation'),
         },
         { type: 'separator' },
-        { role: 'close' },
+        {
+          // ⌘W closes the tab you are on, like a browser or an editor. It used
+          // to be the native `close` role, which shut the whole main window
+          // and left nothing to bring it back short of a restart. Popout
+          // windows have no tab strip of their own here, so for them it
+          // still closes the window.
+          label: 'Close Tab',
+          accelerator: 'CmdOrCtrl+W',
+          click: (_item, win) => {
+            if (!win) return;
+            if (win === mainWindow) menuCommand('closeTab');
+            else win.close();
+          },
+        },
+        {
+          label: 'Close Window',
+          accelerator: 'Shift+CmdOrCtrl+W',
+          click: (_item, win) => win?.close(),
+        },
       ],
     },
     {
@@ -4544,7 +4594,20 @@ function buildMenu(): void {
         { role: 'togglefullscreen' },
       ],
     },
-    { role: 'windowMenu' },
+    {
+      // `role: 'windowMenu'` spelled out so a closed main window can be
+      // brought back from here, not only from the dock.
+      role: 'window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { label: 'Overcli Main Window', accelerator: 'CmdOrCtrl+Shift+0', click: () => showMainWindow() },
+        ...(isMac
+          ? ([{ type: 'separator' }, { role: 'front' }] as Electron.MenuItemConstructorOptions[])
+          : ([{ role: 'close' }] as Electron.MenuItemConstructorOptions[])),
+      ],
+    },
     {
       // Everything the app knew how to explain about itself used to be
       // reachable only by pressing a key nobody had been told about, or by
@@ -4590,6 +4653,19 @@ function buildMenu(): void {
 /// one click, one event.
 function menuCommand(command: MenuCommand): void {
   emitToRenderer({ type: 'menuCommand', command });
+}
+
+/// Brings the main window forward, making it again if it was closed. A
+/// closed main window used to stay gone while any popout was still open,
+/// because the dock only reopened when there were no windows at all.
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 // Skia Graphite (Chromium's Metal GPU backend, default on macOS) produces
@@ -4834,8 +4910,10 @@ app.whenReady().then(() => {
   // on unsigned macOS builds (Squirrel rejects those).
   initAutoUpdater(() => mainWindow);
 
+  // Dock click. Reopens the main window whenever it is gone, not only when
+  // every window is — a popout left open used to block it.
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
 });
 
