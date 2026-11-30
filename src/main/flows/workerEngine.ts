@@ -2912,19 +2912,40 @@ export class WorkerEngine {
   private runningBlock(w: Worker): string[] {
     const runs = this.deps.activeRuns?.(w.id) ?? [];
     if (!runs.length) return [];
+    const line = (r: FlowRun) => {
+      const steps = r.flowSnapshot.steps;
+      const at = r.state.kind === 'running' ? r.state.currentStepId : r.state.kind === 'paused' ? r.state.nextStepId : undefined;
+      const i = Math.max(0, steps.findIndex((s) => s.id === at));
+      const paused = r.state.kind === 'paused' ? ` (paused: ${r.state.reason})` : '';
+      return `  - "${flowRunTitle(r)}" — step ${i + 1} of ${steps.length} (${steps[i]?.id ?? '?'})${paused}, started ${new Date(r.createdAt).toISOString()}`;
+    };
+    // A run stopped on a failed step (a provider refusing every call, say) or
+    // cut short by a restart goes nowhere until its manager moves it. Listed
+    // as under way, it was promised as "might still push" for days.
+    const stuck = runs.filter(isStuck);
+    const going = runs.filter((r) => !isStuck(r));
     return [
-      '',
-      'UNDER WAY RIGHT NOW — runs of yours that have started and not finished. Do NOT propose',
-      'any of these again, or anything that is essentially the same work; the result is coming.',
-      'If the ask is answered by one of them, say so (what it is doing and that its result will',
-      'land shortly) and emit an empty candidates list.',
-      ...runs.map((r) => {
-        const steps = r.flowSnapshot.steps;
-        const at = r.state.kind === 'running' ? r.state.currentStepId : r.state.kind === 'paused' ? r.state.nextStepId : undefined;
-        const i = Math.max(0, steps.findIndex((s) => s.id === at));
-        const paused = r.state.kind === 'paused' ? ` (paused: ${r.state.reason})` : '';
-        return `  - "${flowRunTitle(r)}" — step ${i + 1} of ${steps.length} (${steps[i]?.id ?? '?'})${paused}, started ${new Date(r.createdAt).toISOString()}`;
-      }),
+      ...(going.length
+        ? [
+            '',
+            'UNDER WAY RIGHT NOW — runs of yours that have started and not finished. Do NOT propose',
+            'any of these again, or anything that is essentially the same work; the result is coming.',
+            'If the ask is answered by one of them, say so (what it is doing and that its result will',
+            'land shortly) and emit an empty candidates list.',
+            ...going.map(line),
+          ]
+        : []),
+      ...(stuck.length
+        ? [
+            '',
+            'STOPPED, NOT COMING — runs of yours that stopped on a failure or a restart. They do NOT carry',
+            'on by themselves: nothing from them will be pushed or delivered unless your manager retries',
+            'one. Never say one of these "might" still push, land or finish. If the ask is about one, say',
+            'it stopped and why, and that your manager can retry or stop it from your page. If you propose',
+            'the same work again, say the stopped run should be stopped, so the two never both land.',
+            ...stuck.map(line),
+          ]
+        : []),
     ];
   }
 
@@ -4652,4 +4673,10 @@ function reportLine(text: string): string {
 function heldThread(thread: ReferralThread | undefined, announced: boolean): Pick<HeldHandoff, 'conversation' | 'withheld' | 'announced'> {
   if (!thread) return {};
   return { conversation: thread.conversation, ...(thread.withheld ? { withheld: true } : {}), ...(announced ? { announced: true } : {}) };
+}
+
+/// A run that won't move again without a person: stopped on a failed step,
+/// or cut short by a restart.
+export function isStuck(r: FlowRun): boolean {
+  return r.state.kind === 'paused' && (r.state.reason === 'failure' || r.state.reason === 'interrupted');
 }

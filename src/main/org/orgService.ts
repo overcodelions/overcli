@@ -52,7 +52,7 @@ import {
   type OrgRole, inAudience, isEmptyAudience, type Audience } from '../../shared/org/policy';
 import { isEphemeralWorker, sensitiveToolsHeld } from '../../shared/org/ephemeral';
 import { movedOnFrom, stalledRuns } from '../../shared/org/insights';
-import { answerArtifact, buildThreads, nowLine, summarize, type WorkThread } from './workThreads';
+import { answerArtifact, buildThreads, hasStalledRun, nowLine, summarize, type WorkThread } from './workThreads';
 import { LANDED_ARTIFACT, pullRequestsIn, pullRequestsOpened, type LandedPullRequest } from './landBranches';
 import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools';
 import { stepsARunGrantCovers } from '../flows/stepEffect';
@@ -936,7 +936,7 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
   runs: {
     listRuns(): FlowRun[];
     getRun(id: UUID): FlowRun | null;
-    steerRun(args: { runId: UUID; text: string }): { ok: true } | { ok: false; error: string };
+    steerRun(args: { runId: UUID; text: string; by?: string; said?: string }): { ok: true } | { ok: false; error: string };
     resumeRun(args: { runId: UUID; forRun?: boolean; override?: boolean; sendBack?: { reason: string } }): { ok: true } | { ok: false; error: string };
     /// A message to a finished run's last step, answered in its conversation
     /// (`FlowRuntimeImpl.chatWithRun`). Absent: follow-ups go to the worker.
@@ -1447,6 +1447,13 @@ export interface TriggerDraft {
   listed: boolean;
 }
 
+/// The runs an ask's answer started, for whoever asked (askStatus).
+export interface AskWork {
+  done: boolean;
+  runs: Array<{ title: string; status: string; runId?: UUID; note?: string; paused?: string; answer?: { name: string; text: string; clipped?: true; chars?: number } }>;
+  links?: string[];
+}
+
 export interface ErrandProgress {
   done: boolean;
   /// Each piece; one running says where it is, since when, and the last
@@ -1518,9 +1525,25 @@ export function autonomousWithoutGrant(roster: Worker[]): Worker[] {
     .map((w) => ({ ...w, caps: { ...w.caps, allowExternalActions: true } }));
 }
 
-/// The artifacts a run report shows, in this order, each clipped to REPORT_CLIP.
+/// The artifacts a run report shows, in this order, each clipped (clipForReport).
 const REPORT_ARTIFACTS = ['plan.md', 'pull-request.md', 'pull-requests.md', 'review.md', 'ci.md', 'pr-replies.md', 'ticket-update.md'];
 const REPORT_CLIP = 4000;
+/// Artifacts a report shows more of: a pull request's description is read
+/// to be copied or checked whole, and 4000 characters cut most of them off.
+const REPORT_CLIP_FOR: Record<string, number> = { 'pull-request.md': 20_000 };
+
+/// An artifact's text as a run report shows it: clipped to its limit, with
+/// how long it really was when it was cut.
+export function clipForReport(name: string, body: string, limit?: number): { text: string; clipped?: true; chars?: number } {
+  const max = limit ?? REPORT_CLIP_FOR[name] ?? REPORT_CLIP;
+  return body.length > max ? { text: `${body.slice(0, max)}\n…`, clipped: true, chars: body.length } : { text: body };
+}
+/// A run's answer, as get_run and check_question hand it back: the analysis
+/// someone asked for is read whole, not cut where a report's notes are.
+const ANSWER_CLIP = 20_000;
+/// The same, in my_asks' list: enough to recognise it; check_question has it whole.
+const LISTED_ANSWER_CLIP = 4000;
+
 /// An org import lets the server answer others every this many workers or teams.
 const IMPORT_YIELD_EVERY = 10;
 /// An org file stays under what an import takes (the control plane reads up
@@ -1533,6 +1556,9 @@ export interface RunReport {
   run: { id: UUID; title: string; state: string; pausedFor?: string; startedAt: number; endedAt?: number; costUSD?: number };
   steps: Array<{ step: string; status: string; minutes?: number; tries?: number; error?: string }>;
   artifacts: Array<{ name: string; text: string; clipped?: true; chars?: number }>;
+  /// What the run answered: the file its worker's page shows as the result
+  /// (an analysis's answer.md), so a client off the console can read it.
+  answer?: { name: string; text: string; clipped?: true; chars?: number };
   /// Set when an ended run pushed nothing.
   pushed?: string;
   /// A run that added to a pushed branch, and what it was told about it.
@@ -3099,12 +3125,50 @@ export class OrgService {
     if (!this.deps.stopRun) return { ok: false, error: 'Runs can’t be stopped from here.' };
     const run = this.deps.runs.getRun(runId);
     if (!run?.workerId) return { ok: false, error: 'No worker run by that id.' };
-    const policy = this.policy();
-    if (!isAdmin(policy, caller) && !canManage(policy, this.deps.workers.roster(), run.workerId, caller)) return { ok: false, error: 'Only its manager or an admin can stop it.' };
+    if (!this.mayMoveRun(caller, run)) return { ok: false, error: 'Only its manager, an admin, or whoever asked for it can stop it.' };
     if (run.state.kind === 'done' || run.state.kind === 'aborted') return { ok: false, error: 'It has already ended.' };
     const res = this.deps.stopRun(runId);
     if (res.ok) this.record(caller, `Stopped ${this.deps.workers.get(run.workerId)?.name ?? 'a worker'}'s run ${this.runRef(run)}.`);
     return res;
+  }
+
+  /// Tell a run something while it runs ("use the 2024 contract"): it reads
+  /// it when its next step starts, and the thread shows who said what. Its
+  /// manager, an admin, or whoever asked for the work. Said again before that
+  /// step starts, the messages go together; the runtime alone would replace.
+  tellRun(caller: OrgCaller, runId: UUID, text: string): Result {
+    const run = this.deps.runs.getRun(runId);
+    if (!run?.workerId) return { ok: false, error: 'No worker run by that id.' };
+    if (!this.mayMoveRun(caller, run)) return { ok: false, error: 'Only its manager, an admin, or whoever asked for it can tell it something.' };
+    if (run.state.kind === 'paused') return { ok: false, error: 'It is paused: answer it, approve it or retry it where it waits.' };
+    if (run.state.kind !== 'running') return { ok: false, error: 'It has already ended. Reply in its thread to ask a follow-up instead.' };
+    if (OrgService.onLastStep(run)) return { ok: false, error: 'It is on its last step and won’t read this. Reply in its thread once it is done.' };
+    const said = text.trim().slice(0, 2000);
+    if (!said) return { ok: false, error: 'Say what to tell it.' };
+    const line = `${caller.name}: ${said}`;
+    const queued = run.pendingSteer?.text;
+    const res = this.deps.runs.steerRun({ runId, text: queued ? `${queued}\n\n${line}` : line, by: caller.name, said });
+    if (res.ok) this.record(caller, `Told ${this.deps.workers.get(run.workerId)?.name ?? 'a worker'}'s run ${this.runRef(run)} something while it ran.`);
+    return res;
+  }
+
+  /// A message reaches a run when its next step starts (runtime steerRun);
+  /// on the last one there is none, and the runtime drops what's queued.
+  static onLastStep(run: FlowRun): boolean {
+    if (run.state.kind !== 'running') return false;
+    const steps = run.flowSnapshot.steps;
+    return steps.length > 0 && steps[steps.length - 1].id === run.state.currentStepId;
+  }
+
+  /// Whether the caller may tell a run something or stop it: its worker's
+  /// manager, an admin, or whoever asked for the work it is part of.
+  mayMoveRun(caller: OrgCaller, run: FlowRun): boolean {
+    if (!run.workerId) return false;
+    const policy = this.policy();
+    if (isAdmin(policy, caller) || canManage(policy, this.deps.workers.roster(), run.workerId, caller)) return true;
+    const ask = run.parentOrchestrationId ? this.allAsks().find((a) => a.orchestrationId === run.parentOrchestrationId) : undefined;
+    if (!ask) return false;
+    return caller.slackUserId ? ask.slackUserId === caller.slackUserId : ask.by === caller.name;
   }
 
   // ---- TRIGGERS -------------------------------------------------------------
@@ -3967,15 +4031,47 @@ export class OrgService {
   }
 
   /// One question, for whoever asked it, the worker's manager, or an admin.
-  askStatus(caller: OrgCaller, askId: string): Result<{ ask: AskRecord }> {
+  /// `work`: the runs its answer started (a worker that replies "I'm
+  /// sending it as one run"), each with its answer once it's done, so the
+  /// asker reads the analysis here rather than only on the worker's page.
+  askStatus(caller: OrgCaller, askId: string): Result<{ ask: AskRecord; work?: AskWork }> {
     const ask = this.allAsks().find((a) => a.id === askId);
     if (!ask || !this.maySeeAsk(caller, ask)) return { ok: false, error: 'No question by that id that you can see.' };
-    return { ok: true, ask };
+    const work = ask.orchestrationId ? this.askWork(ask.orchestrationId) : undefined;
+    return { ok: true, ask, ...(work ? { work } : {}) };
+  }
+
+  private askWork(orchestrationId: UUID, clip = ANSWER_CLIP): AskWork | undefined {
+    const p = this.errandProgress(orchestrationId);
+    if (!p?.items.length) return undefined;
+    const runs = p.items.map((i) => {
+      const r = i.status === 'done' && i.runId ? this.deps.runs.getRun(i.runId) : null;
+      const answer = r ? this.runAnswer(r, clip) : undefined;
+      return { title: i.title, status: i.status, ...(i.runId ? { runId: i.runId } : {}), ...(i.note ? { note: i.note } : {}), ...(i.paused ? { paused: i.paused } : {}), ...(answer ? { answer } : {}) };
+    });
+    return { done: p.done, runs, ...(p.links.length ? { links: p.links } : {}) };
+  }
+
+  /// The file a run's worker page shows as its result, scrubbed and clipped
+  /// for a reader off the console. Not the push note or the CI verdict: those
+  /// are attached after the run, about it, and aren't what it found.
+  private runAnswer(r: FlowRun, clip = ANSWER_CLIP): AskWork['runs'][number]['answer'] {
+    const a = answerArtifact(r, (x) => x.name === LANDED_ARTIFACT || x.name === 'ci.md');
+    if (!a?.body?.trim() || a.kind === 'diff' || a.kind === 'url') return undefined;
+    return { name: a.name, ...clipForReport(a.name, this.scrubbedForReport(a.body), clip) };
+  }
+
+  /// Text a run wrote, as a chat reads it: credentials it printed scrubbed
+  /// out first, as the server's logs are.
+  private scrubbedForReport(text: string): string {
+    return redactSecrets(scrubOutbound(text), collectKnownSecretValues(process.env)).text;
   }
 
   /// The caller's own questions, newest first, across every worker or one: so
   /// a client that lost an askId can find what it already asked.
-  myAsks(caller: OrgCaller, opts: { worker?: string; limit?: number } = {}): Result<{ asks: AskRecord[] }> {
+  /// Each with `work` as check_question gives it, its answers clipped
+  /// shorter: a list can hold fifty, and check_question reads one whole.
+  myAsks(caller: OrgCaller, opts: { worker?: string; limit?: number } = {}): Result<{ asks: Array<AskRecord & { work?: AskWork }> }> {
     let workerId: string | undefined;
     if (opts.worker) {
       const w = this.resolve(caller, opts.worker);
@@ -3988,7 +4084,11 @@ export class OrgService {
       // Stored oldest first: reversed, so a tie on time still puts the later one first.
       .reverse()
       .sort((a, b) => b.at - a.at)
-      .slice(0, Math.max(1, Math.min(opts.limit ?? 10, 50)));
+      .slice(0, Math.max(1, Math.min(opts.limit ?? 10, 50)))
+      .map((a) => {
+        const work = a.orchestrationId ? this.askWork(a.orchestrationId, LISTED_ANSWER_CLIP) : undefined;
+        return work ? { ...a, work } : a;
+      });
     return { ok: true, asks };
   }
 
@@ -5534,9 +5634,11 @@ export class OrgService {
     if (!w) return { ok: false, error: 'No run with that id that you can see.' };
     // What a chat reads, so credentials a run printed are scrubbed out first,
     // as the server's logs are.
-    const known = collectKnownSecretValues(process.env);
-    const clean = (t: string) => redactSecrets(scrubOutbound(t), known).text;
+    const clean = (t: string) => this.scrubbedForReport(t);
     const ended = r.state.kind === 'done' || r.state.kind === 'aborted';
+    // Only one the list below doesn't show already (an analysis's answer.md).
+    const found = ended ? this.runAnswer(r) : undefined;
+    const answer = found && !REPORT_ARTIFACTS.includes(found.name) ? found : undefined;
     const steps = r.flowSnapshot.steps.map((s) => {
       const tries = r.attempts.filter((a) => a.stepId === s.id);
       const last = tries[tries.length - 1];
@@ -5554,8 +5656,7 @@ export class OrgService {
       const raw = r.artifacts?.[name]?.body;
       if (raw === undefined) continue;
       const body = clean(raw);
-      const clipped = body.length > REPORT_CLIP;
-      artifacts.push({ name, text: clipped ? `${body.slice(0, REPORT_CLIP)}\n…` : body, ...(clipped ? { clipped: true, chars: body.length } : {}) });
+      artifacts.push({ name, ...clipForReport(name, body) });
     }
     const pushed = r.artifacts?.[LANDED_ARTIFACT]?.body;
     const prompt = r.userPrompt ?? '';
@@ -5574,7 +5675,9 @@ export class OrgService {
       },
       steps,
       artifacts,
-      ...(ended && pushed === undefined ? { pushed: 'Nothing was pushed: this run has no pull-requests.md.' } : {}),
+      ...(answer ? { answer } : {}),
+      // Only a run that worked in a repo had anything to push.
+      ...(ended && pushed === undefined && (r.worktreePath || r.workspaceWorktrees?.length || r.flowId.startsWith('org-pr-')) ? { pushed: 'Nothing was pushed: this run has no pull-requests.md.' } : {}),
       ...(r.continues
         ? {
             continued: {
@@ -6102,16 +6205,27 @@ export class OrgService {
     caller: OrgCaller,
     idOrName: string,
     opts: { before?: number; limit?: number } = {},
-  ): Result<{ threads: WorkThread[]; nextBefore: number | null; total: number; now: ReturnType<typeof nowLine>; waiting: WaitingItem[]; youManage: boolean }> {
+  ): Result<{ threads: WorkThread[]; stalledThreads?: WorkThread[]; mayTell?: UUID[]; mayStop?: UUID[]; nextBefore: number | null; total: number; now: ReturnType<typeof nowLine>; waiting: WaitingItem[]; youManage: boolean }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     const all = this.threadsFor(caller, w, opts.before != null);
     const limit = Number.isFinite(opts.limit) ? Math.min(1000, Math.max(1, Math.floor(opts.limit!))) : 20;
     const page = opts.before != null && Number.isFinite(opts.before) ? all.filter((t) => t.lastAt < opts.before!) : all;
     const threads = page.slice(0, limit);
+    // The first page also carries every stalled thread it doesn't hold, so
+    // "runs need a look" can list them all however far back they are.
+    const stalledThreads = opts.before == null ? all.filter((t) => t.stalled && !threads.includes(t)).slice(0, 100) : [];
+    // The runs going now that this caller may stop, and of those the ones it
+    // may tell something: not one on its last step, which would never read it.
+    const going = this.deps.runs.listRuns().filter((r) => r.workerId === w.id && r.state.kind === 'running' && this.mayMoveRun(caller, r));
+    const mayStop = going.map((r) => r.id);
+    const mayTell = going.filter((r) => !OrgService.onLastStep(r)).map((r) => r.id);
     return {
       ok: true,
       threads,
+      ...(stalledThreads.length ? { stalledThreads } : {}),
+      ...(mayTell.length ? { mayTell } : {}),
+      ...(mayStop.length ? { mayStop } : {}),
       nextBefore: page.length > limit ? threads[threads.length - 1].lastAt : null,
       total: all.length,
       now: nowLine(all, w.name, this.now()),
@@ -6145,6 +6259,7 @@ export class OrgService {
       runNow: (this.deps.audit?.recent(5000) ?? []).filter((e) => e.what === `Started a run of ${w.name} now.`).map((e) => ({ at: e.at, by: e.by })),
       now: this.now(),
     });
+    for (const t of all) if (hasStalledRun(t)) t.stalled = true;
     this.threadBuilds.delete(key);
     this.threadBuilds.set(key, { at: this.now(), all, changes: this.changes });
     if (this.threadBuilds.size > 50) this.threadBuilds.delete(this.threadBuilds.keys().next().value as string);

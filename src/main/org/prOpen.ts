@@ -153,3 +153,122 @@ export async function raiseToHighRisk(
   await f(`${issue}/comments`, { method: 'POST', headers: gh, body: JSON.stringify({ body: comment }) }).catch(() => undefined);
   return { ok: true };
 }
+
+/// The longest description a worker may write onto a pull request.
+export const PR_DESCRIPTION_MAX = 32_000;
+
+export type Updated = { ok: true; url: string; branch: string; number: number } | { ok: false; error: string };
+
+/// A pull request the server pushed, as the host has it: what an edit checks
+/// before it writes.
+interface HostPr {
+  number: number;
+  url: string;
+  branch: string;
+  open: boolean;
+  /// Its source branch is in this repo, not a fork's of the same name.
+  sameRepo: boolean;
+}
+
+/// Edit an open pull request's title and description, found by its number or
+/// its source branch, for a worker (the built-in `update_pull_request`).
+/// `mayEdit` says whether the server pushed that branch: anything else is
+/// refused before a write, with its reason. Bitbucket's PUT takes the whole
+/// pull request, so its destination and reviewers are sent back as they are.
+export async function updatePullRequest(
+  repo: ConnectedRepo,
+  which: { number?: number; branch?: string },
+  edit: { title?: string; description?: string },
+  mayEdit: (branch: string) => string | null,
+  deps: { env(name: string): string | undefined; fetchImpl?: typeof fetch },
+): Promise<Updated> {
+  const slug = slugOf(repo);
+  const auth = authFor(repo, deps.env);
+  if (!slug) return { ok: false, error: 'Only Bitbucket and GitHub pull requests can be edited here.' };
+  if (!auth) return { ok: false, error: 'There is no token for this repo’s host.' };
+  const title = edit.title?.trim();
+  const description = edit.description;
+  if (!title && description === undefined) return { ok: false, error: 'Say what to change: a title, a description, or both.' };
+  if (edit.title !== undefined && !title) return { ok: false, error: 'A pull request’s title can’t be empty.' };
+  if (description !== undefined && description.length > PR_DESCRIPTION_MAX) return { ok: false, error: `Keep the description under ${PR_DESCRIPTION_MAX} characters.` };
+  if (!which.number && !which.branch?.trim()) return { ok: false, error: 'Say which pull request: its number, or its branch.' };
+  const branchAsked = which.branch?.trim();
+  // A quote in the name would change the query, so it isn't looked up.
+  if (!which.number && branchAsked && /["\\]/.test(branchAsked)) return { ok: false, error: `${branchAsked} isn't a branch name that can be looked up.` };
+  const f = deps.fetchImpl ?? fetch;
+  const headers = { ...auth, Accept: 'application/json', 'Content-Type': 'application/json' };
+  const full = `${slug.owner}/${slug.name}`.toLowerCase();
+  const refuse = (pr: HostPr): string | null => {
+    if (!pr.open) return `Pull request #${pr.number} isn't open, so it wasn't changed.`;
+    if (!pr.sameRepo) return `Pull request #${pr.number} comes from another repository, so it wasn't changed.`;
+    return mayEdit(pr.branch);
+  };
+
+  if (slug.host === 'bitbucket') {
+    type BbPr = {
+      id?: number;
+      state?: string;
+      title?: string;
+      description?: string;
+      source?: { branch?: { name?: string }; repository?: { full_name?: string } };
+      destination?: { branch?: { name?: string } };
+      reviewers?: Array<{ uuid?: string }>;
+      links?: { html?: { href?: string } };
+    };
+    const base = `${BB}/${slug.owner}/${slug.name}/pullrequests`;
+    let id = which.number;
+    if (!id) {
+      const q = encodeURIComponent(`source.branch.name="${branchAsked}" AND state="OPEN"`);
+      const found = await f(`${base}?q=${q}`, { headers }).then((r) => (r.ok ? (r.json() as Promise<{ values?: BbPr[] }>) : null)).catch(() => null);
+      id = found?.values?.[0]?.id;
+      if (!id) return { ok: false, error: `There's no open pull request from ${branchAsked} in ${repo.name}.` };
+    }
+    const got = await f(`${base}/${id}`, { headers });
+    if (!got.ok) return { ok: false, error: `Bitbucket wouldn't give pull request #${id} (${got.status}).${scopeHint('bitbucket', got.status)}` };
+    const pr = (await got.json()) as BbPr;
+    const branch = pr.source?.branch?.name ?? '';
+    const url = pr.links?.html?.href ?? '';
+    const why = refuse({ number: id, url, branch, open: pr.state === 'OPEN', sameRepo: (pr.source?.repository?.full_name ?? full).toLowerCase() === full });
+    if (why) return { ok: false, error: why };
+    const put = await f(`${base}/${id}`, {
+      method: 'PUT',
+      headers,
+      body: JSON.stringify({
+        title: (title ?? pr.title ?? '').slice(0, 250),
+        description: description ?? pr.description ?? '',
+        ...(pr.destination?.branch?.name ? { destination: { branch: { name: pr.destination.branch.name } } } : {}),
+        reviewers: (pr.reviewers ?? []).filter((r) => r.uuid).map((r) => ({ uuid: r.uuid })),
+      }),
+    });
+    if (!put.ok) return { ok: false, error: `Bitbucket said ${put.status}${await said(put).then((w) => (w ? `: ${w}` : ''))}.${scopeHint('bitbucket', put.status)}` };
+    return { ok: true, url, branch, number: id };
+  }
+
+  type GhPr = { number?: number; state?: string; html_url?: string; head?: { ref?: string; repo?: { full_name?: string } | null } };
+  const gh = { ...headers, 'X-GitHub-Api-Version': '2022-11-28' };
+  const base = `${GH}/${slug.owner}/${slug.name}/pulls`;
+  let pr: GhPr | null = null;
+  if (which.number) {
+    const got = await f(`${base}/${which.number}`, { headers: gh });
+    if (!got.ok) return { ok: false, error: `GitHub wouldn't give pull request #${which.number} (${got.status}).${scopeHint('github', got.status)}` };
+    pr = (await got.json()) as GhPr;
+  } else {
+    const found = await f(`${base}?state=open&head=${encodeURIComponent(`${slug.owner}:${branchAsked}`)}`, { headers: gh })
+      .then((r) => (r.ok ? (r.json() as Promise<GhPr[]>) : null))
+      .catch(() => null);
+    pr = found?.[0] ?? null;
+    if (!pr) return { ok: false, error: `There's no open pull request from ${branchAsked} in ${repo.name}.` };
+  }
+  const number = pr.number ?? which.number ?? 0;
+  const branch = pr.head?.ref ?? '';
+  const url = pr.html_url ?? '';
+  const why = refuse({ number, url, branch, open: pr.state === 'open', sameRepo: (pr.head?.repo?.full_name ?? '').toLowerCase() === full });
+  if (why) return { ok: false, error: why };
+  const patch = await f(`${base}/${number}`, {
+    method: 'PATCH',
+    headers: gh,
+    body: JSON.stringify({ ...(title ? { title: title.slice(0, 250) } : {}), ...(description !== undefined ? { body: description } : {}) }),
+  });
+  if (!patch.ok) return { ok: false, error: `GitHub said ${patch.status}${await said(patch).then((w) => (w ? `: ${w}` : ''))}.${scopeHint('github', patch.status)}` };
+  return { ok: true, url, branch, number };
+}

@@ -77,7 +77,10 @@ describe('probeClaudeMcp', () => {
       expect(launch.cwd).not.toBe(os.homedir());
       expect(fs.readdirSync(launch.cwd)).toEqual([]);
       expect(fs.statSync(launch.cwd).mode & 0o777).toBe(0o755);
-      expect(launch.env).toEqual({ PATH: '/usr/bin' });
+      // Secrets out; servers given long enough to start (an npx download).
+      expect(launch.env).toEqual({ PATH: '/usr/bin', MCP_TIMEOUT: '55000' });
+      // A start-up timeout the server already sets is kept.
+      expect(probeLaunch('claude', [], { MCP_TIMEOUT: '90000' }).env.MCP_TIMEOUT).toBe('90000');
       expect(launch).toMatchObject({ command: 'claude', args: ['-p', 'ok'] });
       setActiveWorkerUser({ uid: 1001, gid: 1001 });
       const asWorker = probeLaunch('claude', ['-p', 'ok'], {});

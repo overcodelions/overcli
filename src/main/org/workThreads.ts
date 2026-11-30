@@ -66,6 +66,12 @@ export interface ThreadRun {
   /// yet: the worker is working it out (in its own queue), and asks its
   /// manager only if it can't. "Running" alone hid a run stuck there for hours.
   asking?: { question: string; since: number };
+  /// Paused on a failed step after its retries (insights.ts stalledRuns):
+  /// nothing moves it on until its manager retries, skips or stops it. The
+  /// worker page's "runs need a look". `error`: what the step's last try said.
+  stalled?: { step: string; error?: string };
+  /// What people told it while it ran (FlowRun.told), oldest first.
+  told?: Array<{ by: string; text: string; at: number; step?: string }>;
 }
 
 /// The CI verdict on a run's pushed branch, as a person needs it: passed;
@@ -151,6 +157,13 @@ export interface WorkThread {
   /// The pull requests it's about (state `linked`): the PR watcher's wake, a
   /// follow-up after a push. What its runs pushed is on each run instead.
   pullRequests?: LandedPullRequest[];
+  /// One of its runs, or a reply's, is stalled (ThreadRun.stalled).
+  stalled?: true;
+}
+
+/// Whether a thread holds a stalled run, in it or in one of its replies.
+export function hasStalledRun(t: Pick<WorkThread, 'runs' | 'followUps'>): boolean {
+  return t.runs.some((r) => !!r.stalled) || (t.followUps ?? []).some((f) => hasStalledRun(f));
 }
 
 export interface ThreadInputs {
@@ -290,8 +303,12 @@ function threadRun(r: FlowRun, filed: ThreadInputs['filed']): ThreadRun {
   const ciFile = r.artifacts?.['ci.md'];
   const ci = ciFile ? ciOf(ciFile.body ?? '') : undefined;
   const asking = s.kind === 'running' ? [...(r.workerExchanges ?? [])].reverse().find((x) => x.stepId === s.currentStepId && x.status === 'asking') : undefined;
+  const stalledAt = s.kind === 'paused' && s.reason === 'failure' ? (s.nextStepId ?? '') : null;
+  const stallError = stalledAt !== null ? [...r.attempts].reverse().find((a) => a.stepId === stalledAt)?.errorMessage?.trim().slice(0, 400) : undefined;
   return {
     ...(asking ? { asking: { question: summarize(asking.question, 600), since: asking.askedAt } } : {}),
+    ...(stalledAt !== null ? { stalled: { step: stalledAt, ...(stallError ? { error: stallError } : {}) } } : {}),
+    ...(r.told?.length ? { told: r.told.map((x) => ({ by: x.by, text: x.text, at: x.at, ...(x.stepId ? { step: x.stepId } : {}) })) } : {}),
     runId: r.id,
     title,
     state,
