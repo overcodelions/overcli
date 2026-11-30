@@ -903,7 +903,7 @@ export const FileEditorPane = memo(function FileEditorPane({
         return;
       }
       // Tab navigation. ⌥⌘←/→ cycles (⌃Tab is CodeMirror's indent-with-tab
-      // territory and ⌘W belongs to the window), ⌘1-9 jumps by position.
+      // territory; ⌘W comes through the File menu as Close Tab), ⌘1-9 jumps by position.
       if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
         e.preventDefault();
         selectAdjacentTab(e.key === 'ArrowRight' ? 1 : -1);
@@ -963,7 +963,7 @@ export const FileEditorPane = memo(function FileEditorPane({
     !!diffTarget &&
     revertable;
   return (
-    <div className="flex flex-col h-full">
+    <div className="flex flex-col h-full" data-file-editor>
       <div className="flex flex-col flex-1 min-h-0">
         {tabs.length > 1 && (
           <FileTabStrip

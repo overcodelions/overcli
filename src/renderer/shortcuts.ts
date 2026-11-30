@@ -209,6 +209,16 @@ export const SHORTCUTS: ShortcutDef[] = [
     run: () => useStore.getState().cycleConversationTab(-1),
   },
   {
+    // Registered as the File menu's Close Tab accelerator; main hands it to
+    // closeActiveTab. Listed here so the help sheet shows it.
+    id: 'tab.close',
+    keys: [{ key: 'w', mod: true }],
+    label: 'Close the tab you are on (⇧⌘W closes the window)',
+    group: 'App',
+    displayOnly: true,
+    run: () => {},
+  },
+  {
     id: 'conversation.new',
     keys: [{ key: 'n', mod: true }],
     label: 'New conversation in the current project or workspace',

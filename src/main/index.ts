@@ -4468,7 +4468,25 @@ function buildMenu(): void {
           click: () => menuCommand('newConversation'),
         },
         { type: 'separator' },
-        { role: 'close' },
+        {
+          // ⌘W closes the tab you are on, like a browser or an editor. It used
+          // to be the native `close` role, which shut the whole main window
+          // and left nothing to bring it back short of a restart. Popout
+          // windows have no tab strip of their own here, so for them it
+          // still closes the window.
+          label: 'Close Tab',
+          accelerator: 'CmdOrCtrl+W',
+          click: (_item, win) => {
+            if (!win) return;
+            if (win === mainWindow) menuCommand('closeTab');
+            else win.close();
+          },
+        },
+        {
+          label: 'Close Window',
+          accelerator: 'Shift+CmdOrCtrl+W',
+          click: (_item, win) => win?.close(),
+        },
       ],
     },
     {
@@ -4544,7 +4562,20 @@ function buildMenu(): void {
         { role: 'togglefullscreen' },
       ],
     },
-    { role: 'windowMenu' },
+    {
+      // `role: 'windowMenu'` spelled out so a closed main window can be
+      // brought back from here, not only from the dock.
+      role: 'window',
+      submenu: [
+        { role: 'minimize' },
+        { role: 'zoom' },
+        { type: 'separator' },
+        { label: 'Overcli Main Window', accelerator: 'CmdOrCtrl+Shift+0', click: () => showMainWindow() },
+        ...(isMac
+          ? ([{ type: 'separator' }, { role: 'front' }] as Electron.MenuItemConstructorOptions[])
+          : ([{ role: 'close' }] as Electron.MenuItemConstructorOptions[])),
+      ],
+    },
     {
       // Everything the app knew how to explain about itself used to be
       // reachable only by pressing a key nobody had been told about, or by
@@ -4590,6 +4621,19 @@ function buildMenu(): void {
 /// one click, one event.
 function menuCommand(command: MenuCommand): void {
   emitToRenderer({ type: 'menuCommand', command });
+}
+
+/// Brings the main window forward, making it again if it was closed. A
+/// closed main window used to stay gone while any popout was still open,
+/// because the dock only reopened when there were no windows at all.
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 // Skia Graphite (Chromium's Metal GPU backend, default on macOS) produces
@@ -4834,8 +4878,10 @@ app.whenReady().then(() => {
   // on unsigned macOS builds (Squirrel rejects those).
   initAutoUpdater(() => mainWindow);
 
+  // Dock click. Reopens the main window whenever it is gone, not only when
+  // every window is — a popout left open used to block it.
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
 });
 

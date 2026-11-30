@@ -4261,7 +4261,8 @@ export type MenuCommand =
   | 'shortcuts'
   | 'whatsNew'
   | 'about'
-  | 'settings';
+  | 'settings'
+  | 'closeTab';
 
 /// One shell in the terminal drawer, as main reports it.
 export interface TerminalSession {
