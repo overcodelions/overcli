@@ -63,7 +63,7 @@ function artifact(name: string, body: string) {
   return { name, body, producedAt: NOW };
 }
 
-function setup(opts: { runs?: FlowRun[]; prWatch?: PrWatchState; errand?: OrgServiceDeps['workers']['runErrand'] } = {}) {
+function setup(opts: { runs?: FlowRun[]; prWatch?: PrWatchState; errand?: OrgServiceDeps['workers']['runErrand']; orchestration?: OrgServiceDeps['orchestration'] } = {}) {
   const roster = [
     worker('mario', { manager: { name: 'Pat', slackUserId: PAT }, visibility: 'org', caps: { maxItemsPerShift: 2, runIn: 'worktree', allowExternalActions: false, continueOpenPrs: true, prAuthors: ['Pat'] } as Worker['caps'] }),
     worker('cal', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'private' }),
@@ -88,6 +88,7 @@ function setup(opts: { runs?: FlowRun[]; prWatch?: PrWatchState; errand?: OrgSer
       remember: () => ({ ok: true }),
     },
     runs: { listRuns: () => runs, getRun: (id) => runs.find((r) => r.id === id) ?? null, steerRun: () => ({ ok: true }), resumeRun: () => ({ ok: true }) },
+    ...(opts.orchestration ? { orchestration: opts.orchestration } : {}),
     rejectRun: () => ({ ok: true }),
     policy: () => ({ ...DEFAULT_ORG_POLICY, teams: { design: [SAM] } }),
     draft: async () => ({ ok: false, error: 'not in this test' }),
@@ -181,7 +182,7 @@ describe('find_people', () => {
 describe('list_runs and get_run', () => {
   const plan = 'Plan: reproduce the acme checkout bug, then fix the rounding.';
   const runs = [
-    flowRun('r-nothing', 'mario', NOW - 2 * HOUR, { artifacts: { 'plan.md': artifact('plan.md', plan) } }),
+    flowRun('r-nothing', 'mario', NOW - 2 * HOUR, { worktreePath: '/wt/acme-shop', artifacts: { 'plan.md': artifact('plan.md', plan) } }),
     flowRun('r-pushed', 'mario', NOW - HOUR, {
       artifacts: { 'plan.md': artifact('plan.md', 'x'.repeat(9000)), 'pull-requests.md': artifact('pull-requests.md', '- Opened a pull request for acme-shop') },
       continues: 'fix/acme-rounding',
@@ -327,6 +328,23 @@ describe('following up on a question', () => {
     const res = await call('my_asks', { worker: 'Mario' });
     expect(res.asks).toEqual([expect.objectContaining({ askId: first.askId, worker: 'Mario', asked: 'Which acme orders failed today?', status: 'answered', reply: 'Answer 1.' })]);
     expect(await (await connect(org, ada))('my_asks', {})).toEqual({ asks: [] });
+  });
+
+  it('hands back what the work an answer started found, in my_asks and check_question', async () => {
+    const analysis = flowRun('r-analysis', 'mario', NOW - HOUR, {
+      flowSnapshot: { name: 'Analyse', steps: [{ id: 'analyse', output: 'answer.md' }] },
+      artifacts: { 'answer.md': { ...artifact('answer.md', 'The acme orders failed on a timeout.'), producedByStepId: 'analyse' } },
+    });
+    const { org } = setup({
+      runs: [analysis],
+      errand: async () => ({ ok: true, result: { orchestrationId: 'o', count: 1, queued: 1, launchedNothing: false, reply: "I'm sending it as one run." } as never }),
+      orchestration: (id) => (id === 'o' ? ({ id: 'o', items: [{ candidate: { title: 'Why acme orders failed' }, status: 'done', runId: 'r-analysis' }] } as never) : null),
+    });
+    const call = await connect(org, pat);
+    const asked = await call('ask_worker', { worker: 'Mario', message: 'Why did acme orders fail?' });
+    const want = { done: true, runs: [expect.objectContaining({ runId: 'r-analysis', status: 'done', answer: expect.objectContaining({ name: 'answer.md', text: 'The acme orders failed on a timeout.' }) })] };
+    expect((await call('my_asks', {})).asks[0]).toMatchObject({ askId: asked.askId, reply: "I'm sending it as one run.", work: want });
+    expect(await call('check_question', { askId: asked.askId })).toMatchObject({ work: want });
   });
 
   it('carries on from an earlier answer, to the same worker, quoting it', async () => {

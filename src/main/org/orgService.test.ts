@@ -1559,3 +1559,262 @@ describe('budgets by manager, for an admin', () => {
     expect(view.managers).toBeUndefined();
   });
 });
+
+describe('a run’s answer, for a client off the console', () => {
+  const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+  const answered = (over: Record<string, unknown> = {}) =>
+    ({
+      id: 'r1',
+      workerId: 'open',
+      flowId: 'analyse',
+      createdAt: 1000,
+      attempts: [],
+      state: { kind: 'done', success: true },
+      flowSnapshot: { name: 'Analyse', steps: [{ id: 'analyse', output: 'answer.md' }] },
+      artifacts: { 'answer.md': { name: 'answer.md', body: 'The upload times out because the proxy waits 30s.', producedAt: 2000, producedByStepId: 'analyse' } },
+      userPrompt: 'Why does the upload time out?',
+      ...over,
+    }) as unknown as FlowRun;
+
+  it('get_run hands back what the run found, and says nothing of pushing for a run that had no repo', () => {
+    const { svc } = harness({ roster, runs: [answered()] });
+    const rep = svc.runReport(pat, 'r1' as never);
+    expect(rep).toMatchObject({ ok: true, answer: { name: 'answer.md', text: 'The upload times out because the proxy waits 30s.' } });
+    expect(rep.ok && rep.pushed).toBeFalsy();
+  });
+
+  it('still says nothing was pushed for a run that worked in a repo', () => {
+    const { svc } = harness({ roster, runs: [answered({ worktreePath: '/wt' })] });
+    expect(svc.runReport(pat, 'r1' as never)).toMatchObject({ ok: true, pushed: expect.stringMatching(/^Nothing was pushed/) });
+  });
+
+  it('leaves the answer out while the run is still going', () => {
+    const { svc } = harness({ roster, runs: [answered({ state: { kind: 'running', currentStepId: 'analyse' } })] });
+    const rep = svc.runReport(pat, 'r1' as never);
+    expect(rep.ok && rep.answer).toBeFalsy();
+  });
+
+  it('check_question follows the run the answer started to what that run found', async () => {
+    const h = harness({ roster, runs: [answered()], launches: 1 });
+    const svc = new OrgService({
+      ...(h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps,
+      orchestration: (id: string) => (id === 'o' ? ({ id: 'o', items: [{ candidate: { title: 'Why the upload times out' }, status: 'done', runId: 'r1' }] } as never) : null),
+    });
+    const started = svc.startAsk(pat, 'Open', 'why does the upload time out?');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    expect(svc.askStatus(pat, started.askId)).toMatchObject({
+      ok: true,
+      ask: { status: 'answered', reply: 'Done.' },
+      work: { done: true, runs: [{ runId: 'r1', status: 'done', answer: { name: 'answer.md', text: expect.stringContaining('proxy waits 30s') } }] },
+    });
+  });
+
+  it('check_question shows a run still going, with no answer yet', async () => {
+    const h = harness({ roster, runs: [answered({ state: { kind: 'running', currentStepId: 'analyse' } })], launches: 1 });
+    const svc = new OrgService({
+      ...(h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps,
+      orchestration: (id: string) => (id === 'o' ? ({ id: 'o', items: [{ candidate: { title: 'Why' }, status: 'running', runId: 'r1' }] } as never) : null),
+    });
+    const started = svc.startAsk(pat, 'Open', 'why?');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    const res = svc.askStatus(pat, started.askId);
+    expect(res).toMatchObject({ ok: true, work: { done: false, runs: [{ runId: 'r1', status: 'running' }] } });
+    expect(res.ok && res.work?.runs[0].answer).toBeFalsy();
+  });
+});
+
+describe('a run’s answer that the report lists already', () => {
+  it('stays in the artifacts, not repeated as the answer', () => {
+    const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+    const run = {
+      id: 'r2', workerId: 'open', flowId: 'plan-only', createdAt: 1000, attempts: [], state: { kind: 'done', success: true },
+      flowSnapshot: { name: 'Plan', steps: [{ id: 'plan', output: 'plan.md' }] },
+      artifacts: { 'plan.md': { name: 'plan.md', body: 'Step one.', producedAt: 2000, producedByStepId: 'plan' } },
+    } as unknown as FlowRun;
+    const { svc } = harness({ roster, runs: [run] });
+    const rep = svc.runReport(pat, 'r2' as never);
+    expect(rep).toMatchObject({ ok: true, artifacts: [{ name: 'plan.md', text: 'Step one.' }] });
+    expect(rep.ok && rep.answer).toBeFalsy();
+  });
+});
+
+describe('my_asks', () => {
+  it('carries the work an answer started, its answer clipped shorter than check_question’s', async () => {
+    const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+    const long = 'Finding. '.repeat(1000);
+    const run = {
+      id: 'r1', workerId: 'open', flowId: 'analyse', createdAt: 1000, attempts: [], state: { kind: 'done', success: true },
+      flowSnapshot: { name: 'Analyse', steps: [{ id: 'analyse', output: 'answer.md' }] },
+      artifacts: { 'answer.md': { name: 'answer.md', body: long, producedAt: 2000, producedByStepId: 'analyse' } },
+    } as unknown as FlowRun;
+    const h = harness({ roster, runs: [run], launches: 1 });
+    const svc = new OrgService({
+      ...(h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps,
+      orchestration: (id: string) => (id === 'o' ? ({ id: 'o', items: [{ candidate: { title: 'Look into it' }, status: 'done', runId: 'r1' }] } as never) : null),
+    });
+    const started = svc.startAsk(pat, 'Open', 'look into it');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    const listed = svc.myAsks(pat);
+    if (!listed.ok) throw new Error(listed.error);
+    expect(listed.asks[0].work?.runs[0].answer).toMatchObject({ name: 'answer.md', clipped: true, chars: long.length });
+    expect(listed.asks[0].work!.runs[0].answer!.text.length).toBeLessThan(4100);
+    const one = svc.askStatus(pat, started.askId);
+    expect(one.ok && one.work?.runs[0].answer?.clipped).toBeFalsy();
+  });
+});
+
+describe('check_question on work that stopped or never started', () => {
+  const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+  const withBatch = (items: unknown[]) => {
+    const h = harness({ roster, runs: [], launches: 1 });
+    return new OrgService({
+      ...(h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps,
+      orchestration: (id: string) => (id === 'o' ? ({ id: 'o', items } as never) : null),
+    });
+  };
+
+  it('passes on why a piece failed, with no answer', async () => {
+    const svc = withBatch([{ candidate: { title: 'Look into it' }, status: 'failed', runId: 'gone', note: 'Bedrock said 403' }]);
+    const started = svc.startAsk(pat, 'Open', 'look into it');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    const res = svc.askStatus(pat, started.askId);
+    expect(res).toMatchObject({ ok: true, work: { done: true, runs: [{ status: 'failed', runId: 'gone', note: 'Bedrock said 403' }] } });
+    expect(res.ok && res.work?.runs[0].answer).toBeFalsy();
+  });
+
+  it('leaves work out when the batch has nothing in it', async () => {
+    const svc = withBatch([]);
+    const started = svc.startAsk(pat, 'Open', 'anything?');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    const res = svc.askStatus(pat, started.askId);
+    expect(res.ok && 'work' in res).toBe(false);
+  });
+});
+
+describe('runs that need a look, in the worker’s list', () => {
+  const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+  const run = (id: string, at: number, state: unknown, over: Record<string, unknown> = {}) =>
+    ({
+      id,
+      workerId: 'open',
+      flowId: 'fix',
+      createdAt: at,
+      userPrompt: `Fix ${id}`,
+      flowSnapshot: { name: 'Fix', steps: [{ id: 'plan' }, { id: 'build' }] },
+      attempts: [{ stepId: 'build', startedAt: at, endedAt: at + 1, outcome: 'error', errorMessage: '  Bedrock said 403: access denied  ' }],
+      state,
+      artifacts: {},
+      ...over,
+    }) as unknown as FlowRun;
+  const stalled = { kind: 'paused', nextStepId: 'build', reason: 'failure' };
+  const done = { kind: 'done', success: true };
+
+  it('marks a run paused on a failed step, with where and why, and its thread', () => {
+    const { svc } = harness({ roster, runs: [run('s1', 1000, stalled), run('ok', 2000, done, { attempts: [] })] });
+    const res = svc.workerThreads(pat, 'Open');
+    if (!res.ok) throw new Error(res.error);
+    const t = res.threads.find((x) => x.runs.some((r) => r.runId === 's1'))!;
+    expect(t.stalled).toBe(true);
+    expect(t.runs[0].stalled).toEqual({ step: 'build', error: 'Bedrock said 403: access denied' });
+    const fine = res.threads.find((x) => x.runs.some((r) => r.runId === 'ok'))!;
+    expect(fine.stalled).toBeUndefined();
+    expect(fine.runs[0].stalled).toBeUndefined();
+  });
+
+  it('does not count a run paused for an answer or an OK', () => {
+    const { svc } = harness({ roster, runs: [run('q', 1000, { kind: 'paused', nextStepId: 'build', reason: 'needsInput' })] });
+    const res = svc.workerThreads(pat, 'Open');
+    expect(res.ok && res.threads.some((t) => t.stalled)).toBe(false);
+  });
+
+  it('carries stalled threads older than the first page, so the filter matches the badge', () => {
+    const runs = [run('old-stall', 1000, stalled), ...Array.from({ length: 5 }, (_, i) => run(`new${i}`, 10_000 + i * 1000, done, { attempts: [] }))];
+    const { svc } = harness({ roster, runs });
+    const first = svc.workerThreads(pat, 'Open', { limit: 3 });
+    if (!first.ok) throw new Error(first.error);
+    expect(first.threads.some((t) => t.stalled)).toBe(false);
+    expect(first.stalledThreads?.map((t) => t.runs[0].runId)).toEqual(['old-stall']);
+    // A later page holds it itself, so it isn't sent twice.
+    const later = svc.workerThreads(pat, 'Open', { limit: 3, before: first.nextBefore! });
+    expect(later.ok && later.stalledThreads).toBeFalsy();
+  });
+});
+
+describe('telling a running run something, and stopping it', () => {
+  const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+  const kim: OrgCaller = { slackUserId: 'U0ACMEKIM', name: 'Kim', admin: false };
+  const going = (over: Record<string, unknown> = {}) =>
+    ({
+      id: 'r1', workerId: 'open', flowId: 'answer', createdAt: 1000, userPrompt: 'Draft the answers', parentOrchestrationId: 'o',
+      flowSnapshot: { name: 'Answer', steps: [{ id: 'investigate' }, { id: 'reply' }] },
+      attempts: [], state: { kind: 'running', currentStepId: 'investigate' }, artifacts: {}, ...over,
+    }) as unknown as FlowRun;
+  const asked = async (runs: FlowRun[]) => {
+    const h = harness({ roster, runs, launches: 1 });
+    const started = h.svc.startAsk(pat, 'Open', 'draft the answers');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    return h;
+  };
+
+  it('lets its manager and whoever asked tell it something, and no one else', async () => {
+    const { svc, calls } = await asked([going()]);
+    expect(svc.tellRun(pat, 'r1' as never, ' use the 2024 contract ')).toEqual({ ok: true });
+    expect(svc.tellRun(sam, 'r1' as never, 'and skip pricing')).toEqual({ ok: true });
+    expect(svc.tellRun(kim, 'r1' as never, 'hello')).toMatchObject({ ok: false, error: expect.stringContaining('whoever asked for it') });
+    expect(calls.filter((c) => c.startsWith('steer:'))).toEqual(['steer:r1:Pat: use the 2024 contract', 'steer:r1:Sam: and skip pricing']);
+  });
+
+  it('puts a second message with one still waiting for the next step, not over it', async () => {
+    const { svc, calls } = await asked([going({ pendingSteer: { text: 'Pat: use the 2024 contract', at: 1 } })]);
+    svc.tellRun(sam, 'r1' as never, 'and skip pricing');
+    expect(calls.filter((c) => c.startsWith('steer:'))).toEqual(['steer:r1:Pat: use the 2024 contract\n\nSam: and skip pricing']);
+  });
+
+  it('says why when the run is paused, has ended, or nothing was said', async () => {
+    const paused = await asked([going({ state: { kind: 'paused', nextStepId: 'reply', reason: 'externalAction' } })]);
+    expect(paused.svc.tellRun(pat, 'r1' as never, 'x')).toMatchObject({ ok: false, error: expect.stringContaining('paused') });
+    const ended = await asked([going({ state: { kind: 'done', success: true } })]);
+    expect(ended.svc.tellRun(pat, 'r1' as never, 'x')).toMatchObject({ ok: false, error: expect.stringContaining('already ended') });
+    const live = await asked([going()]);
+    expect(live.svc.tellRun(pat, 'r1' as never, '   ')).toMatchObject({ ok: false, error: 'Say what to tell it.' });
+  });
+
+  it('lists the runs the caller may move with the worker’s threads, and shows what was told', async () => {
+    const { svc } = await asked([going({ told: [{ by: 'Pat', text: 'use the 2024 contract', at: 5, stepId: 'investigate' }] })]);
+    const mine = svc.workerThreads(pat, 'Open');
+    if (!mine.ok) throw new Error(mine.error);
+    expect(mine.mayTell).toEqual(['r1']);
+    const run = mine.threads.flatMap((t) => t.runs).find((r) => r.runId === 'r1')!;
+    expect(run.told).toEqual([{ by: 'Pat', text: 'use the 2024 contract', at: 5, step: 'investigate' }]);
+    const theirs = svc.workerThreads(kim, 'Open');
+    expect(theirs.ok && theirs.mayTell).toBeFalsy();
+  });
+
+  it('refuses on the last step, which would never read it, and leaves that run out of mayTell', async () => {
+    const { svc, calls } = await asked([going({ state: { kind: 'running', currentStepId: 'reply' } })]);
+    expect(svc.tellRun(pat, 'r1' as never, 'use the 2024 contract')).toMatchObject({ ok: false, error: expect.stringContaining('last step') });
+    expect(calls.some((c) => c.startsWith('steer:'))).toBe(false);
+    const page = svc.workerThreads(pat, 'Open');
+    expect(page.ok && page.mayTell).toBeFalsy();
+    // Stopping it still makes sense.
+    expect(page.ok && page.mayStop).toEqual(['r1']);
+  });
+
+  it('lets whoever asked stop it too', async () => {
+    const h = harness({ roster, runs: [going()], launches: 1 });
+    const stopped: string[] = [];
+    const svc = new OrgService({ ...(h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps, stopRun: (id: string) => (stopped.push(id), { ok: true as const }) });
+    const started = svc.startAsk(pat, 'Open', 'draft the answers');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    expect(svc.stopRun(kim, 'r1' as never)).toMatchObject({ ok: false });
+    expect(svc.stopRun(pat, 'r1' as never)).toMatchObject({ ok: true });
+    expect(stopped).toEqual(['r1']);
+  });
+});

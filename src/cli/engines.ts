@@ -73,6 +73,8 @@ import { setSafeFetch } from '../main/safeFetch';
 import { setWebReadsTrusted } from '../main/flows/trustedCommands';
 import { loadOrgPolicy, orgDir, fileHandbook, jsonOrgStore } from '../main/org/orgStores';
 import { CiWatcher, continueBranchOf, readFailure, type CiWatch } from '../main/org/ciWatch';
+import { buildStatus, runReach } from '../main/org/buildStatus';
+import { editPullRequest } from '../main/org/prEdit';
 import { continueBranchFor } from '../main/org/continueBranch';
 import { findOpenPullRequest, openPullRequest, raiseToHighRisk } from '../main/org/prOpen';
 import { PrGate, coverageTooLow, riskLabel, riskNote, riskOf, type PrOwners } from '../main/org/prGate';
@@ -670,6 +672,10 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   // The org's Slack sender for the gateway's notify, set once the org is up.
   let notifyFromRun: NotifyPerson | null = null;
   let handOffFromRun: ((req: { conversationId: string; task: string; kind?: string }) => { ok: true; message: string } | { ok: false; error: string }) | null = null;
+  // The repos a run can read builds on, for the gateway's build_status, set once the org is up.
+  let buildReposFor: ((conversationId: string) => ConnectedRepo[]) | null = null;
+  // Whether the server pushed a branch, for the gateway's update_pull_request; set once prGate is up.
+  let serverPushed: ((repo: ConnectedRepo, branch: string) => boolean) | null = null;
   // Whose run the overdb tool is serving, for its query log (overdbBinding.ts):
   // a flow run's worker, or the worker someone is chatting with directly.
   useOverdbWorkerLookup(workerFor);
@@ -716,6 +722,18 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
         log: (message) => log('warn', 'org.tools', message),
         notify: (req) => (notifyFromRun ? notifyFromRun(req) : Promise.resolve({ ok: false as const, error: 'Slack isn’t set up on this server, so nothing was sent.' })),
         handOff: (req) => (handOffFromRun ? handOffFromRun(req) : { ok: false as const, error: 'The server is still starting. Try again in a minute.' }),
+        // Read with the server's token, on a repo the run can already reach (buildStatus.ts).
+        buildStatus: (req) =>
+          buildReposFor
+            ? buildStatus(buildReposFor(req.conversationId), req, { env: (n) => process.env[n] })
+            : Promise.resolve({ ok: false as const, error: 'The server is still starting. Try again in a minute.' }),
+        // A pull request the server pushed, in a repo the run can reach (prEdit.ts).
+        updatePullRequest: (req) => {
+          const pushed = serverPushed;
+          return buildReposFor && pushed
+            ? editPullRequest(buildReposFor(req.conversationId), req, { env: (n) => process.env[n], pushed })
+            : Promise.resolve({ ok: false as const, error: 'The server is still starting. Try again in a minute.' });
+        },
       },
       toolFile,
     ).then(
@@ -815,6 +833,13 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     const ws = workspaces.find((w) => w.rootPath === projectPath);
     return ws ? repos.filter((r) => ws.repos.includes(r.name)) : repos.filter((r) => r.path === projectPath);
   };
+  // A run's reach for build_status: its worker's repo or workspace, and the
+  // repos its own checkouts came from.
+  buildReposFor = (conversationId) => {
+    const w = workerRecordFor(conversationId);
+    const runId = flowRuntime.runIdForConversation(conversationId as Parameters<typeof flowRuntime.runIdForConversation>[0]);
+    return runReach(w ?? undefined, runId ? (flowRuntime.getRun(runId) ?? undefined) : undefined, reposAt);
+  };
   orchestrator.buildFailureOf = async ({ projectPath, branch }) => {
     const here = reposAt(projectPath);
     const said = await Promise.all(
@@ -852,6 +877,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     branchPrefix: () => Store.load().settings.agentBranchPrefix || 'agent/',
     log: (message) => log('info', 'org.prs', message),
   });
+  serverPushed = (repo, branch) => prGate.pushed(repo, branch);
   const ci = new CiWatcher({
     store: jsonOrgStore<{ watches: CiWatch[] }>('ci-watches.json', () => ({ watches: [] })),
     repo: (name) => connectedRepos().find((r) => r.name === name),

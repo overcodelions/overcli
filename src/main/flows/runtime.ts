@@ -3608,7 +3608,9 @@ export class FlowRuntimeImpl {
   /// is most likely to want to correct what happens next, and the pending
   /// step is known exactly. Only a finished run has nothing left to steer.
   /// Empty text withdraws a queued steer.
-  steerRun(args: { runId: UUID; text: string }): { ok: true } | { ok: false; error: string } {
+  /// `by` and `said`: a person's message (the org's tellRun), logged on the
+  /// run as `told` for the thread; `text` is what the next step reads.
+  steerRun(args: { runId: UUID; text: string; by?: string; said?: string }): { ok: true } | { ok: false; error: string } {
     const run = this.runs.get(args.runId);
     if (!run) return { ok: false, error: `Run ${args.runId} not found.` };
     if (run.state.kind !== 'running' && run.state.kind !== 'paused') {
@@ -3630,6 +3632,10 @@ export class FlowRuntimeImpl {
       // Holding a correction is the user driving the run just as much as a
       // hijack turn is. Withdrawing one isn't, so only the set case stamps.
       run.lastUserTurnAt = run.pendingSteer.at;
+      if (args.by) {
+        const told = { by: args.by, text: (args.said ?? text).slice(0, 2000), at: run.pendingSteer.at, ...(run.pendingSteer.queuedDuringStepId ? { stepId: run.pendingSteer.queuedDuringStepId } : {}) };
+        run.told = [...(run.told ?? []), told].slice(-50);
+      }
     }
     this.checkpoint(run);
     this.emitRunUpdate(run);

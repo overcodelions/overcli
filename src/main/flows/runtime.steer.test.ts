@@ -204,6 +204,19 @@ describe('steerRun', () => {
     expect(r.pendingSteer?.text).toBe('actually, use per-org limits');
   });
 
+  it('logs a person’s message as told, with the step it came during, and keeps it after the next one replaces it', () => {
+    const { rt } = harness();
+    const r = run();
+    (rt as never as { runs: Map<UUID, FlowRun> }).runs.set(RUN_ID, r);
+
+    rt.steerRun({ runId: RUN_ID, text: 'Pat: use the 2024 contract', by: 'Pat', said: 'use the 2024 contract' });
+    rt.steerRun({ runId: RUN_ID, text: 'an internal correction' });
+
+    expect(r.told).toEqual([expect.objectContaining({ by: 'Pat', text: 'use the 2024 contract' })]);
+    expect(r.told![0].stepId).toBe(r.pendingSteer?.queuedDuringStepId);
+    expect(r.pendingSteer?.text).toBe('an internal correction');
+  });
+
   it('withdraws a queued steer when given blank text', () => {
     const { rt } = harness();
     const r = run();

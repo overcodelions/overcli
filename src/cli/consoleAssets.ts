@@ -1316,6 +1316,91 @@ a.wl-key:hover { text-decoration: underline; }
 .wl-grip { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; z-index: 2; touch-action: none; }
 .wl-grip:hover, .wl-grip.on, .wl-grip:focus-visible { background: var(--go-soft); box-shadow: inset -2px 0 0 var(--go); outline: none; }
 .oc { --tone: var(--ok); --tone-soft: var(--ok-soft); display: flex; flex-wrap: wrap; align-items: flex-start; gap: 18px; padding: 18px; margin: 12px 14px 16px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--tone) 40%, transparent); box-shadow: inset 0 3px 0 var(--tone); background: var(--panel); }
+/* A worker's tables (Activity's runs) keep their tabs and column names in view
+   under the worker's own sticky header, rather than scrolling them away. The
+   card and its scroll box stop clipping, or nothing inside them could stick;
+   on a narrow screen a wide table keeps its own sideways scroll instead. */
+@media (min-width: 961px) {
+  .page:has(.wk-sticky) .tcard { overflow: visible; }
+  .page:has(.wk-sticky) .tcard > .tscroll { overflow: visible; }
+  .page:has(.wk-sticky) .tcard > .tbar { position: sticky; top: calc(var(--chrome-h) + var(--wk-sticky-h, 115px)); z-index: 3; background: var(--panel); }
+  .page:has(.wk-sticky) .tcard thead th { position: sticky; top: calc(var(--chrome-h) + var(--wk-sticky-h, 115px)); z-index: 2; background: var(--panel); }
+  .page:has(.wk-sticky) .tcard:has(> .tbar) thead th { top: calc(var(--chrome-h) + var(--wk-sticky-h, 115px) + 46px); }
+  /* Activity's Story view: its "What it did" head and filters, the same way. */
+  .page:has(.wk-sticky) .sec:has(> .jl-list) { overflow: visible; }
+  .page:has(.wk-sticky) .sec:has(> .jl-list) > .sec-head { position: sticky; top: calc(var(--chrome-h) + var(--wk-sticky-h, 115px)); z-index: 3; background: var(--panel); }
+  /* At rest the bar is the card's top: its rounded corners, no line of its own
+     over the card's border (that read as a double line). */
+  .page:has(.wk-sticky) .tcard > .tbar, .page:has(.wk-sticky) .sec:has(> .jl-list) > .sec-head { border-top-left-radius: inherit; border-top-right-radius: inherit; }
+}
+/* Stuck (marked by the scroll watch), the card's own top edge has scrolled
+   away under the header: the bar draws one, square, so the card doesn't look
+   cut off. Inset, so nothing shifts. */
+.is-stuck { box-shadow: inset 0 1px 0 var(--line), 0 -1px 0 var(--line); border-top-left-radius: 0 !important; border-top-right-radius: 0 !important; }
+/* The Library keeps its range tabs and column names in view under the top bar too. */
+@media (min-width: 961px) {
+  .lb-card { overflow: visible; }
+  .lb-card > .lb-head { position: sticky; top: var(--chrome-h); z-index: 3; background: var(--panel); border-top-left-radius: inherit; border-top-right-radius: inherit; }
+  .lb-card > .lb-cols { position: sticky; top: calc(var(--chrome-h) + 56px); z-index: 2; background: var(--panel); }
+  /* Its filters stuck 16px from the window's top, under the top bar, so their
+     first rows were hidden: under the bar instead, scrolling on their own. */
+  .lb-facets { top: calc(var(--chrome-h) + 16px); max-height: calc(100vh - var(--chrome-h) - 32px); overflow-y: auto; }
+}
+/* The tab bar's small-caps group labels (Work, Setup) sat high beside the tab
+   names: centred as boxes, but capitals ride above the text's baseline. */
+.topnav.ctx .tab-group { position: relative; top: 2px; }
+/* A finished work thread: what needs you as one bar, the result, then what changed and how, folded. */
+.oc-bar, .oc-calm, .oc-chipsrow { --tone: var(--ok); --tone-soft: var(--ok-soft); margin: 12px 14px; }
+.oc-bar .oc-turn { max-width: none; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 14px; }
+.oc-bar .oc-turn > p { flex: 1 1 280px; margin: 0; }
+.oc-bar .oc-turn { padding: 12px 16px; align-items: center; }
+/* The small-caps label gets the title's line height, so the two read as one line. */
+.oc-bar .oc-turn-l { line-height: 23px; padding-top: 1px; }
+.oc-bar .oc-turn-b { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; align-self: center; gap: 8px; margin: 0 0 0 auto; }
+/* !important: "Or say something else" pins itself to the top in its own inline style. */
+.oc-bar .oc-turn-b > * { align-self: center !important; margin-top: 0 !important; margin-bottom: 0 !important; }
+/* Its choices are the answer it waits for: in the bar's own tone, all alike,
+   none picked for you. A lone filled action (.go) keeps its fill. */
+.oc-bar .oc-turn-b > .btn:not(.go) { background: color-mix(in srgb, var(--t) 14%, var(--panel)); border-color: color-mix(in srgb, var(--t) 50%, transparent); color: var(--ink); }
+.oc-bar .oc-turn-b > .btn:not(.go):hover { background: color-mix(in srgb, var(--t) 24%, var(--panel)); border-color: var(--t); }
+.oc-calm .oc-headline { font-size: 15px; }
+.oc-chipsrow { display: flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px 18px; margin-top: 0; }
+.oc-chipsrow .oc-chip-about { background: transparent; }
+.oc-chipsrow .oc-changes { display: grid; grid-template-columns: 124px minmax(0, 1fr); align-items: start; gap: 6px 12px; width: 100%; }
+.oc-chipsrow .oc-changes > .label { font-size: 12px; color: var(--muted); line-height: 28px; white-space: nowrap; min-width: 124px; }
+.oc-chipsrow .oc-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.oc-chipsrow .oc-chip { flex-direction: row; align-items: baseline; gap: 6px; padding: 4px 11px; border-radius: 999px; max-width: 100%; }
+.oc-chipsrow .oc-ct { font-size: 12.5px; }
+/* Pills that open something look like it: an accent edge and an arrow. A pull
+   request, what the work produced, leads the row with a soft fill. */
+.oc-chipsrow a.oc-chip { border-color: color-mix(in srgb, var(--go) 35%, var(--line)); }
+.oc-chipsrow a.oc-chip::after { content: '↗'; color: var(--go); font-size: 12px; margin-left: 2px; }
+.oc-chipsrow .oc-chips > a.oc-chip[href*="/pull"] { order: -1; background: var(--go-soft); border-color: color-mix(in srgb, var(--go) 55%, transparent); }
+.oc-chipsrow .oc-chips > a.oc-chip[href*="/pull"] .oc-kind { color: var(--go); }
+.oc-chipsrow .oc-cd { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 32ch; }
+.oc-calm .oc-icon { width: 28px; height: 28px; font-size: 14px; }
+.oc-fold { margin: 4px 14px 14px; }
+.oc-fold > summary { cursor: pointer; font-size: 13px; color: var(--muted); padding: 6px 0; }
+.oc-fold[open] > summary { margin-bottom: 8px; }
+.wl-work .thread > .t-main > .t-top { display: none; }
+/* Its pull requests are already pills above the report, each a link. */
+.wl-work .t-run > .t-prs { display: none; }
+.wl-work .t-how { margin-top: 10px; padding-top: 0; border-top: 0; }
+.wl-work .t-how > summary { text-transform: none; letter-spacing: 0; font-weight: 400; font-size: 13px; color: var(--muted); cursor: pointer; padding: 6px 0; }
+/* A thread with no run: the question and the answer, the reply box straight under them. */
+.wl-chat .wl-detail-body { flex: 0 1 auto; }
+.wl-chat-me { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin: 14px 14px 8px; }
+.wl-chat .wl-detail-body { padding: 16px 10px; }
+.wl-chat .t-say, .wl-chat .t-why { margin: 12px 14px; }
+.wl-detail-body .wk-fail { margin: 12px 14px; }
+.wl-chat-err { margin: 8px 14px; padding: 10px 14px; border-radius: 10px; background: var(--bad-soft); color: var(--bad); font-size: 13px; }
+.wl-chat-req { margin: 12px 14px; padding: 12px 16px; border: 1px dashed var(--line-2); border-radius: 12px; display: flex; flex-direction: column; gap: 6px; }
+.wl-chat-req .k { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--faint); }
+.wl-chat-req p { margin: 0; color: var(--muted); white-space: pre-wrap; line-height: 1.5; }
+.wl-chat .t-say { padding: 12px 16px; border-radius: 12px 12px 12px 4px; background: var(--panel-2); border: 1px solid var(--line); }
+/* Someone's message: a dark bubble that fits the theme, long ones scrolled inside it. */
+.wl-detail .bubble-me { background: var(--go-soft); color: var(--ink); border: 1px solid color-mix(in srgb, var(--go) 30%, transparent); max-height: 16em; overflow-y: auto; white-space: pre-wrap; }
+.t-sysline { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 4px; margin: 16px 14px 10px; font-size: 12px; color: var(--faint); text-align: center; }
 .oc-now { --tone: var(--go); --tone-soft: var(--go-soft); }
 .oc-need { --tone: var(--need); --tone-soft: var(--need-soft); }
 .oc-bad { --tone: var(--bad); --tone-soft: var(--bad-soft); }
@@ -3419,6 +3504,37 @@ export const CONSOLE_JS = String.raw`
     // up, and render() takes a new page to the top as it swaps in.
     render();
   }
+  // The worker's sticky header changes height (a now bar comes and goes):
+  // kept in --wk-sticky-h, so a table's header can stick just under it.
+  (function () {
+    if (typeof ResizeObserver === 'undefined' || typeof MutationObserver === 'undefined' || !document.body) return;
+    var watched = null;
+    var measure = function () { if (watched) document.documentElement.style.setProperty('--wk-sticky-h', Math.round(watched.getBoundingClientRect().height) + 'px'); };
+    var ro = new ResizeObserver(measure);
+    new MutationObserver(function () {
+      var s = document.querySelector('.wk-sticky');
+      if (s === watched) return;
+      if (watched) ro.unobserve(watched);
+      watched = s;
+      if (s) { ro.observe(s); measure(); }
+    }).observe(document.body, { childList: true, subtree: true });
+  })();
+  // A card's sticky head is "stuck" once the card's top has scrolled above it:
+  // marked .is-stuck, so it draws the top edge the card no longer shows.
+  (function () {
+    var queued = false;
+    var mark = function () {
+      queued = false;
+      document.querySelectorAll('.tcard > .tbar, .sec > .sec-head, .lb-card > .lb-head').forEach(function (head) {
+        if (window.getComputedStyle(head).position !== 'sticky') { head.classList.remove('is-stuck'); return; }
+        var card = head.parentElement;
+        // At rest the head sits just inside the card's top border (clientTop):
+        // only further down than that has the card's top scrolled away.
+        head.classList.toggle('is-stuck', head.getBoundingClientRect().top - card.getBoundingClientRect().top > card.clientTop + 0.5);
+      });
+    };
+    window.addEventListener('scroll', function () { if (!queued) { queued = true; requestAnimationFrame(mark); } }, { passive: true });
+  })();
   function openWorker(id) { go('worker', { workerId: id, workerTab: 'talk' }); }
   function openRun(runId) { go('run', { runId: runId }); }
 
@@ -5286,11 +5402,17 @@ export const CONSOLE_JS = String.raw`
   function workerHeadBadgeEl(w) {
     var lr = w.last30 && w.last30.lastRun;
     var st = w.stalled;
-    var openStalled = function () { openRun(st.newest.runId); };
-    // Stuck: the badge opens the run that stopped, one click from resuming
+    // The worker's list, filtered to the stalled runs, each with Retry and
+    // Stop: opening only the newest left the others where nobody saw them.
+    var openStalled = function () {
+      state.wlFilter = 'look';
+      var o = threadOpener[w.id];
+      if (o && o.alive() && o.showLook) o.showLook(); else openWorker(w.id);
+    };
+    // Stuck: the badge lists the run that stopped, one click from retrying
     // or stopping it.
     if (st && w.state === 'stuck') {
-      return h('button', { type: 'button', style: 'padding:0;border:0;background:none;cursor:pointer;font:inherit', title: 'A run stopped on a failed step ' + ago(st.newest.at) + '. Open it to resume or stop it.', 'aria-label': 'Stuck: open the run that stopped', onclick: openStalled }, workerBadge(w));
+      return h('button', { type: 'button', style: 'padding:0;border:0;background:none;cursor:pointer;font:inherit', title: 'A run stopped on a failed step ' + ago(st.newest.at) + '. Show it, to retry or stop it.', 'aria-label': 'Stuck: show the run that stopped', onclick: openStalled }, workerBadge(w));
     }
     var base = w.enabled && !w.waiting && w.state === 'idle' && workerStatus(w).cls !== 'bad' && lr && lr.outcome === 'failed'
       ? h('span', { class: 'badge bad', title: 'Its last run failed ' + ago(lr.at), text: 'Last run failed' })
@@ -5300,7 +5422,7 @@ export const CONSOLE_JS = String.raw`
     // waits for someone to resume or stop it.
     var many = st.count > 1;
     var look = h('button', { type: 'button', class: 'badge waiting', style: 'cursor:pointer;border:0;font:inherit',
-      title: (many ? st.count + ' runs' : 'A run') + ' stopped on a failed step (the latest ' + ago(st.newest.at) + ') and ' + (many ? 'are' : 'is') + ' waiting for someone to resume or stop ' + (many ? 'them' : 'it') + '. Later runs went fine.',
+      title: (many ? st.count + ' runs' : 'A run') + ' stopped on a failed step (the latest ' + ago(st.newest.at) + ') and ' + (many ? 'are' : 'is') + ' waiting for someone to retry or stop ' + (many ? 'them' : 'it') + '. Later runs went fine. Click to list ' + (many ? 'them' : 'it') + '.',
       onclick: openStalled }, many ? st.count + ' runs need a look' : '1 run needs a look');
     return h('span', { class: 'row', style: 'gap:6px;display:inline-flex;align-items:center' }, base, look);
   }
@@ -6223,6 +6345,40 @@ export const CONSOLE_JS = String.raw`
       h('div', { class: 'row', style: 'gap:8px' }, choices, open), form, out);
   }
 
+  /// A message no person typed: what a trigger, a schedule or the server
+  /// itself sent (a ticket's fenced data, "Finishing up now that…").
+  function byMachine(x) {
+    return x.source === 'trigger' || x.source === 'schedule' || x.source === 'runNow' || x.via === 'trigger' || /<untrusted-data>/.test(x.prompt || '');
+  }
+  /// The ticket a trigger brought, from its fenced data: key, title and
+  /// description, or null when it carries no ticket.
+  function fencedTicket(prompt) {
+    var p = String(prompt || '');
+    var m = /<untrusted-data>\s*Title:\s*(?:([A-Z][A-Z0-9]+-\d+):\s*)?([^\n]+)/.exec(p);
+    if (!m) return null;
+    var d = /"description":\s*"((?:[^"\\]|\\.)*)"/.exec(p.slice(m.index));
+    var description = '';
+    if (d) { try { description = JSON.parse('"' + d[1] + '"'); } catch (e) { description = d[1]; } }
+    return { key: m[1] || '', title: m[2].trim(), description: description.trim() };
+  }
+  /// What set a trigger's thread off, as the conversation's first message:
+  /// the ticket, not the flow's instructions around it.
+  function triggerAsk(x) {
+    var tk = fencedTicket(x.prompt);
+    var tp = triggerParts(x.prompt);
+    var said = tk ? tk.description : stripPreface(x.prompt || '').replace(/\s+/g, ' ').trim();
+    if (said.length > 600) said = said.slice(0, 599).trim() + '…';
+    return h('div', { class: 'wl-chat-req' },
+      h('span', { class: 'k', text: 'What set it off' + (tp && tp.trigger ? ' · ' + tp.trigger : x.by ? ' · ' + x.by : '') + ' · ' + clock(x.at) }),
+      tk ? h('b', { text: (tk.key ? tk.key + ' · ' : '') + tk.title }) : null,
+      said ? h('p', { text: said }) : null);
+  }
+  /// Such a message, as one quiet line in the conversation.
+  function sysLine(x) {
+    var said = stripPreface(x.prompt || '').replace(/\s+/g, ' ').trim();
+    if (said.length > 140) said = said.slice(0, 139).trim() + '…';
+    return h('div', { class: 't-sysline' }, h('span', { text: (x.by || 'The server') + ' picked it up again' + (said ? ': ' + said : '') }), h('span', { text: ' · ' + clock(x.at) }));
+  }
   function threadCard(t, w, ctx) {
     var badge = STAGE_BADGE[t.stage] || ['', t.stage];
     var cls = t.stage === 'deciding' || t.stage === 'running' ? ' live' : t.stage === 'waiting' || t.stage === 'needsYou' ? ' need' : t.stage === 'failed' || t.stage === 'stopped' ? ' bad' : '';
@@ -6247,7 +6403,9 @@ export const CONSOLE_JS = String.raw`
             var queued = f.stage === 'deciding' && ahead;
             if (f.stage === 'deciding') ahead = true;
             return h('div', { class: 't-turn', id: 'thread-' + f.id },
-              h('div', { class: 'stack', style: 'gap:4px;align-items:flex-end' },
+              // The server picking it up again (a trigger, a run that ended) is
+              // a line, not a bubble: a bubble reads as someone talking.
+              byMachine(f) ? sysLine(f) : h('div', { class: 'stack', style: 'gap:4px;align-items:flex-end' },
                 h('div', { class: 'bubble-me' + (queued ? ' queued' : ''), text: f.prompt }),
                 h('span', { class: 'faint', text: (f.by && f.by !== me ? f.by : 'You') + ' · ' + clock(f.at) + (queued ? ' · Queued · after the answer above' : '') })),
               queued ? null : threadBody(f, w, ctx, true));
@@ -6379,12 +6537,38 @@ export const CONSOLE_JS = String.raw`
     var box = h('div', { class: 'nowslot' });
     var shown = '';
     var current = null;
+    // Tell it something, from a tab with no reply box: kept across redraws
+    // so what's typed survives the bar refreshing as the run moves.
+    var tellOpen = false, moreOpen = false, tellRun = null;
+    var tellIn = h('input', { type: 'text', 'aria-label': 'Tell ' + w.name + ' something about this run', placeholder: 'e.g. Their contract is the 2024 one, use those terms', style: 'flex:1;min-width:0' });
+    var tellSaid = h('div', { 'aria-live': 'polite', style: 'font-size:12.5px' });
+    var tellSend = h('button', { class: 'btn small', text: 'Send to the run' });
+    var sendTell = function () {
+      var text = tellIn.value.trim();
+      if (!text || !tellRun) return;
+      var undo = busy(tellSend, 'Sending…');
+      api('POST', '/api/runs/' + encodeURIComponent(tellRun) + '/tell', { text: text }).then(function (r) {
+        undo(); tellSaid.textContent = '';
+        if (r.ok === false) { tellSaid.appendChild(msg(r)); return; }
+        tellIn.value = ''; tellOpen = false; shown = '';
+        tellSaid.appendChild(msg(r, 'Sent. ' + w.name + ' reads it before its next step, and the thread shows it.'));
+        livePoke(w.id, 0);
+      }, function () { undo(); });
+    };
+    tellSend.onclick = sendTell;
+    tellIn.onkeydown = function (e) { if (e.key === 'Enter') { e.preventDefault(); sendTell(); } };
+    var tellRow = h('div', { class: 'stack', style: 'gap:6px;padding-top:10px;border-top:1px solid var(--line);margin-top:10px' },
+      h('span', { class: 'faint', style: 'font-size:12.5px', text: 'It reads this before its next step. The thread shows it as said by you.' }),
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, tellIn, tellSend));
     var sync = function () {
       var open = (state.workerTab || 'talk') === 'talk' && state.wlSel && state.wlSel[w.id];
       box.hidden = !!(current && open && open === current.threadId);
     };
     nowBarSync = sync;
-    liveSubscribe(w.id, Object.assign(function (x) {
+    // The last delivery, so its buttons can redraw the bar between polls.
+    var lastX = null;
+    var redraw = function () { if (lastX) paint(lastX); };
+    var paint = function (x) {
       var n = x.now;
       current = n;
       sync();
@@ -6408,13 +6592,34 @@ export const CONSOLE_JS = String.raw`
         if ((state.workerTab || 'talk') !== 'talk' || !opener || !opener.alive()) { state.workerTab = 'talk'; render(); }
         else opener.open(n.threadId);
       } });
+      // A run going that this person may move: tell it something, or stop it.
+      // Stop until it ends; telling only while a step is left to read it.
+      var movable = n.run && n.run.state === 'working' && (x.mayStop || []).indexOf(n.run.runId) >= 0 ? n.run : null;
+      var tellable = movable && (x.mayTell || []).indexOf(movable.runId) >= 0;
+      if (!movable) moreOpen = false;
+      if (!tellable) tellOpen = false;
+      tellRun = tellable ? movable.runId : null;
+      var tellBtn = tellable ? h('button', { class: 'btn small', text: 'Tell it something', 'aria-expanded': tellOpen ? 'true' : 'false', onclick: function () {
+        // On the Conversation tab the thread's own reply box does it.
+        var opener = threadOpener[w.id];
+        if ((state.workerTab || 'talk') === 'talk' && opener && opener.alive() && opener.tell) { state.wlSel = state.wlSel || {}; state.wlSel[w.id] = n.threadId; opener.tell(n.threadId); return; }
+        tellOpen = !tellOpen; moreOpen = false; shown = ''; tellSaid.textContent = ''; redraw();
+        if (tellOpen) tellIn.focus();
+      } }) : null;
+      var moreBtn = movable ? h('button', { class: 'btn small quiet', 'aria-label': 'More for this run', 'aria-expanded': moreOpen ? 'true' : 'false', text: '⋯', onclick: function () { moreOpen = !moreOpen; tellOpen = false; shown = ''; redraw(); } }) : null;
+      var moreRow = movable && moreOpen ? h('div', { class: 'row', style: 'gap:8px;padding-top:10px;border-top:1px solid var(--line);margin-top:10px;align-items:center' },
+        stopRunButton(movable.runId, w),
+        h('button', { class: 'btn small quiet', text: 'Step logs', onclick: function () { runLogs(movable.runId, w.name + ' · ' + movable.title); } }),
+        h('span', { class: 'faint', style: 'font-size:12px', text: 'Its manager, an admin and whoever asked for it can stop it. What it wrote so far stays.' })) : null;
       append(box, h('section', { class: 'nowbar' + (waitingOnYou ? ' need' : ''), 'aria-live': 'polite', 'aria-label': 'What ' + w.name + ' is doing now' },
         h('div', { class: 'line' },
           h('div', { class: 'say' }, h('span', { class: 'livedot' + (waitingOnYou ? ' need' : '') }), h('span', { text: n.sentence })),
           h('span', { class: 'row', style: 'gap:12px;flex-wrap:nowrap' },
-            h('span', { class: 'faint', text: [n.since ? (n.run && n.run.state !== 'working' ? 'started ' + ago(n.since) : secs(Date.now() - n.since) + ' in') : '', n.costUSD ? money(n.costUSD) + ' so far' : ''].filter(Boolean).join(' · ') }), go_)),
-        n.run && n.run.steps.length > 1 ? segs(n.run.steps.map(function (s) { return { label: s.label, state: s.state, detail: s.tookMs && s.state === 'done' ? secs(s.tookMs) : '' }; })) : null));
-    }, { alive: function () { return box.isConnected; } }));
+            h('span', { class: 'faint', text: [n.since ? (n.run && n.run.state !== 'working' ? 'started ' + ago(n.since) : secs(Date.now() - n.since) + ' in') : '', n.costUSD ? money(n.costUSD) + ' so far' : ''].filter(Boolean).join(' · ') }), go_, tellBtn, moreBtn)),
+        n.run && n.run.steps.length > 1 ? segs(n.run.steps.map(function (s) { return { label: s.label, state: s.state, detail: s.tookMs && s.state === 'done' ? secs(s.tookMs) : '' }; })) : null,
+        tellOpen && tellable ? tellRow : null, moreRow, tellSaid.childNodes.length ? tellSaid : null));
+    };
+    liveSubscribe(w.id, Object.assign(function (x) { lastX = x; paint(x); }, { alive: function () { return box.isConnected; } }));
     return box;
   }
 
@@ -6700,8 +6905,33 @@ export const CONSOLE_JS = String.raw`
     // moved into each redraw, so what's typed survives the thread changing.
     var cur = null;
     var out = h('div', { 'aria-live': 'polite' });
+    // While the open thread's run is still going, a reply goes to that run
+    // (POST /api/runs/:id/tell): "use the 2024 contract" meant for the work
+    // under way, not a second ask beside it. asNew is the way out, per thread.
+    var asNew = false, asNewFor = null;
+    var tellTarget = function () {
+      if (!cur || !data || asNew) return null;
+      var runs = cur.runs.concat.apply(cur.runs, (cur.followUps || []).map(function (f) { return f.runs; }));
+      var may = data.mayTell || [];
+      return runs.filter(function (r) { return r.state === 'working' && may.indexOf(r.runId) >= 0; })[0] || null;
+    };
     var submit = function (text, files, send) {
       if (!cur) return;
+      var target = tellTarget();
+      if (target) {
+        out.textContent = '';
+        if (files.length) { out.appendChild(msg({ ok: false, error: 'Files go with a new ask: pick “Start a new ask instead” to send them.' })); return; }
+        var undo = busy(send, 'Sending…');
+        api('POST', '/api/runs/' + encodeURIComponent(target.runId) + '/tell', { text: text }).then(function (r) {
+          undo(); out.textContent = '';
+          if (r.ok === false) { out.appendChild(msg(r)); return; }
+          cb.clear();
+          stickUntil = Date.now() + 20000;
+          out.appendChild(msg(r, 'Sent. ' + w.name + ' reads it before its next step.'));
+          livePoke(w.id, 150);
+        }, function () { undo(); });
+        return;
+      }
       var queued = cur.stage === 'deciding';
       var restore = busy(send, 'Sending…');
       var body = { worker: w.id, message: text, replyTo: cur.id };
@@ -6710,6 +6940,8 @@ export const CONSOLE_JS = String.raw`
         restore(); out.textContent = '';
         if (r.ok === false) { out.appendChild(msg(r)); return; }
         cb.clear();
+        // What was just said, and the answer to it, are at the bottom: go there.
+        stickUntil = Date.now() + 20000;
         if (queued) out.appendChild(msg(r, 'Queued: ' + w.name + ' takes it once this answer is in.'));
         livePoke(w.id, 150);
       }, function () { restore(); });
@@ -6722,7 +6954,18 @@ export const CONSOLE_JS = String.raw`
     var drawComposer = function () {
       if (composer) composer.hidden = !cur;
       if (!cur) return;
-      to.replaceChildren(h('span', { class: 'wl-to-what' }, 'Replying to ', h('b', { text: titleOf(cur) })));
+      if (asNewFor !== cur.id) { asNew = false; asNewFor = cur.id; }
+      var target = tellTarget();
+      if (target) {
+        to.replaceChildren(h('span', { class: 'wl-to-what', style: 'color:var(--go)' }, w.name + ' is still on this. What you send reaches it before its next step. '),
+          h('button', { type: 'button', class: 'linkish', style: 'font-size:12.5px', text: 'Start a new ask instead', onclick: function () { asNew = true; drawComposer(); input.focus(); } }));
+        input.placeholder = 'Tell ' + w.name + ' something about this run…';
+        return;
+      }
+      // replaceChildren writes a null as the text "null": only real nodes.
+      var toParts = [h('span', { class: 'wl-to-what' }, 'Replying to ', h('b', { text: titleOf(cur) }))];
+      if (asNew) toParts.push(h('button', { type: 'button', class: 'linkish', style: 'font-size:12.5px;margin-left:8px', text: 'Tell the running run instead', onclick: function () { asNew = false; drawComposer(); input.focus(); } }));
+      to.replaceChildren.apply(to, toParts);
       var deciding = cur.stage === 'deciding' || (cur.followUps || []).some(function (f) { return f.stage === 'deciding'; });
       input.placeholder = deciding ? 'Add to it — ' + w.name + ' takes this once it has answered…' : 'Reply about this, or ask a follow-up…';
     };
@@ -6759,6 +7002,10 @@ export const CONSOLE_JS = String.raw`
         var tp = triggerParts(t.prompt);
         if (tp && (tp.key || tp.title)) return (tp.key ? tp.key + ' · ' : '') + (tp.title || tp.trigger);
         if (t.runs.length === 1 && t.source !== 'ask') return t.runs[0].title.replace(/^\[[^\]]+\]\s*/, '');
+        // A trigger's ticket, from the fenced data it brought ("Title: ACME-12: …"),
+        // rather than the flow's instructions in front of it.
+        var fenced = /<untrusted-data>\s*Title:\s*(?:([A-Z][A-Z0-9]+-\d+):\s*)?([^\n]+)/.exec(t.prompt || '');
+        if (fenced) return (fenced[1] ? fenced[1] + ' · ' : '') + fenced[2].trim();
         var p = unFrom(stripPreface(t.prompt)); return p.length > 200 ? p.slice(0, 199).trim() + '…' : p;
       }
       if (t.runs.length) return t.runs[0].title;
@@ -6817,7 +7064,7 @@ export const CONSOLE_JS = String.raw`
         deciding: t.stage === 'deciding' || newest.stage === 'deciding',
       };
     };
-    var outcome = function (t) {
+    var outcome = function (t, parts) {
       var runs = [];
       [t].concat(t.followUps || []).forEach(function (x) { runs = runs.concat(x.runs || []); });
       var live = runs.filter(function (r) { return r.state === 'working'; })[0];
@@ -7026,6 +7273,13 @@ export const CONSOLE_JS = String.raw`
       drawPath();
 
       var iconFor = tone === 'ok' ? icon('check', 20) : tone === 'bad' ? icon('x', 20) : tone === 'need' ? h('b', { text: '!' }) : h('span', { class: 'wl-dot live' });
+      // A finished work thread lays these out itself (drawDetail): its pieces.
+      if (parts) return {
+        tone: tone, sub: sub, panel: panel, changes: changesBlock, about: aboutBlock,
+        head: h('div', { class: 'oc-head' }, h('span', { class: 'oc-icon', role: 'img', 'aria-label': badge }, iconFor),
+          h('div', { class: 'oc-words' }, h('p', { class: 'oc-headline', text: headline }), sub ? h('span', { class: 'oc-sub', text: sub }) : null)),
+        way: path.length > 1 ? h('section', { class: 'oc-way', 'aria-label': 'How it got there' }, stops, about, runCalls(t.runs)) : null,
+      };
       // Its stage is already the badge above the title: the icon says it here.
       return [h('div', { class: 'oc oc-' + tone, role: 'region', 'aria-label': 'What happened' },
           h('div', { class: 'oc-main' },
@@ -7058,7 +7312,16 @@ export const CONSOLE_JS = String.raw`
       if (filter === 'triggers') return t.source === 'trigger' && !t.team;
       if (filter === 'followUps') return t.source === 'followUp' && !t.team;
       if (filter === 'needs') return t.stage === 'waiting' || t.stage === 'needsYou';
+      if (filter === 'look') return !!t.stalled;
       return true;
+    };
+    /// Every thread loaded: the page, and the stalled ones from further back
+    /// that the first page carries for "Needs a look".
+    var allLoaded = function () { return data ? data.threads.concat(data.stalledThreads || []) : []; };
+    /// A thread's stalled run, in it or in one of its replies.
+    var stalledRunOf = function (t) {
+      var runs = t.runs.concat.apply(t.runs, (t.followUps || []).map(function (f) { return f.runs; }));
+      return runs.filter(function (r) { return r.stalled; })[0] || null;
     };
     var matches = function (t) {
       var words = q.value.trim().toLowerCase();
@@ -7066,20 +7329,23 @@ export const CONSOLE_JS = String.raw`
     };
     var row = function (t) {
       var on = t.id === sel;
-      var meta = t.stage === 'running' || t.stage === 'deciding' ? secs(Date.now() - t.at) : t.stage === 'failed' || t.stage === 'stopped' ? (t.stage === 'failed' ? 'Failed' : 'Stopped') : t.stage === 'waiting' || t.stage === 'needsYou' ? 'Needs you' : t.costUSD ? money(t.costUSD) : '';
-      var sub = whoFor(t) + ' · ' + (t.stage === 'running' ? 'running' : t.stage === 'deciding' ? 'deciding' : t.headline);
+      var sr = t.stalled ? stalledRunOf(t) : null;
+      var meta = sr ? 'Needs a look' : t.stage === 'running' || t.stage === 'deciding' ? secs(Date.now() - t.at) : t.stage === 'failed' || t.stage === 'stopped' ? (t.stage === 'failed' ? 'Failed' : 'Stopped') : t.stage === 'waiting' || t.stage === 'needsYou' ? 'Needs you' : t.costUSD ? money(t.costUSD) : '';
+      // Why it stopped, where the list says what each thing came to.
+      var sub = whoFor(t) + ' · ' + (sr ? 'stopped at ' + sr.stalled.step + (sr.stalled.error ? ': ' + sr.stalled.error : '') : t.stage === 'running' ? 'running' : t.stage === 'deciding' ? 'deciding' : t.headline);
       return h('button', { class: 'wl-row' + (on ? ' on' : '') + (t.stage === 'nothing' || t.stage === 'declined' ? ' quiet' : ''), role: 'option', 'aria-selected': on ? 'true' : 'false', onclick: function () { sel = t.id; state.wlSel[w.id] = sel; drawList(); drawDetail(true); } },
         outcomeMark(t),
         (function () { var k = ticketKey(t); return h('span', { class: 'wl-title', title: titleOf(t) }, k ? keyPill(k) : null, keyless(titleOf(t), k)); })(),
-        h('span', { class: 'wl-meta' + (t.stage === 'failed' || t.stage === 'stopped' ? ' bad' : t.stage === 'waiting' || t.stage === 'needsYou' ? ' need' : ''), text: meta }),
+        h('span', { class: 'wl-meta' + (sr || t.stage === 'waiting' || t.stage === 'needsYou' ? ' need' : t.stage === 'failed' || t.stage === 'stopped' ? ' bad' : ''), text: meta }),
         h('span', { class: 'wl-sub', text: sub }),
         h('span', { class: 'wl-meta', text: dayLabel(t.lastAt || t.at) === 'Today' ? clock(t.lastAt || t.at) : new Date(t.lastAt || t.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }));
     };
     var drawList = function () {
       if (!data) return;
-      var counts = { all: data.threads.length, needs: 0, prs: 0, triggers: 0, followUps: 0, mine: 0, team: 0, scheduled: 0 };
+      var counts = { all: data.threads.length, needs: 0, look: (data.stalledThreads || []).length, prs: 0, triggers: 0, followUps: 0, mine: 0, team: 0, scheduled: 0 };
       data.threads.forEach(function (t) {
         if (t.stage === 'waiting' || t.stage === 'needsYou') counts.needs++;
+        if (t.stalled) counts.look++;
         if (threadPrs(t).length) counts.prs++;
         if (t.source === 'trigger' && !t.team) counts.triggers++;
         if (t.source === 'followUp' && !t.team) counts.followUps++;
@@ -7093,6 +7359,7 @@ export const CONSOLE_JS = String.raw`
       var CHIP_SAYS = {
         all: 'Everything ' + w.name + ' has worked on, newest first.',
         needs: 'Waiting on a person: an OK, an answer, or a failed build handed back.',
+        look: 'Runs that stopped on a failed step and wait for someone to retry, skip or stop them, however long ago.',
         prs: 'Work that opened a pull request, pushed to one, or is about one.',
         triggers: 'Set off by a trigger: something new in a tool, Slack, or another system.',
         followUps: 'Work the server started after a push: fixing a failing build, answering review comments, updating the ticket.',
@@ -7100,13 +7367,13 @@ export const CONSOLE_JS = String.raw`
         team: 'Pieces of a team’s task.',
         scheduled: 'Its own rounds, on its schedule or from Run now.',
       };
-      var shownChips = [['all', 'All'], ['needs', 'Needs you'], ['prs', 'Pull requests'], ['triggers', 'Triggers'], ['followUps', 'Follow-ups'], ['mine', 'Asked by me'], ['team', 'Team work'], ['scheduled', 'Scheduled']].filter(function (c) { return c[0] === 'all' || counts[c[0]]; });
+      var shownChips = [['all', 'All'], ['needs', 'Needs you'], ['look', 'Needs a look'], ['prs', 'Pull requests'], ['triggers', 'Triggers'], ['followUps', 'Follow-ups'], ['mine', 'Asked by me'], ['team', 'Team work'], ['scheduled', 'Scheduled']].filter(function (c) { return c[0] === 'all' || counts[c[0]]; });
       // All on its own filters nothing.
       chips.hidden = shownChips.length < 2;
       chips.replaceChildren.apply(chips, shownChips.map(function (c) {
-        return h('button', { class: 'chip small' + (c[0] === 'needs' ? ' need' : ''), 'aria-pressed': filter === c[0] ? 'true' : 'false', title: CHIP_SAYS[c[0]] || null, text: c[1] + ' · ' + counts[c[0]], onclick: function () { filter = c[0]; state.wlFilter = c[0]; drawList(); } });
+        return h('button', { class: 'chip small' + (c[0] === 'needs' || c[0] === 'look' ? ' need' : ''), 'aria-pressed': filter === c[0] ? 'true' : 'false', title: CHIP_SAYS[c[0]] || null, text: c[1] + ' · ' + counts[c[0]], onclick: function () { filter = c[0]; state.wlFilter = c[0]; drawList(); } });
       }));
-      var shown = data.threads.filter(function (t) { return inFilter(t) && matches(t); });
+      var shown = (filter === 'look' ? allLoaded() : data.threads).filter(function (t) { return inFilter(t) && matches(t); });
       var keepScroll = list.scrollTop;
       var nodes = [], lastDay = null;
       // Work on the same ticket, again and again (a check, a retest, a
@@ -7133,10 +7400,62 @@ export const CONSOLE_JS = String.raw`
       list.replaceChildren.apply(list, nodes);
       list.scrollTop = keepScroll;
     };
+    /// A stalled run in this thread: where it stopped, why, and Retry, Skip
+    /// and Stop for whoever may move it on (POST /api/runs/:id/resume is
+    /// OrgService.carryOn). Nothing else moves it, and it counts toward
+    /// "runs need a look" until someone does.
+    var stalledPanel = function (t) {
+      var r = stalledRunOf(t);
+      if (!r) return null;
+      var move = function (how, b, doing) {
+        var restore = busy(b, doing);
+        api('POST', '/api/runs/' + encodeURIComponent(r.runId) + '/resume', { how: how }).then(function (x) {
+          restore();
+          if (x.ok === false) { alert(x.error); return; }
+          livePoke(w.id, 0);
+        });
+      };
+      var retry = h('button', { class: 'btn small', text: 'Retry the step', title: 'Run "' + r.stalled.step + '" again from where it stopped.' });
+      retry.onclick = function () { move('retry', retry, 'Retrying…'); };
+      var skip = h('button', { class: 'btn small quiet', text: 'Skip it', title: 'Carry on past "' + r.stalled.step + '" as if it had worked.' });
+      skip.onclick = function () {
+        if (!window.confirm('Skip "' + r.stalled.step + '" and carry on as if it had worked?')) return;
+        move('skip', skip, 'Skipping…');
+      };
+      return h('section', { class: 'card stack', style: 'gap:8px;margin-bottom:14px;border-color:var(--need)' },
+        h('div', { class: 't-kind', text: 'Needs a look' }),
+        h('p', { style: 'margin:0' }, '“' + r.title + '” stopped at its ', h('b', { text: r.step.name || r.stalled.step }), ' step ', ago(r.endedAt || r.startedAt), ', after its retries, and waits until someone moves it on.'),
+        r.stalled.error ? h('p', { class: 'msg err', style: 'margin:0', text: r.stalled.error }) : null,
+        data.youManage
+          ? h('div', { class: 'row', style: 'gap:6px;flex-wrap:wrap' }, retry, skip, stopRunButton(r.runId, w), h('button', { class: 'btn small quiet', text: 'Step logs', onclick: function () { runLogs(r.runId, w.name + ' · ' + r.title); } }))
+          : h('p', { class: 'muted', style: 'margin:0;font-size:12.5px', text: 'Only ' + w.name + '’s manager or an admin can retry or stop it.' }));
+    };
+    /// What people told its runs while they ran, oldest first: why a run
+    /// changed course, in the thread for anyone reading it later.
+    var toldPanel = function (t) {
+      var runs = t.runs.concat.apply(t.runs, (t.followUps || []).map(function (f) { return f.runs; }));
+      var said = [];
+      runs.forEach(function (r) { (r.told || []).forEach(function (x) { said.push(x); }); });
+      if (!said.length) return null;
+      said.sort(function (a, b) { return a.at - b.at; });
+      return h('section', { class: 'stack', style: 'gap:8px;margin:14px 0' },
+        h('div', { class: 't-kind', text: 'Told while it ran' }),
+        said.map(function (x) {
+          return h('div', { class: 'card stack', style: 'gap:4px;padding:10px 12px;border-color:var(--need)' },
+            h('span', { style: 'font-size:12.5px' }, h('b', { text: x.by + ' told it' }), h('span', { class: 'faint', text: (x.step ? ' while it was on ' + x.step : '') + ' · ' + clock(x.at) })),
+            h('span', { text: '“' + x.text + '”' }));
+        }));
+    };
     var detailKey = '', detailId = null;
+    // Like a chat: after you send, the thread follows the bottom for a while,
+    // so your message and its answer are on screen; it follows new messages
+    // whenever you're already at the bottom; and a thread with replies opens
+    // on the latest of them.
+    var stickUntil = 0;
+    var detailScroller = function () { return detail.querySelector('.wl-detail-body'); };
     var drawDetail = function (force) {
       if (!data) return;
-      var t = threadFor(data.threads, sel) || data.threads[0];
+      var t = threadFor(allLoaded(), sel) || data.threads[0];
       if (t && sel && t.id !== sel) { sel = t.id; state.wlSel[w.id] = sel; drawList(); }
       if (!t) {
         cur = null; drawComposer();
@@ -7144,7 +7463,7 @@ export const CONSOLE_JS = String.raw`
         return;
       }
       if (!sel) { sel = t.id; state.wlSel[w.id] = sel; }
-      var key = JSON.stringify([t.id, t.stage, t.selfStage, t.headline, t.progress, t.reply && t.reply.text.length, t.choices, t.proposal, (t.followUps || []).length, prsOf(t), t.runs.map(function (r) { return [r.state, r.step.index, r.summary, r.rating, (r.changes || []).length]; })]);
+      var key = JSON.stringify([t.id, t.stage, t.selfStage, t.headline, t.progress, t.reply && t.reply.text.length, t.choices, t.proposal, (t.followUps || []).length, prsOf(t), (data.mayTell || []).length, t.runs.map(function (r) { return [r.state, r.step.index, r.summary, r.rating, (r.changes || []).length, (r.told || []).length]; })]);
       if (!force && key === detailKey) return;
       detailKey = key;
       var ctx = { waiting: data.waiting, youManage: data.youManage, merge: true };
@@ -7170,13 +7489,71 @@ export const CONSOLE_JS = String.raw`
       cur = t; drawComposer();
       var hadFocus = document.activeElement === input, caret = [input.selectionStart, input.selectionEnd];
       var pills = h('span', { style: 'display:contents' });
-      var fresh = h('div', { class: 'wl-detail-in' },
+      // Three ways to show it. While anything is moving, or a run is paused
+      // mid-way, the card, its steps and what it's doing now, as before. A
+      // thread with no run at all reads as a chat: what was asked, what it
+      // said. Finished work leads with what needs you and what it found;
+      // what changed and how it got there follow, the path folded.
+      var turns = [t].concat(t.followUps || []);
+      var worked = turns.some(function (x) { return x.runs.length || (x.proposal && x.proposal.items.length); });
+      var moving = !!liveRun || turns.some(function (x) { return x.stage === 'running' || x.stage === 'deciding'; });
+      // A question that failed before any run (out of budget, say) is a chat
+      // too: the question, then why it failed once, with Retry.
+      var chatStage = function (x) { return x.stage === 'answered' || x.stage === 'nothing' || x.stage === 'done' || x.stage === 'failed' || x.stage === 'stopped'; };
+      var chat = !worked && !moving && turns.every(chatStage)
+        && turns.some(function (x) { return x.reply || x.stage === 'failed' || x.stage === 'stopped'; });
+      var failBox = h('div', { id: 'wl-fail-' + t.id }, failedPanel(t, w, data.youManage));
+      var detailBody;
+      if (chat) {
+        detailBody = [];
+        turns.forEach(function (x, i) {
+          // What a trigger brought is the header's "Original request", not a
+          // bubble; the server picking it up again later is a quiet line.
+          if (byMachine(x)) detailBody.push(i === 0 ? triggerAsk(x) : sysLine(x));
+          else detailBody.push(h('div', { class: 'wl-chat-me' },
+            h('div', { class: 'bubble-me', text: stripPreface(x.prompt) }),
+            h('span', { class: 'faint', style: 'font-size:12px', text: (x.by && x.by !== me ? x.by : 'You') + ' · ' + clock(x.at) })));
+          if (x.reply) detailBody.push(threadReply(x, w));
+          else if (x.stage === 'failed' || x.stage === 'stopped') {
+            // The thread's own failure has the panel with Retry; a reply's is a line.
+            detailBody.push(i === 0 ? failBox : h('p', { class: 'wl-chat-err', text: x.error || x.headline || 'It didn’t finish.' }));
+          }
+        });
+      } else if (worked && !moving) {
+        var o = outcome(t, true);
+        // Failed: the failure, with Retry, is what needs you. A bar above it
+        // pointing down at it ("See the options") said the same thing twice.
+        var failedHere = t.stage === 'failed' || t.stage === 'stopped';
+        detailBody = [stalledPanel(t),
+          failedHere ? failBox : o.panel ? h('div', { class: 'oc-bar' }, o.panel) : h('div', { class: 'oc-calm oc-' + o.tone }, o.head),
+          // What it changed, a line of pills under what needs you: above the
+          // report, which can run long enough to bury it.
+          o.changes || o.about ? h('div', { class: 'oc-chipsrow oc-' + o.tone }, o.changes, o.about) : null,
+          toldPanel(t), failedHere ? null : failBox];
+        // One fold for how it went: the path and its tool calls go into the
+        // card's own "every step" section, rather than a second fold beside it.
+        var card = threadCard(t, w, ctx);
+        var howFold = card.querySelector('details.t-how');
+        var howSays = 'How it got there' + (o.sub ? ' · ' + o.sub : '');
+        if (howFold) {
+          var howSum = howFold.querySelector('summary');
+          if (howSum) howSum.textContent = howSays;
+          if (o.way) howFold.insertBefore(o.way, howSum ? howSum.nextSibling : howFold.firstChild);
+          detailBody.push(card);
+        } else {
+          detailBody.push(card, o.way ? h('details', { class: 'oc-fold' }, h('summary', null, howSays), o.way) : null);
+        }
+      } else {
+        detailBody = [stalledPanel(t), outcome(t), toldPanel(t), failBox, threadCard(t, w, ctx),
+          liveRun && !(t.progress && t.progress.length > 1) ? h('section', { class: 'stack', style: 'gap:8px;margin-top:14px' }, h('div', { class: 't-kind', text: 'What it’s doing' }), liveRunView(liveRun.runId, true)) : null];
+      }
+      var fresh = h('div', { class: 'wl-detail-in' + (chat ? ' wl-chat' : worked && !moving ? ' wl-work' : '') },
         h('div', { class: 'wl-detail-head' },
           h('div', { class: 'row', style: 'gap:10px;flex-wrap:nowrap' },
             h('span', { class: 'row', style: 'gap:8px;flex:1;min-width:0;font-size:12.5px' },
               // Where it stands, and its pull requests, are the card's below.
               h('span', { class: 'faint' }, t.team ? ['For ', h('button', { class: 'linkish', style: 'color:var(--go);font-size:12.5px', text: t.team.name, onclick: function () { go('team', { teamId: t.team.id }); } })] : whoFor(t), ' · ' + when(t.at) + (t.costUSD ? ' · ' + money(t.costUSD) : ''))),
-            liveRun && data.youManage ? stopRunButton(liveRun.runId, w) : null,
+            liveRun && (data.youManage || (data.mayStop || []).indexOf(liveRun.runId) >= 0) ? stopRunButton(liveRun.runId, w) : null,
             liveRun ? h('button', { class: 'btn small', text: 'Watch live', onclick: function () { watchRun(liveRun.runId, w.name + ' · ' + liveRun.title); } }) : null,
             // Its logs, for whoever may stop it: how each step ended and why.
             one && one.runId && data.youManage ? h('button', { class: 'btn small quiet', text: 'Step logs', title: 'How each step of its run went, and why it ended as it did: for when something looks wrong.', onclick: function () { runLogs(one.runId, w.name + ' · ' + one.title); } }) : null),
@@ -7185,16 +7562,20 @@ export const CONSOLE_JS = String.raw`
           ask ? h('p', { class: 'wl-detail-ask', text: '“' + (ask.length > 300 ? ask.slice(0, 299).trim() + '…' : ask) + '”' }) : null,
           original),
         // The live activity sits inside the timeline's running step.
-        h('div', { class: 'wl-detail-body' }, outcome(t), h('div', { id: 'wl-fail-' + t.id }, failedPanel(t, w, data.youManage)), threadCard(t, w, ctx),
-          liveRun && !(t.progress && t.progress.length > 1) ? h('section', { class: 'stack', style: 'gap:8px;margin-top:14px' }, h('div', { class: 't-kind', text: 'What it’s doing' }), liveRunView(liveRun.runId, true)) : null),
+        h('div', { class: 'wl-detail-body' }, detailBody),
         h('div', { class: 'wl-detail-foot' },
           t.team ? h('button', { class: 'linkish', style: 'color:var(--go);font-size:13px', text: 'Open the team task', onclick: function () { go('team', { teamId: t.team.id }); } }) : null),
         composer);
       var pp = prPills(t, fresh);
       if (pp) pills.replaceWith(pp); else pills.remove();
       // The same thread redrawn keeps the reader's place; another one starts at its top.
+      var was = detailScroller();
+      var atBottom = !!was && was.scrollHeight - was.scrollTop - was.clientHeight < 80;
+      var opened = t.id !== detailId;
       detail.replaceChildren(t.id === detailId ? keepPlace(detail.firstChild, fresh) : fresh);
       detailId = t.id;
+      var now_ = detailScroller();
+      if (now_ && (Date.now() < stickUntil || (opened ? (t.followUps || []).length > 0 : atBottom))) now_.scrollTop = now_.scrollHeight;
       if (hadFocus) { input.focus(); input.setSelectionRange(caret[0], caret[1]); }
       if (nowBarSync) nowBarSync();
     };
@@ -7202,10 +7583,22 @@ export const CONSOLE_JS = String.raw`
     threadOpener[w.id] = { alive: function () { return list.isConnected; }, open: function (id) {
       sel = id; state.wlSel[w.id] = id;
       // A filter or search that hides it would leave nothing marked on the left.
-      var t = data && threadFor(data.threads, id);
+      var t = data && threadFor(allLoaded(), id);
       if (t && !(inFilter(t) && matches(t))) { filter = 'all'; state.wlFilter = 'all'; q.value = ''; }
       drawList(); drawDetail(true);
       detail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, tell: function (id) {
+      // The bar's "Tell it something" on this tab: the thread, and its reply
+      // box ready to send to the run, rather than a second box in the bar.
+      this.open(id);
+      asNew = false; drawComposer(); input.focus();
+    }, showLook: function () {
+      // The head badge: the list, down to the runs that stopped, the newest picked.
+      filter = 'look'; state.wlFilter = 'look'; q.value = '';
+      var first = allLoaded().filter(function (t) { return t.stalled; })[0];
+      if (first) { sel = first.id; state.wlSel[w.id] = sel; }
+      drawList(); drawDetail(true);
+      list.scrollIntoView({ behavior: 'smooth', block: 'start' });
     } };
     // Until the first load, say so in both panes, so the page doesn't jump
     // from empty to full.

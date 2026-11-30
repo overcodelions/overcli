@@ -595,6 +595,9 @@ export interface FlowRun {
     at: number;
     queuedDuringStepId?: string;
   };
+  /// What people told the run while it ran (a steer with `by`), oldest
+  /// first, kept after each is used: the thread shows them where they came.
+  told?: Array<{ by: string; text: string; at: number; stepId?: string }>;
   /// Set when this run was launched as one item of an Orchestrator batch.
   /// Links the child run back to its parent orchestration so the batch
   /// ledger can group it and the runtime can notify the orchestrator to

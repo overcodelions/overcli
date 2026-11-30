@@ -350,6 +350,8 @@ describe('the server pushing a finished run', () => {
     const lander = new BranchLander({
       git: async (args) => {
         if (args[0] === 'push') pushed.push(args);
+        // No merge under way, as git says when there's no MERGE_HEAD.
+        if (args.includes('MERGE_HEAD')) return { ok: false, error: '' };
         // Clean, but ahead of main: it started on an earlier run's branch, which origin has.
         return { ok: true, stdout: args[0] === 'rev-parse' ? 'started-here\n' : args[0] === 'rev-list' ? '1\n' : args[0] === 'for-each-ref' ? 'origin/feature/someone-elses\n' : '' };
       },

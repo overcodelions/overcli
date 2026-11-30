@@ -17,8 +17,13 @@ import { workerLaunch } from '../org/workerUser';
 import { recordMcpSeen, seenMcpServers } from './mcpToolCache';
 
 /// Servers can take a while to boot (an npx install, an OAuth refresh), and
-/// Claude only prints init once they have. Past this, give up quietly.
-const PROBE_TIMEOUT_MS = 60_000;
+/// Claude only prints init once they have, or once its own MCP start-up
+/// timeout passes (MCP_TIMEOUT, 30 s by default). Past this, give up quietly.
+const PROBE_TIMEOUT_MS = 90_000;
+/// How long the probe's Claude waits for each server to start. Its default
+/// of 30 s is shorter than a first `npx -y` download on a server: the tool
+/// was reported pending (or failed) though it worked in every real run.
+export const PROBE_MCP_TIMEOUT_MS = '55000';
 
 let inFlight: Promise<boolean> | null = null;
 
@@ -39,7 +44,8 @@ function probeDir(): string {
 /// one (whatever its config makes it run, runs as the worker), with the
 /// server's secrets out of its environment, in a folder of the probe's own.
 export function probeLaunch(command: string, args: string[], env: NodeJS.ProcessEnv = process.env): { command: string; args: string[]; cwd: string; env: NodeJS.ProcessEnv } {
-  return { ...workerLaunch(command, args), cwd: probeDir(), env: stripSecrets(env) };
+  const clean = stripSecrets(env);
+  return { ...workerLaunch(command, args), cwd: probeDir(), env: { ...clean, MCP_TIMEOUT: clean.MCP_TIMEOUT || PROBE_MCP_TIMEOUT_MS } };
 }
 
 const defaultSpawn: SpawnFn = (command, args) => {
