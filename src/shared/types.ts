@@ -54,6 +54,7 @@ import type { OrgImportReport } from './org/orgImport';
 import type { ScheduleTrigger } from './flows/schedule';
 import type { FlowTemplate } from './flows/templates';
 import type { ChangelogRelease } from './changelog';
+import type { WorkerAsk } from './workerMentions';
 import type { InboundHandoff } from './handoff';
 import type { BranchStatus, PromptHit, RepoBranch, RunTranscript, WorkLogEntry, WorkPr } from './workRecords';
 // Type-only, so the types ⇄ modelCatalog cycle is erased at compile time.
@@ -376,6 +377,10 @@ export type StreamEventKind =
   /// without this they render as something the user typed.
   | { type: 'taskNotification'; summary: string; body: string }
   | { type: 'easterEgg'; text: string; from: string }
+  /// A worker asked from this thread with `@worker:`. The card reads the ask
+  /// itself from `Conversation.workerAsks` by id, so it updates in place as
+  /// the reply lands and survives a restart.
+  | { type: 'workerAsk'; askId: string }
   | { type: 'stderr'; line: string }
   | { type: 'parseError'; message: string }
   | { type: 'streamDelta' }
@@ -625,6 +630,9 @@ export interface Conversation {
   /// member projects without needing a session restart — the rewritten
   /// CLAUDE.md / AGENTS.md / GEMINI.md only matters at session start.
   pendingContextUpdate?: string;
+  /// Workers asked from this thread with `@worker:`, oldest first. See
+  /// src/shared/workerMentions.ts.
+  workerAsks?: WorkerAsk[];
 }
 
 export interface Project {
@@ -3083,6 +3091,10 @@ export interface IPCInvokeMap {
     id: UUID;
     instruction: string;
     attachments?: Attachment[];
+    /// Asked from a chat thread (`@worker:`), not typed at the worker's desk:
+    /// the thread is a conversation of its own for the worker, and what it
+    /// proposes starts only within its trust cap.
+    conversation?: string;
   }) => { ok: true; result: WorkerErrandResult } | { ok: false; error: string };
   /// Everything in the worker's own directory, newest first. Deliverables the
   /// engine filed there plus anything the worker wrote for itself.

@@ -6,12 +6,15 @@ import { useChromeCommandGuard } from './ChromeCommandGuard';
 import { useDesignCommandGuard } from './DesignCommandGuard';
 import { ChromeToolFailureNotice } from './BrowserSetupHint';
 import { useConversation, useConversationRoot, useSlashCommands } from '../hooks';
-import { serviceWorkspaceIdsForConversation } from '../conversationLookup';
-import { useMemo } from 'react';
+import { projectPathsForConversation, serviceWorkspaceIdsForConversation } from '../conversationLookup';
+import { useEffect, useMemo } from 'react';
+import { useWorkersStore } from '../workersStore';
+import { parseWorkerMention, workersInScope } from '@shared/workerMentions';
 
 export function InputBar({ conversationId }: { conversationId: UUID }) {
   const send = useStore((s) => s.send);
   const stop = useStore((s) => s.stop);
+  const askWorker = useStore((s) => s.askWorker);
   const setChrome = useStore((s) => s.setChrome);
   const globalChrome = useStore((s) => s.settings.claudeChrome ?? false);
   const isRunning = useRunnerIsRunning(conversationId);
@@ -22,6 +25,17 @@ export function InputBar({ conversationId }: { conversationId: UUID }) {
   const serviceWorkspaceIds = useMemo(
     () => serviceWorkspaceIdsForConversation({ projects, workspaces }, conversationId),
     [projects, workspaces, conversationId],
+  );
+  // Workers scoped to one of this thread's projects can be asked with
+  // `@worker:Name`. The roster loads lazily the first time a thread opens.
+  const workers = useWorkersStore((s) => s.workers);
+  const workersLoaded = useWorkersStore((s) => s.loaded);
+  useEffect(() => {
+    if (!workersLoaded) void useWorkersStore.getState().reload();
+  }, [workersLoaded]);
+  const mentionableWorkers = useMemo(
+    () => workersInScope(Object.values(workers), projectPathsForConversation({ projects, workspaces }, conversationId)),
+    [workers, projects, workspaces, conversationId],
   );
   const slashCommands = useSlashCommands(conv?.primaryBackend, conversationId);
   const hasSlash = slashCommands.length > 0;
@@ -39,6 +53,17 @@ export function InputBar({ conversationId }: { conversationId: UUID }) {
     backend: conv?.primaryBackend,
     send: chrome.send,
   });
+  // A message that `@worker:`s someone in scope goes to that worker, not the
+  // thread's agent. Its reply comes back inline and reaches the agent as
+  // context on the next turn.
+  const onSend: typeof design.send = (prompt, ...rest) => {
+    const hit = parseWorkerMention(prompt, mentionableWorkers);
+    if (hit) {
+      void askWorker(conversationId, hit.worker, hit.question);
+      return;
+    }
+    return design.send(prompt, ...rest);
+  };
 
   return (
     <>
@@ -51,9 +76,10 @@ export function InputBar({ conversationId }: { conversationId: UUID }) {
         isRunning={isRunning}
         rootPath={rootPath ?? undefined}
         serviceWorkspaceIds={serviceWorkspaceIds}
+        workerMentions={mentionableWorkers}
         slashCommands={design.annotate(slashCommands)}
         autoFocus
-        onSend={design.send}
+        onSend={onSend}
         onStop={() => void stop(conversationId)}
         placeholder={hasSlash ? 'Message… (type / for commands)' : 'Message…'}
       />

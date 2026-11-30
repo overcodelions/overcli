@@ -65,6 +65,13 @@ import {
 } from '@shared/conversationTitle';
 import { appendContextNotice } from '@shared/contextNotices';
 import {
+  buildWorkerAskInstruction,
+  workerAskContextNote,
+  workerThreadKey,
+  type ThreadTurn,
+  type WorkerAsk,
+} from '@shared/workerMentions';
+import {
   findConversation as findConversationFromIndex,
   findContainerPath as findContainerPathFromIndex,
   findConvLocation,
@@ -626,6 +633,9 @@ interface StoreState {
     requestId: string,
     answers: Record<string, { answers: string[] }>,
   ): Promise<void>;
+  /// `@worker:` from a thread: ask that worker, show its reply inline, and
+  /// hand the reply to the thread's own agent on its next turn.
+  askWorker(conversationId: UUID, worker: { id: string; name: string }, question: string): Promise<void>;
   loadHistoryIfNeeded(conversationId: UUID): Promise<void>;
   /// Fill a subagent's drawer from its transcript file when the live stream
   /// carried none of its steps (a background agent). Leaves streamed
@@ -4023,6 +4033,59 @@ export const useStore = create<StoreState>((set, get) => ({
     });
   },
 
+  async askWorker(conversationId, worker, question) {
+    const conv = findConversation(get(), conversationId);
+    if (!conv) return;
+    const turns = threadTurns(getRunner(conversationId)?.events ?? []);
+    const ask: WorkerAsk = {
+      id: uuid(),
+      workerId: worker.id,
+      workerName: worker.name,
+      question,
+      askedAt: Date.now(),
+      status: 'asking',
+    };
+    set((s) => ({ conversationDrafts: { ...s.conversationDrafts, [conversationId]: '' } }));
+    mutateConversation(set, get, conversationId, (c) => ({ ...c, workerAsks: [...(c.workerAsks ?? []), ask] }));
+    useRunnersStore.getState().patchRunner(conversationId, (runner) => ({
+      events: [...runner.events, ...workerAskEvents([ask])],
+    }));
+    const patchAsk = (patch: Partial<WorkerAsk>) =>
+      mutateConversation(set, get, conversationId, (c) => ({
+        ...c,
+        workerAsks: (c.workerAsks ?? []).map((a) => (a.id === ask.id ? { ...a, ...patch } : a)),
+      }));
+    let res: Awaited<ReturnType<typeof window.overcli.invoke<'workers:runErrand'>>>;
+    try {
+      res = await window.overcli.invoke('workers:runErrand', {
+        id: worker.id,
+        instruction: buildWorkerAskInstruction(question, turns),
+        conversation: workerThreadKey(conversationId),
+      });
+    } catch (e) {
+      res = { ok: false, error: e instanceof Error ? e.message : String(e) };
+    }
+    if (!res.ok) {
+      patchAsk({ status: 'failed', error: res.error });
+      return;
+    }
+    const answered: Partial<WorkerAsk> = {
+      status: 'answered',
+      reply: res.result.reply,
+      orchestrationId: res.result.orchestrationId,
+      proposed: res.result.count,
+      started: res.result.queued,
+      ...(res.result.choices?.length ? { choices: res.result.choices } : {}),
+    };
+    patchAsk(answered);
+    // The thread's own agent sees the reply once, on its next turn.
+    const note = workerAskContextNote({ ...ask, ...answered });
+    mutateConversation(set, get, conversationId, (c) => ({
+      ...c,
+      pendingContextUpdate: appendContextNotice(c.pendingContextUpdate, note),
+    }));
+  },
+
   async loadHistoryIfNeeded(conversationId) {
     const state = get();
     const conv = findConversation(state, conversationId);
@@ -4084,6 +4147,9 @@ export const useStore = create<StoreState>((set, get) => ({
         conversationLastActiveAt: conv.lastActiveAt,
         syntheticPrompts: conv.syntheticPrompts,
       });
+      // Worker asks aren't in the agent's transcript; they live on the
+      // conversation. Merged here, they sort into place by timestamp below.
+      events = [...events, ...workerAskEvents(conv.workerAsks)];
     } catch (e) {
       // The main-process load can reject — e.g. fs.readFileSync throwing on
       // an oversized JSONL from a long-running watched flow, or any other
@@ -5358,6 +5424,30 @@ async function saveConversationState(get: () => StoreState): Promise<void> {
 /// equivalent — and it leaves untouched groups referentially stable, which
 /// is what keeps the sidebar from re-rendering wholesale on every completed
 /// turn.
+/// One transcript row per worker ask. The row carries only the id; the card
+/// reads the ask from the conversation, so it updates as the reply lands.
+function workerAskEvents(asks: readonly WorkerAsk[] | undefined): StreamEvent[] {
+  return (asks ?? []).map((ask) => ({
+    id: `worker-ask-${ask.id}`,
+    timestamp: ask.askedAt,
+    raw: '',
+    kind: { type: 'workerAsk', askId: ask.id },
+    revision: 0,
+  }));
+}
+
+/// The thread's turns as plain text, for the context a worker is asked with.
+/// Main-agent prose only: no subagent rows, no reviewer commentary.
+function threadTurns(events: readonly StreamEvent[]): ThreadTurn[] {
+  const turns: ThreadTurn[] = [];
+  for (const e of events) {
+    if (e.parentToolUseId || e.reviewer) continue;
+    if (e.kind.type === 'localUser' && e.kind.text.trim()) turns.push({ who: 'user', text: e.kind.text });
+    else if (e.kind.type === 'assistant' && e.kind.info.text.trim()) turns.push({ who: 'assistant', text: e.kind.info.text });
+  }
+  return turns;
+}
+
 function mutateConversation(
   set: (fn: (s: StoreState) => Partial<StoreState>) => void,
   _get: () => StoreState,

@@ -3216,9 +3216,9 @@ export function registerIpc(): void {
   ipcMain.handle('workers:workShiftNow', (_e, { id }) =>
     workerEngine ? workerEngine.workShiftNow(id) : ({ ok: false, error: 'Worker engine not initialized.' } as const),
   );
-  ipcMain.handle('workers:runErrand', (_e, { id, instruction, attachments }) =>
+  ipcMain.handle('workers:runErrand', (_e, { id, instruction, attachments, conversation }) =>
     workerEngine
-      ? workerEngine.runErrand(id, instruction, attachments, { atDesk: true })
+      ? workerEngine.runErrand(id, instruction, attachments, conversation ? { conversation } : { atDesk: true })
       : ({ ok: false, error: 'Worker engine not initialized.' } as const),
   );
   ipcMain.handle('workers:reorder', (_e, { ids }) =>
