@@ -249,6 +249,14 @@ export class PrGate {
     this.deps.store.save({ ...state, owned: owned.slice(-MAX_OWNED) });
   }
 
+  /// Whether the server pushed this branch: it carries the branch prefix,
+  /// or the server opened its pull request for a worker.
+  pushed(repo: ConnectedRepo, branch: string): boolean {
+    const prefix = this.deps.branchPrefix();
+    if (prefix && branch.startsWith(prefix)) return true;
+    return this.deps.store.load().owned.some((o) => o.repo === repo.name && o.branch === branch);
+  }
+
   /// True the first time a pull request is marked raised; false after.
   markRaised(prUrl: string): boolean {
     const state = this.deps.store.load();

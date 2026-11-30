@@ -147,3 +147,13 @@ describe('low coverage raises risk', () => {
     expect(g.markRaised('https://x/pull/1')).toBe(false);
   });
 });
+
+describe('branches the server pushed', () => {
+  it('knows them by the prefix, or by a pull request it opened for a worker', () => {
+    const { g } = gate({}, {}, [{ repo: 'web', branch: 'release-fix', workerId: 'w1', at: 1 }]);
+    expect(g.pushed(web, 'agent/WEB-3-nav')).toBe(true);
+    expect(g.pushed(web, 'release-fix')).toBe(true);
+    expect(g.pushed(api, 'release-fix')).toBe(false);
+    expect(g.pushed(web, 'pat/hotfix')).toBe(false);
+  });
+});

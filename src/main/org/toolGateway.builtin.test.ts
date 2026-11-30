@@ -130,3 +130,55 @@ describe('the gateway’s built-in ask_desktop', () => {
     expect(calls.map((c) => `${c.call}:${c.allowed}`)).toEqual(['ask_desktop:true', 'ask_desktop:false', 'ask_desktop:false']);
   });
 });
+
+describe('the gateway’s built-in build_status', () => {
+  it('is offered on its own, reads the build for the run, and keeps to the worker’s scope', async () => {
+    const asked: Array<{ conversationId: string; repo?: string; ref?: string }> = [];
+    const calls: Array<{ call: string; allowed: boolean }> = [];
+    const gw = await openToolGateway({
+      dir: () => tmpDir(),
+      callerFor: (id) => ({ 'run-1': { workerName: 'Robin' }, 'run-2': { workerName: 'Sky', scopes: { overgo: { mode: 'only', calls: ['notify'] } } }, 'run-3': { workerName: 'Lee', scopes: { overgo: { mode: 'read' } } } } as Record<string, GatewayCaller>)[id],
+      onCall: (c) => calls.push(c),
+      buildStatus: async (req) => (asked.push(req), req.ref === 'gone' ? { ok: false, error: 'billing has no branch gone on the host.' } : { ok: true, text: 'billing agent/BILL-7: the build failed.' }),
+    }, configFile({}));
+    cleanup.push(() => gw.stop());
+    const url = `${gw.base()}overgo`;
+    const key = `Bearer ${gw.keyFor('run-1')}`;
+    expect(builtinGatewayTools('run-1')).toMatchObject({ overgo: { type: 'http', url } });
+    const tools = (await post(url, key, rpc(1, 'tools/list'))).json.result.tools;
+    expect(tools.map((t: { name: string }) => t.name)).toEqual(['build_status']);
+    expect(tools[0].inputSchema.required).toEqual(['ref']);
+    const ok = await post(url, key, rpc(2, 'tools/call', { name: 'build_status', arguments: { repo: 'billing', ref: 'agent/BILL-7' } }));
+    expect(ok.json.result).toEqual({ content: [{ type: 'text', text: 'billing agent/BILL-7: the build failed.' }] });
+    expect(asked[0]).toEqual({ conversationId: 'run-1', repo: 'billing', ref: 'agent/BILL-7' });
+    expect((await post(url, key, rpc(3, 'tools/call', { name: 'build_status', arguments: { ref: 'gone' } }))).json.result).toMatchObject({ isError: true });
+    // A read-only scope still reads builds; a scope of just notify doesn't.
+    expect((await post(url, `Bearer ${gw.keyFor('run-3')}`, rpc(4, 'tools/call', { name: 'build_status', arguments: { ref: 'main' } }))).json.result.isError).toBeUndefined();
+    expect((await post(url, `Bearer ${gw.keyFor('run-2')}`, rpc(5, 'tools/call', { name: 'build_status', arguments: { ref: 'main' } }))).json.result.isError).toBe(true);
+    expect(asked).toHaveLength(3);
+    expect(calls.map((c) => `${c.call}:${c.allowed}`)).toEqual(['build_status:true', 'build_status:true', 'build_status:true', 'build_status:false']);
+  });
+});
+
+describe('the gateway’s built-in update_pull_request', () => {
+  it('is offered, edits for the run, and a read-only scope refuses it', async () => {
+    const asked: unknown[] = [];
+    const calls: Array<{ call: string; allowed: boolean }> = [];
+    const gw = await openToolGateway({
+      dir: () => tmpDir(),
+      callerFor: (id) => ({ 'run-1': { workerName: 'Robin' }, 'run-2': { workerName: 'Lee', scopes: { overgo: { mode: 'read' } } } } as Record<string, GatewayCaller>)[id],
+      onCall: (c) => calls.push(c),
+      updatePullRequest: async (req) => (asked.push(req), { ok: true, text: 'Updated the description of pull request #12 in billing.' }),
+    }, configFile({}));
+    cleanup.push(() => gw.stop());
+    const url = `${gw.base()}overgo`;
+    expect((await post(url, `Bearer ${gw.keyFor('run-1')}`, rpc(1, 'tools/list'))).json.result.tools.map((t: { name: string }) => t.name)).toEqual(['update_pull_request']);
+    const ok = await post(url, `Bearer ${gw.keyFor('run-1')}`, rpc(2, 'tools/call', { name: 'update_pull_request', arguments: { repo: 'billing', pr: 12, description: 'New words', ignored: true } }));
+    expect(ok.json.result.content[0].text).toContain('pull request #12');
+    expect(asked).toEqual([{ conversationId: 'run-1', repo: 'billing', pr: 12, description: 'New words' }]);
+    const ro = await post(url, `Bearer ${gw.keyFor('run-2')}`, rpc(3, 'tools/call', { name: 'update_pull_request', arguments: { pr: 12, title: 'x' } }));
+    expect(ro.json.result.isError).toBe(true);
+    expect(asked).toHaveLength(1);
+    expect(calls.map((c) => `${c.call}:${c.allowed}`)).toEqual(['update_pull_request:true', 'update_pull_request:false']);
+  });
+});

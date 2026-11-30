@@ -72,6 +72,9 @@ export interface Landed {
   /// Why it wasn't opened on purpose (an open pull request limit); the link stands.
   prHeld?: string;
   error?: string;
+  /// Branches in this checkout holding commits the run made that its push
+  /// doesn't carry: one run pushes one branch, so these went nowhere.
+  stranded?: string[];
 }
 
 function slugify(text: string): string {
@@ -207,12 +210,38 @@ export class BranchLander {
     startedAt?: number,
     continues?: string,
   ): Promise<Landed> {
+    // One run pushes one branch, HEAD's. Commits it made on another branch in
+    // this checkout (one ask covering several tickets, a branch each) would
+    // otherwise be reported done and never pushed: named, so the note says so.
+    const git = (args: string[]) => this.deps.git(args, place.worktreePath);
+    const stranded = startedAt ? await strandedBranches(git, startedAt) : [];
+    const l = await this.landHead(place, repo, branch, title, body, baseline, startedAt, continues);
+    return stranded.length ? { ...l, stranded } : l;
+  }
+
+  private async landHead(
+    place: { name: string; worktreePath: string },
+    repo: ConnectedRepo | undefined,
+    branch: string,
+    title: string,
+    body: string,
+    baseline?: string,
+    startedAt?: number,
+    continues?: string,
+  ): Promise<Landed> {
     const git = (args: string[]) => this.deps.git(args, place.worktreePath);
     const status = await git(['status', '--porcelain']);
     if (!status.ok) return { repo: place.name, error: status.error };
     if (status.stdout.trim()) {
       const added = await git(['add', '-A']);
       if (!added.ok) return { repo: place.name, error: added.error };
+      const committed = await git(['commit', '--no-verify', '-m', title, ...(body ? ['-m', body] : [])]);
+      if (!committed.ok) return { repo: place.name, error: committed.error };
+    } else if ((await git(['rev-parse', '--verify', '--quiet', 'MERGE_HEAD'])).ok) {
+      // A merge the server started (mergeOnConflict.ts), resolved so that
+      // every file reads as the branch already had it: nothing to stage, but
+      // the merge itself is the change. Dropped as "no changes", the pull
+      // request still conflicts with the default branch.
       const committed = await git(['commit', '--no-verify', '-m', title, ...(body ? ['-m', body] : [])]);
       if (!committed.ok) return { repo: place.name, error: committed.error };
     } else {
@@ -287,11 +316,15 @@ export class BranchLander {
     }
     if (onto) {
       const added = await git(['push', '--no-verify', 'origin', `HEAD:refs/heads/${onto}`]);
+      const missing = added.ok ? await notOnOrigin(git, onto) : null;
+      if (missing) return { repo: place.name, error: missing };
       if (added.ok) return { repo: place.name, branch: onto, updated: true };
       return { repo: place.name, skipped: `couldn't add to ${onto}, so nothing was pushed (and no second pull request opened): ${added.error.slice(-300)}` };
     }
     const pushed = await git(['push', '--no-verify', 'origin', `HEAD:refs/heads/${branch}`]);
     if (!pushed.ok) return { repo: place.name, error: pushed.error.slice(-800) };
+    const missing = await notOnOrigin(git, branch);
+    if (missing) return { repo: place.name, error: missing };
     const url = (repo && newPullRequestLink(repo, branch)) ?? /https?:\/\/\S+(?:pull\/new|compare|pull-requests\/new|merge_requests\/new)\S*/.exec(pushed.stdout)?.[0];
     return { repo: place.name, branch, ...(url ? { url } : {}) };
   }
@@ -319,6 +352,51 @@ export class BranchLander {
   }
 }
 
+type Git = (args: string[]) => Promise<{ ok: true; stdout: string } | { ok: false; error: string }>;
+
+/// Read back from the host after a push: the branch there is the commit
+/// pushed, or why not. Null when it is, or when the host can't be asked
+/// (a pushed run isn't failed on a lookup that didn't answer). Asked of where
+/// the push went: a repo that fetches from a mirror and pushes elsewhere
+/// (`remote.origin.pushurl`) would otherwise read the mirror, which can lag.
+async function notOnOrigin(git: Git, branch: string): Promise<string | null> {
+  const head = await git(['rev-parse', 'HEAD']);
+  const pushUrl = await git(['remote', 'get-url', '--push', 'origin']);
+  const there = await git(['ls-remote', pushUrl.ok && pushUrl.stdout.trim() ? pushUrl.stdout.trim() : 'origin', `refs/heads/${branch}`]);
+  if (!head.ok || !there.ok) return null;
+  const want = head.stdout.trim();
+  const got = there.stdout.trim().split(/\s+/)[0] ?? '';
+  if (got === want) return null;
+  return `the push said it went through, but ${branch} on the host is ${got ? `at ${got.slice(0, 12)}` : 'not there'}, not at this run's ${want.slice(0, 12)}`;
+}
+
+/// Local branches holding commits this checkout made since `startedAt` that
+/// neither HEAD nor any remote branch has. Read from the checkout's own HEAD
+/// log, so other runs' branches in the same repo never count. A commit
+/// amended or reset away is on no branch, so it doesn't count either.
+export async function strandedBranches(git: Git, startedAt: number): Promise<string[]> {
+  const log = await git(['log', '-g', '--format=%H %ct', 'HEAD']);
+  if (!log.ok) return [];
+  const since = Math.floor(startedAt / 1000) - 1;
+  const made = new Set(
+    log.stdout
+      .split('\n')
+      .map((line) => line.trim().split(' '))
+      .filter(([sha, at]) => sha && Number(at) >= since)
+      .map(([sha]) => sha),
+  );
+  if (!made.size) return [];
+  const left = await git(['rev-list', ...made, '--not', 'HEAD', '--remotes']);
+  if (!left.ok) return [];
+  const lost = left.stdout.split('\n').map((s) => s.trim()).filter((c) => made.has(c)).slice(0, 50);
+  const names = new Set<string>();
+  for (const c of lost) {
+    const on = await git(['for-each-ref', '--contains', c, '--format=%(refname:short)', 'refs/heads']);
+    if (on.ok) for (const b of on.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) names.add(b);
+  }
+  return [...names].sort();
+}
+
 /// The branches a run's push went to, read back from its artifact. One
 /// line each; a line written before it named the branch has its link's.
 export function landedBranches(text: string): string[] {
@@ -337,12 +415,26 @@ export function describe(landed: Landed[]): string {
   if (!landed.length) return 'Nothing to push: this run had no repo to push from.';
   // A workspace of thirty repos where one changed: the one, and a count of
   // the rest, not thirty lines saying "no changes".
-  const quiet = landed.filter((l) => l.skipped === 'no changes');
-  const told = landed.filter((l) => l.skipped !== 'no changes');
+  const quiet = landed.filter((l) => l.skipped === 'no changes' && !l.stranded?.length);
+  const told = landed.filter((l) => !quiet.includes(l));
   if (!told.length) return 'Nothing to push: no repo changed.';
   return told
-    .map((l) =>
-      l.updated
+    .flatMap((l) => [landedLine(l), ...(l.stranded?.length ? [strandedLine(l)] : [])])
+    .concat(quiet.length ? [`${quiet.length} other ${quiet.length === 1 ? 'repo' : 'repos'} had no changes.`] : [])
+    // A list, so it reads as one line per repo wherever it's shown as markdown.
+    .map((line) => `- ${line}`)
+    .join('\n');
+}
+
+/// What a run left on branches it didn't push: worded as "not pushed", so the
+/// console flags it to the worker's manager like any other push that didn't happen.
+function strandedLine(l: Landed): string {
+  const names = l.stranded!.join(', ');
+  return `${l.repo}: not pushed — this run also committed on ${names}, and a run pushes only one branch${l.branch ? ` (${l.branch})` : ''}. Ask for each ticket on its own to push the rest.`;
+}
+
+function landedLine(l: Landed): string {
+  return l.updated
         ? `${l.repo}: added to ${l.branch}, so its open pull request has the new commits${l.pr ? `: ${l.url}` : ''}`
         : l.existed
         ? `${l.repo}: its pull request was already open, left as it was: ${l.url} (branch ${l.branch})`
@@ -354,12 +446,7 @@ export function describe(landed: Landed[]): string {
           ? `${l.repo}: pushed branch ${l.branch}${l.prHeld ? ` (no pull request, held back: ${l.prHeld})` : l.prError ? ` (no pull request: ${l.prError})` : ''}`
           : l.skipped
             ? `${l.repo}: not pushed — ${l.skipped}`
-            : `${l.repo}: could not push — ${pushAdvice(l.error ?? '')}`,
-    )
-    .concat(quiet.length ? [`${quiet.length} other ${quiet.length === 1 ? 'repo' : 'repos'} had no changes.`] : [])
-    // A list, so it reads as one line per repo wherever it's shown as markdown.
-    .map((line) => `- ${line}`)
-    .join('\n');
+            : `${l.repo}: could not push — ${pushAdvice(l.error ?? '')}`;
 }
 
 /// A refused push, with what to do when the host says the token can't write.

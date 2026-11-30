@@ -3764,6 +3764,37 @@ describe('work already under way', () => {
     }
   });
 
+  it('lists a run stopped on a failure as stopped, never as a result still coming', async () => {
+    const stuck: WorkerEngineDeps['activeRuns'] = () =>
+      [
+        { id: 'r2', workerId: 'worker-1', flowSnapshot: { name: 'Fix it', steps: [{ id: 'build' }, { id: 'ship' }] }, userPrompt: 'ACME-12 fix the export', state: { kind: 'paused', nextStepId: 'build', reason: 'failure' }, createdAt: 0 },
+      ] as never;
+    const h = makeHarness({ seed: [seedWorker()], activeRuns: stuck });
+    h.engine.start();
+    await h.engine.runErrand('worker-1', 'Is ACME-12 pushed yet?');
+    const prompt = h.parked[0].prompt;
+    expect(prompt).toContain('STOPPED, NOT COMING');
+    expect(prompt).toContain('(paused: failure)');
+    expect(prompt).not.toContain('UNDER WAY RIGHT NOW');
+  });
+
+  it('lists a run a restart cut short as stopped too, and keeps one waiting for a person under way', async () => {
+    const runs: WorkerEngineDeps['activeRuns'] = () =>
+      [
+        { id: 'r3', workerId: 'worker-1', flowSnapshot: { name: 'Cut short', steps: [{ id: 'build' }] }, userPrompt: 'ACME-13', state: { kind: 'paused', nextStepId: 'build', reason: 'interrupted' }, createdAt: 0 },
+        { id: 'r4', workerId: 'worker-1', flowSnapshot: { name: 'Needs a yes', steps: [{ id: 'ship' }] }, userPrompt: 'ACME-14', state: { kind: 'paused', nextStepId: 'ship', reason: 'externalAction' }, createdAt: 0 },
+      ] as never;
+    const h = makeHarness({ seed: [seedWorker()], activeRuns: runs });
+    h.engine.start();
+    await h.engine.runErrand('worker-1', 'What is left?');
+    const prompt = h.parked[0].prompt;
+    // Which block each run is listed under: the nearest heading above it.
+    const heads = ['UNDER WAY RIGHT NOW', 'STOPPED, NOT COMING'].map((h) => ({ h, at: prompt.indexOf(h) }));
+    const under = (text: string) => heads.filter((x) => x.at >= 0 && x.at < prompt.indexOf(text)).sort((a, b) => b.at - a.at)[0]?.h;
+    expect(under('ACME-13')).toBe('STOPPED, NOT COMING');
+    expect(under('ACME-14')).toBe('UNDER WAY RIGHT NOW');
+  });
+
   it('says nothing when nothing is running, and reports a planning turn while it lasts', async () => {
     const h = makeHarness({ seed: [seedWorker()], activeRuns: () => [] });
     h.engine.start();

@@ -81,6 +81,13 @@ export interface ToolGatewayDeps {
   /// Hand a task to the worker's manager's desktop (the built-in
   /// `ask_desktop`). Absent: that call isn't offered.
   handOff?(req: { conversationId: string; task: string; kind?: string }): { ok: true; message: string } | { ok: false; error: string };
+  /// Read a build's verdict, and why it failed, on a repo the run can reach
+  /// (the built-in `build_status`, buildStatus.ts). Absent: that call isn't offered.
+  buildStatus?(req: { conversationId: string; repo?: string; ref?: string }): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
+  /// Edit the title and description of a pull request the server pushed, in
+  /// a repo the run can reach (the built-in `update_pull_request`, prEdit.ts).
+  /// Absent: that call isn't offered.
+  updatePullRequest?(req: { conversationId: string; repo?: string; pr?: string | number; branch?: string; title?: string; description?: string }): Promise<{ ok: true; text: string } | { ok: false; error: string }>;
 }
 
 /// The most messages one run may send, and the longest.
@@ -116,6 +123,41 @@ const DESKTOP_TOOL = {
       kind: { type: 'string', enum: ['browser', 'design', 'other'], description: 'browser: their logged-in browser. design: a mock-up or visual. other: anything else on their machine.' },
     },
     required: ['task'],
+  },
+};
+
+const BUILD_TOOL = {
+  name: 'build_status',
+  description:
+    'Read what the CI build says about a branch or a commit in one of your repos, through the server: whether it passed, failed or is still running, its checks, ' +
+    'and on a red build the failing tests and the end of the failing step’s log. Read-only; you never need a token. ' +
+    'Use it before fixing a red build, instead of guessing from the code.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      repo: { type: 'string', description: 'The repo’s name. May be left out when the run has only one.' },
+      ref: { type: 'string', description: 'A branch name (its latest commit is read) or a commit hash.' },
+    },
+    required: ['ref'],
+  },
+  annotations: { readOnlyHint: true },
+};
+
+const PR_EDIT_TOOL = {
+  name: 'update_pull_request',
+  description:
+    'Change the title and/or description of an open pull request, through the server, when what it says no longer matches the branch. ' +
+    'Only on a pull request from a branch this server pushed, in one of your repos; you never need a token. Name it by its number (or link), or by its branch. ' +
+    'Write the whole new description: it replaces the old one.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      repo: { type: 'string', description: 'The repo’s name. May be left out when the run has only one.' },
+      pr: { type: 'string', description: 'The pull request’s number (42 or #42) or its link.' },
+      branch: { type: 'string', description: 'Its source branch, instead of a number.' },
+      title: { type: 'string', description: 'The new title. Left out: the title stays.' },
+      description: { type: 'string', description: 'The new description, in full (markdown). Left out: the description stays.' },
+    },
   },
 };
 
@@ -393,7 +435,12 @@ export class ToolGateway {
 
   /// Whether a run gets the built-in tool: it can send, and the run is a worker's.
   offersBuiltin(conversationId: string): boolean {
-    return (!!this.deps.notify || !!this.deps.handOff) && !!this.deps.callerFor?.(conversationId);
+    return this.hasBuiltin() && !!this.deps.callerFor?.(conversationId);
+  }
+
+  /// Whether the built-in tool has any call to offer.
+  private hasBuiltin(): boolean {
+    return !!this.deps.notify || !!this.deps.handOff || !!this.deps.buildStatus || !!this.deps.updatePullRequest;
   }
 
   /// The config the CLIs see for a vaulted tool.
@@ -433,7 +480,7 @@ export class ToolGateway {
     try {
       const match = /^\/t\/([^/?]+)/.exec(req.url ?? '');
       const name = match ? decodeURIComponent(match[1]) : '';
-      if (name === SERVER_TOOL && this.deps.notify) return await this.builtin(req, res, reply);
+      if (name === SERVER_TOOL && this.hasBuiltin()) return await this.builtin(req, res, reply);
       const tool = this.doc.tools[name];
       if (!tool) return reply(404, { error: 'No such tool.' });
       const who = this.verify(req.headers.authorization);
@@ -528,7 +575,7 @@ export class ToolGateway {
       return ok({ protocolVersion: typeof asked === 'string' ? asked : '2025-06-18', capabilities: { tools: {} }, serverInfo: { name: SERVER_TOOL, version: '1' } });
     }
     if (msg.method === 'ping') return ok({});
-    if (msg.method === 'tools/list') return ok({ tools: [...(this.deps.notify ? [NOTIFY_TOOL] : []), ...(this.deps.handOff ? [DESKTOP_TOOL] : [])] });
+    if (msg.method === 'tools/list') return ok({ tools: [...(this.deps.notify ? [NOTIFY_TOOL] : []), ...(this.deps.handOff ? [DESKTOP_TOOL] : []), ...(this.deps.buildStatus ? [BUILD_TOOL] : []), ...(this.deps.updatePullRequest ? [PR_EDIT_TOOL] : [])] });
     if (msg.method !== 'tools/call') return reply(200, { jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'Method not found.' } });
     const call = msg.params?.name;
     const args = (msg.params?.arguments && typeof msg.params.arguments === 'object' ? msg.params.arguments : {}) as Record<string, unknown>;
@@ -543,6 +590,38 @@ export class ToolGateway {
       const handed = this.deps.handOff({ conversationId, task, ...(typeof args.kind === 'string' ? { kind: args.kind } : {}) });
       this.deps.onCall?.({ tool: SERVER_TOOL, call: 'ask_desktop', who: label, allowed: handed.ok });
       return handed.ok ? said(handed.message) : said(handed.error, true);
+    }
+    if (call === 'build_status' && this.deps.buildStatus) {
+      const fullBuild = `mcp__${mcpServerKey(SERVER_TOOL)}__build_status`;
+      if (!inToolScope(caller?.scopes, fullBuild)) {
+        this.deps.onCall?.({ tool: SERVER_TOOL, call: 'build_status', who: label, allowed: false });
+        return said(scopeRefusal(caller?.scopes, fullBuild, caller?.workerName ?? 'This worker'), true);
+      }
+      this.deps.onCall?.({ tool: SERVER_TOOL, call: 'build_status', who: label, allowed: true });
+      const read = await this.deps.buildStatus({
+        conversationId,
+        ...(typeof args.repo === 'string' ? { repo: args.repo } : {}),
+        ...(typeof args.ref === 'string' ? { ref: args.ref } : {}),
+      });
+      return read.ok ? said(read.text) : said(read.error, true);
+    }
+    if (call === 'update_pull_request' && this.deps.updatePullRequest) {
+      const fullEdit = `mcp__${mcpServerKey(SERVER_TOOL)}__update_pull_request`;
+      if (!inToolScope(caller?.scopes, fullEdit)) {
+        this.deps.onCall?.({ tool: SERVER_TOOL, call: 'update_pull_request', who: label, allowed: false });
+        return said(scopeRefusal(caller?.scopes, fullEdit, caller?.workerName ?? 'This worker'), true);
+      }
+      this.deps.onCall?.({ tool: SERVER_TOOL, call: 'update_pull_request', who: label, allowed: true });
+      const str = (k: string) => (typeof args[k] === 'string' ? { [k]: args[k] as string } : {});
+      const edited = await this.deps.updatePullRequest({
+        conversationId,
+        ...str('repo'),
+        ...(typeof args.pr === 'string' || typeof args.pr === 'number' ? { pr: args.pr } : {}),
+        ...str('branch'),
+        ...str('title'),
+        ...str('description'),
+      });
+      return edited.ok ? said(edited.text) : said(edited.error, true);
     }
     if (call !== 'notify' || !this.deps.notify) return said(`No call named ${String(call)} here.`, true);
     const full = `mcp__${mcpServerKey(SERVER_TOOL)}__notify`;

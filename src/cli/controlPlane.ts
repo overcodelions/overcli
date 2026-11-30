@@ -1902,6 +1902,7 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     },
     { method: 'POST', path: /^\/api\/workers\/([^/]+)\/picture\/pick$/, handle: (c, _b, [id]) => org.pickWorkerPicture(c, decodeURIComponent(id)) },
     { method: 'POST', path: /^\/api\/runs\/([^/]+)\/stop$/, handle: (c, _b, [id]) => org.stopRun(c, decodeURIComponent(id)) },
+    { method: 'POST', path: /^\/api\/runs\/([^/]+)\/tell$/, handle: (c, b, [id]) => org.tellRun(c, decodeURIComponent(id), str(b.text)) },
     {
       method: 'GET',
       path: /^\/api\/watching$/,

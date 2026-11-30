@@ -666,8 +666,17 @@ export function createOrgService(
       },
       check: async () => {
         const binary = resolveBackendPath('claude', Store.load().settings.backendPaths.claude);
-        const init = binary ? await readClaudeInit(binary) : null;
-        return init ? Object.fromEntries(init.servers.map((s) => [s.name, s.status])) : null;
+        if (!binary) return null;
+        const first = await readClaudeInit(binary);
+        if (!first) return null;
+        const statuses = Object.fromEntries(first.servers.map((s) => [s.name, s.status]));
+        // Still starting the first time (an npx download it now has cached):
+        // asked once more, so a tool that works isn't left reading "pending".
+        if (Object.values(statuses).some((st) => st === 'pending')) {
+          const again = await readClaudeInit(binary);
+          for (const s of again?.servers ?? []) if (statuses[s.name] === 'pending') statuses[s.name] = s.status;
+        }
+        return statuses;
       },
     },
     ratings: fileRatingStore,

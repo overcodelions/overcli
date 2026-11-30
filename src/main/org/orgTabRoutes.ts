@@ -17,7 +17,7 @@ const ROUTES: Array<{ method: 'GET' | 'POST'; path: RegExp }> = [
   // Deciding what waits on you.
   ...['/api/answer', '/api/approval', '/api/rate', '/api/ask'].map((p) => ({ method: 'POST' as const, path: new RegExp(`^${p}$`) })),
   { method: 'POST', path: new RegExp(`^/api/proposals/${ID}$`) },
-  ...['stop', 'resume', 'push'].map((p) => ({ method: 'POST' as const, path: new RegExp(`^/api/runs/${ID}/${p}$`) })),
+  ...['stop', 'resume', 'push', 'tell'].map((p) => ({ method: 'POST' as const, path: new RegExp(`^/api/runs/${ID}/${p}$`) })),
   // Managing one worker: the server checks who may do each.
   ...['paused', 'trust', 'update', 'run', 'retire', 'journal', 'journal/forget', 'triggers', 'suggest-job', 'revise', 'restore', 'review', 'tuning/try', 'how-it-works', 'how-it-works/suggest'].map((p) => ({ method: 'POST' as const, path: new RegExp(`^/api/workers/${ID}/${p}$`) })),
   { method: 'POST', path: new RegExp(`^/api/triggers/${ID}$`) },

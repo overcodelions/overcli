@@ -298,7 +298,9 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
   tool(
     'check_question',
     {
-      description: 'Where a question sent with ask_worker got to: still working, answered (with the reply), or failed.',
+      description:
+        'Where a question sent with ask_worker got to: still working, answered (with the reply), or failed. When the answer started work (a run for an analysis or a change), ' +
+        '`work` lists those runs with their status and, once each is done, its answer: the analysis itself, not just the reply that started it.',
       inputSchema: { askId: z.string() },
     },
     async ({ askId }) => out(org.askStatus(caller, askId)),
@@ -309,7 +311,8 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
     {
       description:
         "Questions you've sent workers, newest first, with each one's askId, status and reply. Use it to pick up an " +
-        "answer you asked for earlier (\"anything back from Ada?\") instead of asking again, or to find an askId for followUpOn.",
+        "answer you asked for earlier (\"anything back from Ada?\") instead of asking again, or to find an askId for followUpOn. " +
+        'An ask whose answer started work has `work`: those runs, with each one\'s answer once done (clipped; check_question gives it whole).',
       inputSchema: {
         worker: z.string().optional().describe('Only questions to this worker.'),
         limit: z.number().int().min(1).max(50).optional().describe('How many. Default 10.'),
@@ -328,6 +331,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
           ...(a.reply ? { reply: a.reply } : {}),
           ...(a.error ? { error: a.error } : {}),
           ...(a.replyTo?.startsWith('ask:') ? { followUpOn: a.replyTo.slice(4) } : {}),
+          ...(a.work ? { work: a.work } : {}),
         })),
       });
     },
@@ -516,6 +520,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       description:
         'Why a run did what it did: its worker, flow and state (and why it is paused), each step with how long it took, the text of what it wrote ' +
         '(plan, pull request, what was pushed, review, CI, replies to review comments, ticket update; each clipped to a few thousand characters, marked when clipped), ' +
+        'its `answer` once it ends (what the run found or wrote, such as an analysis\'s answer.md, the same as the worker\'s page shows), ' +
         'and, for a run that added to a pushed branch, whether it was told of conflicts, a merged default branch or why the build failed. ' +
         'Pass runId (from list_runs, list_waiting or list_work), or a worker and words from the run\'s title for its newest such run.',
       inputSchema: {
