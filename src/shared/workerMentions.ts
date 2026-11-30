@@ -53,11 +53,23 @@ export interface WorkerAsk {
 ///  - `here`: in the thread's worktree, on its branch. The run adopts the
 ///    worktree and owns nothing, so it never removes it.
 ///  - `branch`: a worktree of its own, forked from the thread's branch.
+///  - `checkout`: a thread with no worktree of its own, asking a worker that
+///    runs in the project's checkout by its own setting — so the thread's
+///    files. Nothing is adopted or forked; it's protected like `here`.
 ///  Either way the worker answers from the thread's worktree (`worktreePath`),
 ///  so it sees the files being talked about, uncommitted edits included.
 export type ErrandPlace =
   | { kind: 'here'; worktreePath: string; branch: string }
-  | { kind: 'branch'; baseBranch: string; worktreePath?: string };
+  | { kind: 'branch'; baseBranch: string; worktreePath?: string }
+  | { kind: 'checkout'; worktreePath: string };
+
+/// The work runs in the thread's own files (`here` or `checkout`): saved
+/// first, Undo offered, the thread's agent held while it writes.
+export function worksInThreadCheckout(
+  place: ErrandPlace | undefined,
+): place is Extract<ErrandPlace, { kind: 'here' | 'checkout' }> {
+  return place?.kind === 'here' || place?.kind === 'checkout';
+}
 
 /// A worktree's full state at a moment, untracked files included, kept
 /// under `refs/overcli/snapshots/` so it can be put back.
@@ -262,17 +274,45 @@ export function errandOutcomeNote(workerName: string, settled: readonly ErrandIt
 /// worktree, its own branch when the thread chose that, nothing otherwise.
 /// The branch is the one the thread is working on now (`workBranch`, which
 /// follows a mid-chat switch), falling back to the one it was opened on.
-export function errandPlaceFor(conv: {
-  worktreePath?: string;
-  branchName?: string;
-  workBranch?: string;
-  workerPlace?: 'here' | 'branch';
-}): ErrandPlace | undefined {
+///
+/// Off a worktree, a worker set to run in its project's checkout, asked from
+/// a thread in that same checkout, works in the thread's files: `checkout`,
+/// so it gets the same save, Undo and hold.
+export function errandPlaceFor(
+  conv: {
+    worktreePath?: string;
+    branchName?: string;
+    workBranch?: string;
+    workerPlace?: 'here' | 'branch';
+  },
+  offWorktree?: { checkoutPath?: string | null; worker?: { projectPath?: string; runsInCheckout?: boolean } },
+): ErrandPlace | undefined {
   const branch = conv.workBranch ?? conv.branchName;
-  if (!conv.worktreePath || !branch) return undefined;
-  return conv.workerPlace === 'branch'
-    ? { kind: 'branch', baseBranch: branch, worktreePath: conv.worktreePath }
-    : { kind: 'here', worktreePath: conv.worktreePath, branch };
+  if (conv.worktreePath && branch) {
+    return conv.workerPlace === 'branch'
+      ? { kind: 'branch', baseBranch: branch, worktreePath: conv.worktreePath }
+      : { kind: 'here', worktreePath: conv.worktreePath, branch };
+  }
+  const checkout = offWorktree?.checkoutPath;
+  const w = offWorktree?.worker;
+  if (checkout && w?.runsInCheckout && w.projectPath && samePath(w.projectPath, checkout)) {
+    return { kind: 'checkout', worktreePath: checkout };
+  }
+  return undefined;
+}
+
+/// The worker whose running flow is changing files in `checkoutPath`, however
+/// it was started (desk, schedule, Slack, an `@`), so the thread working there
+/// can hold its agent and say why. Answer-only runs only read.
+export function runHoldingCheckout(
+  runs: Iterable<{ workerId?: string; projectPath: string; flowId: string; state: { kind: string } }>,
+  checkoutPath: string | null | undefined,
+): string | null {
+  if (!checkoutPath) return null;
+  for (const run of runs) {
+    if (run.workerId && run.state.kind === 'running' && isWritingItem(run) && samePath(run.projectPath, checkoutPath)) return run.workerId;
+  }
+  return null;
 }
 
 /// The thread's worktree, in the shape a batch adopts.
@@ -298,7 +338,7 @@ export function holdingWorker(
   batches: Readonly<Record<string, { items: ReadonlyArray<{ status: string; flowId: string }> } | undefined>>,
 ): string | null {
   for (const ask of asks ?? []) {
-    if (ask.place?.kind !== 'here' || !ask.orchestrationId) continue;
+    if (!worksInThreadCheckout(ask.place) || !ask.orchestrationId) continue;
     const batch = batches[ask.orchestrationId];
     if (batch?.items.some((i) => (i.status === 'running' || i.status === 'queued' || i.status === 'paused') && isWritingItem(i))) return ask.workerName;
   }

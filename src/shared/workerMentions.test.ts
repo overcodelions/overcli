@@ -4,6 +4,8 @@ import {
   errandLaunchRule,
   errandOutcomeNote,
   errandPlaceFor,
+  runHoldingCheckout,
+  worksInThreadCheckout,
   formatWorkerMention,
   holdingWorker,
   isWritingItem,
@@ -151,6 +153,38 @@ describe('errandLaunchRule', () => {
 
   it('starts nothing when held, even for its owner', () => {
     expect(errandLaunchRule({ atDesk: true, holdLaunch: true, autoApproveCap: 4 })).toEqual({ launch: false, autoApprove: 0 });
+  });
+});
+
+describe('a worker in the thread\'s own checkout', () => {
+  const conv = {};
+  const worker = { projectPath: '/code/acme-app', runsInCheckout: true };
+
+  it('is the checkout place when the worker runs in the same checkout the thread does', () => {
+    expect(errandPlaceFor(conv, { checkoutPath: '/code/acme-app/', worker })).toEqual({ kind: 'checkout', worktreePath: '/code/acme-app/' });
+    expect(worksInThreadCheckout({ kind: 'checkout', worktreePath: '/x' })).toBe(true);
+  });
+
+  it('is nothing when the worker forks its own worktrees, or works on another project', () => {
+    expect(errandPlaceFor(conv, { checkoutPath: '/code/acme-app', worker: { ...worker, runsInCheckout: false } })).toBeUndefined();
+    expect(errandPlaceFor(conv, { checkoutPath: '/code/acme-billing', worker })).toBeUndefined();
+    expect(errandPlaceFor(conv)).toBeUndefined();
+  });
+
+  it('prefers the thread\'s own worktree when it has one', () => {
+    expect(errandPlaceFor({ worktreePath: '/wt/a', branchName: 'feat/a' }, { checkoutPath: '/wt/a', worker })?.kind).toBe('here');
+  });
+
+  it('finds a worker run changing the checkout, however it started, but not one that only reads', () => {
+    const runs = [
+      { workerId: 'w-read', projectPath: '/code/acme-app', flowId: 'generated-1', state: { kind: 'running' } },
+      { workerId: 'w-done', projectPath: '/code/acme-app', flowId: 'fix', state: { kind: 'done' } },
+      { workerId: 'w-else', projectPath: '/code/other', flowId: 'fix', state: { kind: 'running' } },
+      { projectPath: '/code/acme-app', flowId: 'fix', state: { kind: 'running' } },
+    ];
+    expect(runHoldingCheckout(runs, '/code/acme-app')).toBeNull();
+    expect(runHoldingCheckout([...runs, { workerId: 'w-fix', projectPath: '/code/acme-app/', flowId: 'fix', state: { kind: 'running' } }], '/code/acme-app')).toBe('w-fix');
+    expect(runHoldingCheckout(runs, null)).toBeNull();
   });
 });
 

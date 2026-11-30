@@ -2561,13 +2561,14 @@ export class WorkerEngine {
       untrusted,
       mayLaunch,
       holdLaunch,
-      inTheirWorktree: place?.kind === 'here',
+      inTheirWorktree: place?.kind === 'here' || place?.kind === 'checkout',
       autoApproveCap: workerAutoApproveCap(this.judged(w)),
     });
     // Asked from a thread on a worktree: the work happens in that worktree
     // (adopted, so the run owns nothing), or in one of its own forked from
-    // the thread's branch. Otherwise the worker's own setting decides.
-    const runIn = place ? 'worktree' : this.effectiveRunIn(w);
+    // the thread's branch. Otherwise (and for `checkout`, which only names
+    // the checkout the worker already runs in) its own setting decides.
+    const runIn = place && place.kind !== 'checkout' ? 'worktree' : this.effectiveRunIn(w);
     const placed =
       place?.kind === 'here'
         ? { adoptWorktrees: placeAdoption(place, w.projectPath) }

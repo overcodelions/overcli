@@ -69,6 +69,7 @@ import {
   errandOutcomeNote,
   errandPlaceFor,
   isWritingItem,
+  worksInThreadCheckout,
   type WorktreeSnapshot,
   newlySettled,
   type ErrandItemLike,
@@ -641,7 +642,13 @@ interface StoreState {
   ): Promise<void>;
   /// `@worker:` from a thread: ask that worker, show its reply inline, and
   /// hand the reply to the thread's own agent on its next turn.
-  askWorker(conversationId: UUID, worker: { id: string; name: string }, question: string): Promise<void>;
+  /// `runsInCheckout`: the worker works in its project's checkout rather than
+  /// forking worktrees, so off a worktree it works in this thread's files.
+  askWorker(
+    conversationId: UUID,
+    worker: { id: string; name: string; projectPath?: string; runsInCheckout?: boolean },
+    question: string,
+  ): Promise<void>;
   /// A worker's batch changed. If it came from an `@worker:` ask, tell that
   /// thread's agent (once) about any of its work that finished or failed.
   noteWorkerErrandUpdate(o: { id: string; items: readonly ErrandItemLike[] }): void;
@@ -4088,10 +4095,10 @@ export const useStore = create<StoreState>((set, get) => ({
     // worktree is saved first so whatever starts has an Undo. If the save
     // fails, nothing starts on its own and each piece waits for Start (which
     // saves again, and won't start without one).
-    const place = errandPlaceFor(conv);
+    const place = errandPlaceFor(conv, { checkoutPath: findContainerPath(get(), conversationId), worker });
     let saved: WorktreeSnapshot | undefined;
     let holdLaunch = false;
-    if (place?.kind === 'here') {
+    if (worksInThreadCheckout(place)) {
       try {
         const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
         if (snap.ok) saved = snap.snapshot;

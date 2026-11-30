@@ -42,6 +42,7 @@ Still stuck? **Help → Report an Issue**.
 | <kbd>⌘K</kbd> | Command palette — chats, flows, projects, actions |
 | <kbd>⌘P</kbd> | Find a file in the project |
 | <kbd>⌘N</kbd> | New conversation |
+| <kbd>⌘W</kbd> | Close the sheet, file tab or conversation tab you're on (<kbd>⇧⌘W</kbd> closes the window) |
 | <kbd>⌘\</kbd> | Toggle sidebar |
 | <kbd>⌘J</kbd> | Show or hide the terminal |
 | <kbd>⌘,</kbd> | Settings |

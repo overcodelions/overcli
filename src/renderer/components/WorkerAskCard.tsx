@@ -8,7 +8,7 @@ import { useOrchestratorStore } from '../orchestratorStore';
 import { useFlowsStore } from '../flowsStore';
 import type { Orchestration, OrchestrationItem } from '@shared/flows/orchestration';
 import type { FlowRun } from '@shared/flows/schema';
-import { holdingWorker, isWritingItem, latestRestorePoint, type WorkerAsk } from '@shared/workerMentions';
+import { holdingWorker, isWritingItem, latestRestorePoint, worksInThreadCheckout, type WorkerAsk } from '@shared/workerMentions';
 import { Markdown } from './Markdown';
 import { WorkerAvatar } from './workers/WorkerAvatar';
 
@@ -59,10 +59,16 @@ export function WorkerAskCard({ conversationId, askId }: { conversationId: strin
         {ask.question && <span className="truncate min-w-0">“{ask.question}”</span>}
         {ask.place && (
           <span className="ml-auto pl-3 shrink-0 whitespace-nowrap">
-            {ask.place.kind === 'here' ? 'in this worktree · ' : 'on its own branch off '}
-            <code className="font-mono text-[11px] bg-card-strong rounded px-1">
-              {ask.place.kind === 'here' ? ask.place.branch : ask.place.baseBranch}
-            </code>
+            {ask.place.kind === 'checkout' ? (
+              'in this checkout'
+            ) : (
+              <>
+                {ask.place.kind === 'here' ? 'in this worktree · ' : 'on its own branch off '}
+                <code className="font-mono text-[11px] bg-card-strong rounded px-1">
+                  {ask.place.kind === 'here' ? ask.place.branch : ask.place.baseBranch}
+                </code>
+              </>
+            )}
           </span>
         )}
       </div>
@@ -209,13 +215,13 @@ function ErrandSection({
   };
   const candidateId = item.candidate.id;
   const writes = isWritingItem(item);
-  const here = ask.place?.kind === 'here' && writes;
+  const here = worksInThreadCheckout(ask.place) && writes;
   const start = () =>
     act(async () => {
       // Working here: save the worktree as it is right now, so Undo puts back
       // what you had when you pressed Start. No save, no start: running in
       // your checkout without a way back is the thing Undo exists to avoid.
-      if (here && ask.place?.kind === 'here') {
+      if (here && worksInThreadCheckout(ask.place)) {
         const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: ask.place.worktreePath });
         if (!snap.ok) return { ok: false as const, error: `${snap.error} Not started.` };
         const cur = findConversation(useStore.getState(), conversationId)?.workerAsks?.find((a) => a.id === ask.id);
@@ -230,7 +236,7 @@ function ErrandSection({
   const retry = () => act(() => window.overcli.invoke('orchestrator:retry', { id: batch.id, candidateId }));
   const undo = () => {
     const snapshot = ask.restorePoints?.[candidateId];
-    if (ask.place?.kind !== 'here' || !snapshot) return;
+    if (!worksInThreadCheckout(ask.place) || !snapshot) return;
     const cwd = ask.place.worktreePath;
     if (
       !window.confirm(
@@ -316,7 +322,7 @@ function ErrandSection({
               {took ? `${steps.length ? ' in ' : ''}${took}` : ''}
             </span>
           )}
-          {item.status === 'done' && item.branchName && ask.place?.kind !== 'here' && (
+          {item.status === 'done' && item.branchName && !worksInThreadCheckout(ask.place) && (
             <span>
               on <code className="font-mono">{item.branchName}</code>
             </span>
