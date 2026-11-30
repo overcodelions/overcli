@@ -5,8 +5,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 ## [Unreleased]
 
 ### Added
-- **Ask a worker from a chat thread.** Type `@worker:Name` in a thread to ask one of the project's workers. It answers in the thread from the thread's last few turns, and the thread's agent hears the reply on its next turn. Anything it proposes waits for your Start on its card, whatever its trust, and nothing from the thread goes into its memory.
-- **Choose where it works.** On a worktree, a worker you ask works in this worktree or on its own branch off it. In this worktree, the thread's agent waits while it changes files, and Undo puts the worktree back as it was when you pressed Start (refused if the branch changed or was rewritten since). On its own branch, Apply merges it into the branch it came from, on a clean tree, with the repo's hooks off. A saved worktree is kept under `refs/overcli/snapshots/` until it's used.
+- **Ask a worker from a chat thread.** Type `@worker:Name` in a thread to ask one of the project's workers. It answers in the thread from the thread's last few turns, and the thread's agent hears the reply on its next turn. What it proposes starts as it would if you'd asked at its desk, up to its trust, or waits for Start on its card; nobody else's ask starts work in your worktree, and nothing from the thread goes into its memory.
+- **Choose where it works.** On a worktree, a worker you ask works in this worktree or on its own branch off it. In this worktree, the thread's agent waits while it changes files, and the worktree is saved before any work starts (nothing starts there if it can't be), and Undo puts it back (refused if the branch changed or was rewritten since). On its own branch, Apply merges it into the branch it came from, on a clean tree, with the repo's hooks off. A saved worktree is kept under `refs/overcli/snapshots/` until it's used.
 
 ### Changed
 - **⌘W closes the tab you're on, not the window.** It closes the open sheet, the file tab when the editor has focus, or the conversation tab. ⇧⌘W closes the window, and the Window menu or a Dock click brings the main window back.
