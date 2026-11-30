@@ -63,7 +63,7 @@ import {
   placeholderName,
   shouldRetitle,
 } from '@shared/conversationTitle';
-import { appendContextNotice } from '@shared/contextNotices';
+import { appendContextNotice, wrapAgentContext } from '@shared/contextNotices';
 import {
   buildWorkerAskInstruction,
   errandOutcomeNote,
@@ -3819,7 +3819,9 @@ export const useStore = create<StoreState>((set, get) => ({
     // the practical way to surface mid-session workspace edits to the
     // agent without restarting the thread.
     if (conv.pendingContextUpdate) {
-      outgoingPrompt = `${conv.pendingContextUpdate}\n\n${outgoingPrompt}`;
+      // Tagged, so the bubble can show what went with the message rather
+      // than the notes themselves (visibleUserPrompt).
+      outgoingPrompt = wrapAgentContext(conv.pendingContextUpdate, outgoingPrompt);
     }
     if (conv.forkPreamble || conv.pendingContextUpdate) {
       mutateConversation(set, get, conversationId, (c) => ({
@@ -4096,17 +4098,9 @@ export const useStore = create<StoreState>((set, get) => ({
     // fails, nothing starts on its own and each piece waits for Start (which
     // saves again, and won't start without one).
     const place = errandPlaceFor(conv, { checkoutPath: findContainerPath(get(), conversationId), worker });
-    let saved: WorktreeSnapshot | undefined;
-    let holdLaunch = false;
-    if (worksInThreadCheckout(place)) {
-      try {
-        const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
-        if (snap.ok) saved = snap.snapshot;
-        else holdLaunch = true;
-      } catch {
-        holdLaunch = true;
-      }
-    }
+    // The card and the cleared box come first, so the click registers at
+    // once; the save (which walks the whole tree) runs after, still before
+    // the worker is asked.
     const ask: WorkerAsk = {
       id: uuid(),
       workerId: worker.id,
@@ -4121,6 +4115,17 @@ export const useStore = create<StoreState>((set, get) => ({
     useRunnersStore.getState().patchRunner(conversationId, (runner) => ({
       events: [...runner.events, ...workerAskEvents([ask])],
     }));
+    let saved: WorktreeSnapshot | undefined;
+    let holdLaunch = false;
+    if (worksInThreadCheckout(place)) {
+      try {
+        const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
+        if (snap.ok) saved = snap.snapshot;
+        else holdLaunch = true;
+      } catch {
+        holdLaunch = true;
+      }
+    }
     const patchAsk = (patch: Partial<WorkerAsk>) =>
       mutateConversation(set, get, conversationId, (c) => ({
         ...c,
@@ -4169,6 +4174,21 @@ export const useStore = create<StoreState>((set, get) => ({
         }
       } catch {
         // The work still runs; it just has no Undo.
+      }
+    }
+    // The answer itself can change files, outside any errand. If nothing
+    // started and the worktree moved on from the save while it answered,
+    // save it again now: Undo reverses just the difference between the two,
+    // so whatever else changes from here on is kept.
+    if (saved && worksInThreadCheckout(place) && !(res.result.queued > 0)) {
+      try {
+        const moved = await window.overcli.invoke('git:changedSinceSnapshot', { cwd: place.worktreePath, snapshot: saved });
+        if (moved.ok && moved.changed) {
+          const after = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
+          if (after.ok) patchAsk({ answerChange: { before: saved, after: after.snapshot } });
+        }
+      } catch {
+        // No Undo for the answer; the files are as it left them.
       }
     }
     // The thread's own agent sees the reply once, on its next turn.

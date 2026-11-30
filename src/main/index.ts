@@ -3241,6 +3241,12 @@ export function registerIpc(): void {
   // A worker's errand in a thread's worktree: save it first, put it back on
   // Undo, or bring in a worker's own branch.
   ipcMain.handle('git:snapshotWorktree', async (_e, { cwd }) => (await import('./worktreeSnapshot')).snapshotWorktree(cwd));
+  ipcMain.handle('git:changedSinceSnapshot', async (_e, { cwd, snapshot }) =>
+    (await import('./worktreeSnapshot')).changedSinceSnapshot(cwd, snapshot),
+  );
+  ipcMain.handle('git:revertSnapshotChange', async (_e, { cwd, before, after }) =>
+    (await import('./worktreeSnapshot')).revertSnapshotChange(cwd, before, after),
+  );
   ipcMain.handle('git:restoreWorktreeSnapshot', async (_e, { cwd, snapshot }) =>
     (await import('./worktreeSnapshot')).restoreWorktreeSnapshot(cwd, snapshot),
   );

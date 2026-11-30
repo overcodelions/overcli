@@ -8,17 +8,22 @@ import { useOrchestratorStore } from '../orchestratorStore';
 import { useFlowsStore } from '../flowsStore';
 import type { Orchestration, OrchestrationItem } from '@shared/flows/orchestration';
 import type { FlowRun } from '@shared/flows/schema';
-import { holdingWorker, isWritingItem, latestRestorePoint, worksInThreadCheckout, type WorkerAsk } from '@shared/workerMentions';
+import {
+  ASK_RESTORE_KEY,
+  formatWorkerMention,
+  holdingWorker,
+  isWritingItem,
+  latestRestorePoint,
+  worksInThreadCheckout,
+  type WorkerAsk,
+} from '@shared/workerMentions';
 import { Markdown } from './Markdown';
+import { openPathWithHighlight, useOpenFile } from '../openFile';
 import { WorkerAvatar } from './workers/WorkerAvatar';
 
 /// How long an ask can sit unanswered before the card stops promising a
 /// reply. The engine keeps going; the card just says where to look.
 const STALE_ASK_MS = 15 * 60_000;
-
-/// Replies longer than this fold to a few lines, so the work below stays in
-/// view. "Show all" opens them.
-const LONG_REPLY_CHARS = 320;
 
 /// A worker asked from this thread with `@worker:`, as one card: who was
 /// asked and where it works, its reply, and each piece of work it took on,
@@ -28,10 +33,73 @@ export function WorkerAskCard({ conversationId, askId }: { conversationId: strin
   const worker = useWorkersStore((s) => (ask ? s.workers[ask.workerId] : undefined));
   const batch = useOrchestratorStore((s) => (ask?.orchestrationId ? s.orchestrations[ask.orchestrationId] : undefined));
   const worktreePath = useStore((s) => findConversation(s, conversationId)?.worktreePath);
+  // File names in the reply open in the editor, as in the agent's replies:
+  // the worker answered from this thread's checkout, so its paths resolve here.
+  const openFile = useOpenFile();
+  const [answerNote, setAnswerNote] = useState<string | null>(null);
+  const [answerBusy, setAnswerBusy] = useState(false);
   if (!ask) return null;
+  // The answer itself changed files: Undo reverses just that change (the
+  // difference between the saves either side of the answer), keeping what
+  // anyone else changed since. Once only.
+  const answerChange = ask.answerChange;
+  const canUndoAnswer = !!answerChange && worksInThreadCheckout(ask.place) && !ask.undone?.includes(ASK_RESTORE_KEY);
+  const undoAnswer = async () => {
+    if (!answerChange || !worksInThreadCheckout(ask.place)) return;
+    if (
+      !window.confirm(
+        `Undo the changes ${ask.workerName} made while answering? Anything changed since, by you or the thread's agent, is kept. ` +
+          'If the same lines were changed again, nothing is undone.',
+      )
+    )
+      return;
+    setAnswerBusy(true);
+    try {
+      const res = await window.overcli.invoke('git:revertSnapshotChange', {
+        cwd: ask.place.worktreePath,
+        before: answerChange.before,
+        after: answerChange.after,
+      });
+      if (res.ok) {
+        const cur = findConversation(useStore.getState(), conversationId)?.workerAsks?.find((a) => a.id === ask.id);
+        useStore.getState().patchWorkerAsk(conversationId, ask.id, { undone: [...(cur?.undone ?? []), ASK_RESTORE_KEY] });
+        setAnswerNote('Put back.');
+      } else {
+        setAnswerNote(res.error);
+      }
+    } finally {
+      setAnswerBusy(false);
+    }
+  };
   const stale = ask.status === 'asking' && Date.now() - ask.askedAt > STALE_ASK_MS;
   // Focusing the desk only sets it up inside the Workers pane; the pane has
   // to be shown too. Through navigateToTab so Back returns here.
+  // A plain message goes to the thread's agent. Replying to the worker means
+  // starting the message with its mention: put that in the box and focus it.
+  // A follow-up in the same thread continues the worker's conversation.
+  const startReply = () => {
+    const mention = `${formatWorkerMention(ask.workerName)} `;
+    const s = useStore.getState();
+    const draft = s.conversationDrafts[conversationId] ?? '';
+    if (!draft.startsWith(mention)) s.setDraft(conversationId, mention + draft);
+    requestAnimationFrame(() => {
+      const boxes = document.querySelectorAll('textarea');
+      const el = boxes[boxes.length - 1];
+      if (el instanceof HTMLTextAreaElement) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  };
+  // One of the answers the worker offered: send it straight back to it.
+  const answerWith = (choice: string) =>
+    void useStore
+      .getState()
+      .askWorker(
+        conversationId,
+        { id: ask.workerId, name: ask.workerName, projectPath: worker?.projectPath, runsInCheckout: worker?.caps?.runIn === 'cwd' },
+        choice,
+      );
   const openDesk = () =>
     navigateToTab(
       () => {
@@ -85,7 +153,30 @@ export function WorkerAskCard({ conversationId, askId }: { conversationId: strin
             {ask.workerName} couldn't answer: {ask.error ?? 'something went wrong.'}
           </span>
         )}
-        {ask.status === 'answered' && <FoldingReply text={ask.reply?.trim() || `${ask.workerName} had nothing to add.`} />}
+        {ask.status === 'answered' && (
+          <Markdown
+            source={ask.reply?.trim() || `${ask.workerName} had nothing to add.`}
+            onOpenPath={(p) => openPathWithHighlight(p, openFile)}
+          />
+        )}
+        {/* The answers it offered, as whole-width options: they're often a
+            sentence each, which reads badly as a row of pills. */}
+        {ask.status === 'answered' && !!ask.choices?.length && (
+          <div className="mt-3 flex flex-col gap-1.5">
+            {ask.choices.map((choice) => (
+              <button
+                key={choice}
+                type="button"
+                onClick={() => answerWith(choice)}
+                title={`Send this to ${ask.workerName}`}
+                className="group flex items-center gap-2.5 w-full text-left rounded-lg border border-card-strong bg-surface px-3 py-1.5 text-[13px] text-ink hover:border-accent hover:bg-accent/5"
+              >
+                <span className="flex-1 min-w-0">{choice}</span>
+                <span aria-hidden className="text-ink-faint group-hover:text-accent">→</span>
+              </button>
+            ))}
+          </div>
+        )}
       </div>
 
       {batch &&
@@ -101,38 +192,37 @@ export function WorkerAskCard({ conversationId, askId }: { conversationId: strin
           />
         ))}
 
-      {!items.length && (ask.status === 'answered' || stale) && (
-        <div className="flex items-center justify-end gap-3.5 border-t border-card px-3.5 py-2 text-xs">
-          {!!ask.proposed && (
-            <span className="mr-auto text-ink-faint">
+      {(ask.status === 'answered' || ask.status === 'failed' || stale) && (
+        <div className="flex items-center gap-2 flex-wrap border-t border-card px-3.5 py-2">
+          {/* A plain message goes to the thread's agent; this starts one to the worker. */}
+          <button
+            type="button"
+            onClick={startReply}
+            className="inline-flex items-center gap-1.5 rounded-md border border-card-strong bg-surface-elevated px-2.5 py-1 text-xs font-medium text-ink hover:border-accent hover:text-accent"
+          >
+            <span aria-hidden>↩</span>
+            Reply to {ask.workerName}
+          </button>
+          {!items.length && !!ask.proposed && (
+            <span className="text-xs text-ink-faint">
               Proposed {ask.proposed} piece{ask.proposed === 1 ? '' : 's'} of work
               {ask.started ? ` · ${ask.started} started` : ''}
             </span>
           )}
-          <LinkButton onClick={openDesk}>Open on desk</LinkButton>
+          <span className="ml-auto flex items-center gap-3.5">
+            {answerChange && !ask.undone?.includes(ASK_RESTORE_KEY) && !answerNote && (
+              <span className="text-xs text-ink-faint">Changed files while answering</span>
+            )}
+            {answerNote && <span className="text-xs text-ink-faint">{answerNote}</span>}
+            {canUndoAnswer && (
+              <LinkButton onClick={() => void undoAnswer()} disabled={answerBusy}>
+                Undo its changes
+              </LinkButton>
+            )}
+            {!items.length && <LinkButton onClick={openDesk}>Open on desk</LinkButton>}
+          </span>
         </div>
       )}
-    </div>
-  );
-}
-
-/// A long reply folds to a few lines with a fade, so the errand below it
-/// stays on screen. Short replies show whole.
-function FoldingReply({ text }: { text: string }) {
-  const [open, setOpen] = useState(false);
-  const long = text.length > LONG_REPLY_CHARS || text.split('\n').length > 4;
-  if (!long) return <Markdown source={text} />;
-  return (
-    <div>
-      <div
-        className={open ? '' : 'max-h-[5.25rem] overflow-hidden'}
-        style={open ? undefined : { maskImage: 'linear-gradient(to bottom, black 55%, transparent)', WebkitMaskImage: 'linear-gradient(to bottom, black 55%, transparent)' }}
-      >
-        <Markdown source={text} />
-      </div>
-      <button type="button" onClick={() => setOpen(!open)} className="mt-1 text-xs text-accent hover:underline">
-        {open ? 'Show less' : 'Show all'}
-      </button>
     </div>
   );
 }

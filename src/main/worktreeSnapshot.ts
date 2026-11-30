@@ -13,7 +13,7 @@
 // synchronous git call freezes the app's main process.
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, rmdir } from 'node:fs/promises';
+import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -191,5 +191,73 @@ export async function mergeBranchInto(cwd: string, branch: string, expectBranch?
       }
     }
     return { ok: false, error: `Couldn't apply ${branch} cleanly, so nothing changed: ${error}` };
+  }
+}
+
+/// Whether the worktree has moved on from `snapshot`: new commits, or files
+/// (untracked included, ignored not) that differ. Reads through a scratch
+/// index, so nothing of the user's is touched.
+export async function changedSinceSnapshot(
+  cwd: string,
+  snapshot: Pick<WorktreeSnapshot, 'head' | 'commit'>,
+): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'overcli-snapshot-'));
+  try {
+    const head = (await git(cwd, ['rev-parse', 'HEAD'])).trim();
+    if (head !== snapshot.head) return { ok: true, changed: true };
+    const scratch = { GIT_INDEX_FILE: join(dir, 'index') };
+    await git(cwd, ['read-tree', head], scratch);
+    await git(cwd, ['add', '-A'], scratch);
+    const now = (await git(cwd, ['write-tree'], scratch)).trim();
+    const then = (await git(cwd, ['rev-parse', `${snapshot.commit}^{tree}`])).trim();
+    return { ok: true, changed: now !== then };
+  } catch (e) {
+    return { ok: false, error: gitError(e) };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+/// Undo only what changed between two saves of the same worktree (a worker's
+/// answer), leaving everything else as it is now: the change is reversed as
+/// a patch onto the current files, and onto the index too where it was
+/// staged. Refuses, touching nothing, when those lines were changed again
+/// since and reversing would clash.
+export async function revertSnapshotChange(
+  cwd: string,
+  before: Pick<WorktreeSnapshot, 'commit'>,
+  after: Pick<WorktreeSnapshot, 'commit'>,
+): Promise<{ ok: true; files: number } | { ok: false; error: string }> {
+  const dir = await mkdtemp(join(tmpdir(), 'overcli-revert-'));
+  const patch = join(dir, 'change.patch');
+  try {
+    await git(cwd, ['cat-file', '-e', `${before.commit}^{commit}`]);
+    await git(cwd, ['cat-file', '-e', `${after.commit}^{commit}`]);
+    const diff = await git(cwd, ['diff', '--binary', '--full-index', before.commit, after.commit]);
+    if (!diff.trim()) return { ok: true, files: 0 };
+    await writeFile(patch, diff);
+    if (!(await gitOk(cwd, ['apply', '-R', '--check', patch]))) {
+      return {
+        ok: false,
+        error: 'Those lines were changed again since, so undoing them would clash. Nothing was changed.',
+      };
+    }
+    // Staged too (a worker that ran `git add`): take it out of the index,
+    // file by file, wherever the index still holds that file's change. A
+    // file the worker never staged (a new untracked one) is left out, rather
+    // than failing the lot.
+    const files = (await git(cwd, ['diff', '--name-only', '-z', before.commit, after.commit])).split('\0').filter(Boolean);
+    for (const file of files) {
+      const one = ['apply', '-R', '--cached', `--include=${file}`];
+      if (await gitOk(cwd, [...one, '--check', patch])) await git(cwd, [...one, patch]);
+    }
+    await git(cwd, ['apply', '-R', patch]);
+    await gitOk(cwd, ['update-ref', '-d', snapshotRef(before.commit)]);
+    await gitOk(cwd, ['update-ref', '-d', snapshotRef(after.commit)]);
+    return { ok: true, files: (diff.match(/^diff --git /gm) ?? []).length };
+  } catch (e) {
+    return { ok: false, error: `Couldn't undo the change: ${gitError(e)}` };
+  } finally {
+    await rm(dir, { recursive: true, force: true });
   }
 }

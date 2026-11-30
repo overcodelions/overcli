@@ -72,6 +72,37 @@ export function trimContextNotices(
   return capped.length ? capped.join('\n\n') : undefined;
 }
 
+/// The queued notices travel in front of the user's message inside these
+/// tags, so the agent reads them as context and the user's bubble can show
+/// "sent with …" instead of the notes themselves.
+export const AGENT_CONTEXT_OPEN = '<context-for-agent>';
+export const AGENT_CONTEXT_CLOSE = '</context-for-agent>';
+
+export function wrapAgentContext(notes: string, message: string): string {
+  return `${AGENT_CONTEXT_OPEN}\n${notes.trim()}\n${AGENT_CONTEXT_CLOSE}\n\n${message}`;
+}
+
+/// A short name for one notice, from its bracketed header.
+function noticeLabel(header: string): string {
+  const asked = /^The user asked the worker "([^"]+)"/.exec(header);
+  if (asked) return `${asked[1]}'s reply`;
+  const settled = /^Work the worker "([^"]+)"/.exec(header);
+  if (settled) return `${settled[1]}'s finished work`;
+  return header;
+}
+
+/// The message with a leading context block taken off, and a label for each
+/// notice in it. Null when the text doesn't start with one.
+export function splitAgentContext(text: string): { labels: string[]; message: string } | null {
+  const start = text.trimStart();
+  if (!start.startsWith(AGENT_CONTEXT_OPEN)) return null;
+  const end = start.indexOf(AGENT_CONTEXT_CLOSE);
+  if (end < 0) return null;
+  const inner = start.slice(AGENT_CONTEXT_OPEN.length, end);
+  const labels = [...new Set([...inner.matchAll(/^\[([^\]\n]+)\]$/gm)].map((m) => noticeLabel(m[1])))];
+  return { labels, message: start.slice(end + AGENT_CONTEXT_CLOSE.length).trimStart() };
+}
+
 /// Append a fresh notice to whatever is already queued, keeping the result
 /// deduped and capped.
 export function appendContextNotice(

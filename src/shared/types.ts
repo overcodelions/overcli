@@ -3107,6 +3107,14 @@ export interface IPCInvokeMap {
   /// Save a worktree's full state before a worker works in it (see
   /// src/main/worktreeSnapshot.ts), put it back, or merge a branch into it.
   'git:snapshotWorktree': (args: { cwd: string }) => { ok: true; snapshot: WorktreeSnapshot } | { ok: false; error: string };
+  /// Whether the worktree has moved on from a save: new commits or files.
+  'git:changedSinceSnapshot': (args: { cwd: string; snapshot: WorktreeSnapshot }) =>
+    | { ok: true; changed: boolean }
+    | { ok: false; error: string };
+  /// Reverse only what changed between two saves, keeping everything since.
+  'git:revertSnapshotChange': (args: { cwd: string; before: WorktreeSnapshot; after: WorktreeSnapshot }) =>
+    | { ok: true; files: number }
+    | { ok: false; error: string };
   'git:restoreWorktreeSnapshot': (args: { cwd: string; snapshot: WorktreeSnapshot }) => { ok: true } | { ok: false; error: string };
   'git:mergeBranchInto': (args: { cwd: string; branch: string; expectBranch?: string }) => { ok: true } | { ok: false; error: string };
   /// Everything in the worker's own directory, newest first. Deliverables the

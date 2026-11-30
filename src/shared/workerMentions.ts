@@ -46,6 +46,10 @@ export interface WorkerAsk {
   restorePoints?: Record<string, WorktreeSnapshot>;
   /// Items already undone. Undo is once.
   undone?: string[];
+  /// The worktree just before the ask and just after the answer, when the
+  /// answer itself changed files. Undo reverses only the difference, so
+  /// whatever else changed since (the thread's agent, you) is kept.
+  answerChange?: { before: WorktreeSnapshot; after: WorktreeSnapshot };
 }
 
 /// Where a worker asked from a thread does its work. Only offered when the
@@ -81,6 +85,11 @@ export interface WorktreeSnapshot {
   branch?: string;
   takenAt: number;
 }
+
+/// The key in `restorePoints` for the answer itself: a worker's answer turn
+/// can change files too, outside any errand. It sits beside the candidate
+/// ids and follows the same newest-only, once-only Undo rule.
+export const ASK_RESTORE_KEY = '__answer';
 
 /// The one restore point in a thread that Undo may use: the newest unused
 /// one. Putting back an older one would also throw away whatever ran after
