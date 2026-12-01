@@ -15,6 +15,8 @@
 // unless the person picks one. No web fonts — the CSP allows nothing off the
 // box — so the serif is whichever good one the OS has.
 
+import { PORTRAIT_TINTS } from '../shared/flows/avatars';
+
 /// overgo's mark for small places — the tab, the sidebar — served at
 /// /icon.svg: overcli's overline with an arrow under it in place of the
 /// chevron, so the org product reads as one family with the app. The sidebar
@@ -3268,12 +3270,16 @@ export const CONSOLE_JS = String.raw`
   function initials(name) { var p = String(name || '?').trim().split(/\s+/); return ((p[0] || '?')[0] + (p.length > 1 ? p[p.length - 1][0] : '')).toUpperCase(); }
   // FNV-1a, so ids that differ in a few characters still land far apart.
   function hue(s) { var x = 2166136261; for (var i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619); } return (x >>> 0) % 360; }
-  // A picture sits on a pale tint of its owner's colour: the portraits are
-  // see-through, so the colour still tells two faces apart.
-  function picTint(seed, name) { return 'hsl(' + hue(seed + name) + ' 50% 74%)'; }
+  // A portrait sits on its own colour, picked to complement it (the same
+  // table as the desktop: PORTRAIT_TINTS in src/shared/flows/avatars.ts).
+  // Any other picture, and initials, sit on a colour from its owner's id
+  // alone, so renaming a worker doesn't change it.
+  var PORTRAIT_TINT = ${JSON.stringify(PORTRAIT_TINTS)};
+  function portraitTintOf(url) { var m = /\/overcli-avatars@v\d+\/dist\/(?:128|512)\/([a-z0-9-]+)\.(?:png|webp)$/.exec(url || ''); return m ? PORTRAIT_TINT[m[1]] : undefined; }
+  function picTint(seed, url) { return portraitTintOf(url) || 'hsl(' + hue(seed) + ' 50% 74%)'; }
   function avatar(seed, name, size) {
-    if (PICTURES[seed]) return h('span', { class: 'avatar pic ' + (size || 'm'), 'data-face': seed, style: 'background:' + picTint(seed, name), 'aria-hidden': 'true' }, h('img', { src: PICTURES[seed], alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }));
-    return h('span', { class: 'avatar ' + (size || 'm'), 'data-face': seed, style: 'background:hsl(' + hue(seed + name) + ' 42% 40%)', text: initials(name), 'aria-hidden': 'true' });
+    if (PICTURES[seed]) return h('span', { class: 'avatar pic ' + (size || 'm'), 'data-face': seed, style: 'background:' + picTint(seed, PICTURES[seed]), 'aria-hidden': 'true' }, h('img', { src: PICTURES[seed], alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }));
+    return h('span', { class: 'avatar ' + (size || 'm'), 'data-face': seed, style: 'background:hsl(' + hue(seed) + ' 42% 40%)', text: initials(name), 'aria-hidden': 'true' });
   }
   /// A team's face: its own picture when it has one, else up to four of its
   /// members fanned like a hand of cards, the first in the middle and in
@@ -3290,7 +3296,7 @@ export const CONSOLE_JS = String.raw`
       var slot = FAN_SLOTS[n][i], id = m.workerId || m.name, pic = PICTURES[id];
       fan.appendChild(h('span', {
         class: 'fcard' + (m.state === 'working' ? ' working' : ''),
-        style: '--r:' + FAN_ANGLES[n][slot] + 'deg;--i:' + (slot - (n - 1) / 2) + ';z-index:' + (10 - i) + ';background:' + (pic ? picTint(id, m.name) : 'hsl(' + hue(id + m.name) + ' 42% 40%)'),
+        style: '--r:' + FAN_ANGLES[n][slot] + 'deg;--i:' + (slot - (n - 1) / 2) + ';z-index:' + (10 - i) + ';background:' + (pic ? picTint(id, pic) : 'hsl(' + hue(id) + ' 42% 40%)'),
       }, pic ? h('img', { src: pic, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }) : initials(m.name)));
     });
     if (all.length > n) fan.appendChild(h('span', { class: 'fmore', text: '+' + (all.length - n) }));
@@ -15719,7 +15725,8 @@ export const CONSOLE_JS = String.raw`
       // Skin tones are Fluent's; the portraits and drawn pictures have their own.
       tones.style.display = kind === 'fluent' ? '' : 'none';
       grid.className = 'picgrid' + (kind === 'portraits' ? ' portraits' : '');
-      grid.style.setProperty('--tint', picTint(who.id, who.name));
+      // Each choice shows on its own colour (below), not all on this worker's.
+      grid.style.removeProperty('--tint');
       if (!more) grid.replaceChildren(thinking(kind === 'drawn' ? 'Drawing some…' : 'Looking…'));
       api('GET', '/api/avatars?' + (kind === 'portraits' ? 'kind=portraits' : kind === 'drawn' ?'kind=drawn' + (group ? '&group=' + encodeURIComponent(group) : '') : 'q=' + encodeURIComponent(q.value.trim()) + (tone ? '&tone=' + tone : ''))).then(function (x) {
         if (mine !== asked) return;
@@ -15728,7 +15735,7 @@ export const CONSOLE_JS = String.raw`
         if (!x.choices.length) { grid.replaceChildren(h('p', { class: 'muted', style: 'margin:0;grid-column:1/-1', text: 'Nothing called that. Try one word: owl, robot, chart, judge.' })); return; }
         var pics = x.choices.map(function (c) {
           var b = h('button', { type: 'button', title: c.style, 'aria-pressed': c.url === who.avatarUrl ? 'true' : 'false', 'aria-label': 'Use ' + c.style.replace(/-/g, ' '), onclick: function () { save(c.url); } },
-            h('img', { src: c.preview || c.url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer' }));
+            h('img', { src: c.preview || c.url, alt: '', loading: 'lazy', referrerpolicy: 'no-referrer', style: '--tint:' + picTint(who.id, c.url) }));
           b._url = c.url;
           return b;
         });

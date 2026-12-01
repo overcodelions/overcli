@@ -2,7 +2,7 @@
 // main (orgPictures.ts) and shown as a data: URL, since the window takes no
 // remote images. Picking saves the 512px PNG link, which Slack can show too.
 
-import { PORTRAITS, PORTRAIT_GROUPS, portraitLink, portraitOf, portraitPreview } from '@shared/flows/avatars';
+import { PORTRAITS, PORTRAIT_GROUPS, PORTRAIT_TINTS, portraitLink, portraitOf, portraitPreview } from '@shared/flows/avatars';
 import { usePicture } from './org/orgTabStore';
 
 export function PortraitPicker({
@@ -57,7 +57,8 @@ function PortraitButton({ id, label, tint, pressed, disabled, onClick }: { id: s
         'relative aspect-square overflow-hidden rounded-full transition-transform hover:scale-105 disabled:opacity-50 ' +
         (pressed ? 'ring-2 ring-accent ring-offset-2 ring-offset-[var(--c-card-bg)]' : '')
       }
-      style={{ background: `color-mix(in srgb, ${tint} 28%, var(--c-card-bg))` }}
+      // Each face on its own colour, as it will look once picked.
+      style={{ background: PORTRAIT_TINTS[id] ?? `color-mix(in srgb, ${tint} 28%, var(--c-card-bg))` }}
     >
       {src && <img src={src} alt="" className="h-full w-full object-cover" draggable={false} />}
     </button>

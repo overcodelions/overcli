@@ -108,6 +108,22 @@ export function portraitOf(url: string | undefined): string | null {
   return id && PORTRAITS.some((p) => p.id === id) ? id : null;
 }
 
+/// The colour each portrait sits on, everywhere it's shown (the desktop, the
+/// console, its picker): generated from the portraits themselves by
+/// scripts/portrait-tints.py (`npm run portraits:tints`), so a new portrait
+/// gets one by running it. avatars.tints.test fails if one is missing.
+export { PORTRAIT_TINTS } from './portraitTints';
+import { PORTRAIT_TINTS } from './portraitTints';
+
+const PORTRAIT_ANY_SIZE = /\/overcli-avatars@v\d+\/dist\/(?:128|512)\/([a-z0-9-]+)\.(?:png|webp)$/;
+
+/// The colour a picture sits on when it's one of the portraits (either size),
+/// or undefined for any other picture: those sit on their worker's colour.
+export function portraitTint(url: string | undefined): string | undefined {
+  const id = url ? PORTRAIT_ANY_SIZE.exec(url)?.[1] : undefined;
+  return id ? PORTRAIT_TINTS[id] : undefined;
+}
+
 /// Every portrait, for the picker: the saved PNG, its small preview, and its
 /// group, which the picker labels.
 export function portraitChoices(): Array<DrawnChoice & { group: PortraitGroup }> {
@@ -129,11 +145,20 @@ export function defaultWorkerPicture(seed: string): string {
 /// The dark tile a drawn picture sits on in Slack, close to the console's own.
 export const SLACK_ICON_BACKGROUND = '1f2430';
 
+/// Slack's own copy of each portrait: cropped to the face, since Slack shows
+/// an icon small, and on its colour, since Slack can't draw one behind a
+/// see-through picture. Made by scripts/portrait-tints.py (`--slack`) into the
+/// avatars repo's dist/slack, and served from the tag that first has them.
+const SLACK_PORTRAIT_BASE = 'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v4/dist/slack';
+
 /// A picture as Slack should fetch it: Slack shows a see-through picture on
-/// white, so a DiceBear one is asked for on the dark tile. One that already
-/// has a colour (initials), or comes from anywhere else, stays as it is.
+/// white, so a portrait goes as its Slack copy and a DiceBear one is asked
+/// for on the dark tile. One that already has a colour (initials), or comes
+/// from anywhere else, stays as it is.
 /// Done when posting, so what's saved and shown in the console doesn't change.
 export function slackIcon(url: string): string {
+  const portrait = portraitOf(url);
+  if (portrait) return `${SLACK_PORTRAIT_BASE}/${portrait}.png`;
   let u: URL;
   try {
     u = new URL(url);

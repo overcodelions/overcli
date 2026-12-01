@@ -23,7 +23,7 @@ import { useMemo } from 'react';
 
 import { useWorkersStore } from '../../workersStore';
 import type { Worker, WorkerTrustLevel } from '@shared/flows/worker';
-import { portraitOf, portraitPreview } from '@shared/flows/avatars';
+import { portraitOf, portraitPreview, portraitTint } from '@shared/flows/avatars';
 import { usePicture } from './org/orgTabStore';
 import { TRUST_LABEL } from './WorkerRowParts';
 import { workerColorFor, workerColorMap } from './workerPalette';
@@ -73,6 +73,9 @@ export function WorkerAvatar({
   const portrait = portraitOf(worker.avatarUrl);
   const pictureUrl = size === 'xs' ? undefined : portrait && size !== 'lg' ? portraitPreview(portrait) : worker.avatarUrl;
   const picture = usePicture(pictureUrl);
+  // A portrait sits on its own colour, picked to complement it (as in the
+  // console); the ring keeps the worker's colour, which is who it is.
+  const ground = picture && portrait ? portraitTint(worker.avatarUrl) : undefined;
 
   return (
     <span
@@ -93,7 +96,7 @@ export function WorkerAvatar({
           // is not filled in, the way a chair is still someone's chair.
           background: paused
             ? 'transparent'
-            : `color-mix(in srgb, ${tint} ${picture ? 32 : 22}%, var(--c-card-bg))`,
+            : ground ?? `color-mix(in srgb, ${tint} ${picture ? 32 : 22}%, var(--c-card-bg))`,
           color: paused ? `color-mix(in srgb, ${tint} 55%, var(--c-ink-faint))` : tint,
           ...ringStyle(worker.trust, tint, dim.ring, paused),
         }}
