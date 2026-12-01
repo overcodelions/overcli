@@ -16226,7 +16226,7 @@ export const CONSOLE_JS = String.raw`
   }
   /// 7 days, 30 days or all time, for the Workers and Slack reports.
   function reportRange(days) {
-    return h('div', { class: 'seg', role: 'group', 'aria-label': 'Window' }, [[7, '7 days'], [30, '30 days'], [0, 'All time']].map(function (o) {
+    return h('div', { class: 'seg', role: 'group', 'aria-label': 'Window' }, [[7, '7 days'], [30, '30 days'], ['month', 'This month'], [0, 'All time']].map(function (o) {
       return h('button', { 'aria-pressed': days === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.reportDays = o[0]; pressSeg(e.currentTarget); reportsRedraw(); } });
     }));
   }
@@ -16655,7 +16655,8 @@ export const CONSOLE_JS = String.raw`
   function reportPage() {
     var days = state.reportDays == null ? 30 : state.reportDays;
     if (state.reportView === 'spend') return viewSpend();
-    if (state.reportView === 'slack') return viewSlackReport(days);
+    // Slack counts whole days back from today: this month is the date's worth.
+    if (state.reportView === 'slack') return viewSlackReport(days === 'month' ? new Date().getDate() : days, days);
     // Built at once, its rows filled as they load; handed back like the rest.
     if (state.reportView === 'watching') return Promise.resolve(viewWatching());
     return api('GET', '/api/report?days=' + days).then(function (r) {
@@ -16698,7 +16699,7 @@ export const CONSOLE_JS = String.raw`
       var daily = rep.daily || [];
       var span = days && daily.length ? shortDay(daily[0].day) + ' – ' + shortDay(daily[daily.length - 1].day) : 'All time';
       var exportBtn = h('button', { class: 'btn small', onclick: function () {
-        var a = h('a', { href: URL.createObjectURL(new Blob([reportCsv(sorted())], { type: 'text/csv' })), download: 'worker-report-' + (days || 'all') + 'd.csv' });
+        var a = h('a', { href: URL.createObjectURL(new Blob([reportCsv(sorted())], { type: 'text/csv' })), download: 'worker-report-' + (days === 'month' ? 'this-month' : (days || 'all') + 'd') + '.csv' });
         document.body.appendChild(a); a.click(); a.remove();
       } }, 'Export CSV');
 
@@ -16709,7 +16710,7 @@ export const CONSOLE_JS = String.raw`
         var diff = savedMin - priorMin;
         savedDelta = h('span', { class: 'rp-hero-delta' },
           Math.abs(diff) < 1 ? h('span', { class: 'rp-delta', text: 'Same as' }) : h('span', { class: 'rp-delta ' + (diff > 0 ? 'good' : 'warm'), text: (diff > 0 ? '▲ ' : '▼ ') + savedShort(Math.abs(diff)).slice(1) }),
-          h('span', { class: 'faint', text: ' vs prior ' + plural(days, 'day', 'days') }));
+          h('span', { class: 'faint', text: days === 'month' ? ' vs last month to date' : ' vs prior ' + plural(days, 'day', 'days') }));
       }
       var kv = function (k, v) { return h('div', { class: 'rp-kv' }, h('span', { text: k }), h('b', { text: v })); };
       var hero = h('section', { class: 'sec rp-hero', 'aria-label': 'Estimated time saved' },
@@ -16795,9 +16796,9 @@ export const CONSOLE_JS = String.raw`
   /// Who asks overgo what in Slack, for an org of any size: the totals and
   /// what came of them, by day, then everyone who asked, searched, sorted
   /// and paged on the server. An admin sees everyone; anyone else, themself.
-  function viewSlackReport(days) {
+  function viewSlackReport(days, picked) {
     var admin = !!(state.me && state.me.admin);
-    var seg = h('div', { class: 'page-actions' }, reportSwitch(), reportRange(days));
+    var seg = h('div', { class: 'page-actions' }, reportSwitch(), reportRange(picked == null ? days : picked));
     var sub = admin ? 'Who asks overgo what in Slack, and what came of it.' : 'What you have asked overgo in Slack.';
     return api('GET', '/api/slack/stats?days=' + days + '&limit=0').then(function (r) {
       if (r.ok === false) return [head('Reports', sub, seg, 'Workspace'), emptyState('No Slack report.', r.error)];

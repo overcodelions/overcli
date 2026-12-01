@@ -1843,10 +1843,12 @@ export class OrgService {
   /// narrowed to the workers the caller can see. Totals and the day-by-day
   /// are re-added from the visible rows only, so a hidden worker's cost never
   /// shows up in a number the caller can read.
-  report(caller: OrgCaller, days: number): Result<{ report: OrgReport; savedMultiplier: number; saved: ReportSaved; prior?: ReportPrior }> {
+  report(caller: OrgCaller, days: number | 'month'): Result<{ report: OrgReport; savedMultiplier: number; saved: ReportSaved; prior?: ReportPrior }> {
     if (!this.deps.report) return { ok: false, error: 'Reports are not available on this server.' };
-    const span = Number.isFinite(days) ? days : 30;
-    if (!REPORT_WINDOWS.has(span)) return { ok: false, error: 'Pick 7 days, 30 days or all time (0).' };
+    const month = days === 'month';
+    // This month: from the 1st, so as many whole days as the date says.
+    const span = month ? new Date(this.now()).getDate() : Number.isFinite(days) ? days : 30;
+    if (!month && !REPORT_WINDOWS.has(span)) return { ok: false, error: 'Pick 7 days, 30 days, this month or all time (0).' };
     // Whole local days, as the desktop counts them: "30 days" is today and
     // the 29 before it, not the instant 30×24h ago.
     let sinceMs = 0;
@@ -1860,16 +1862,28 @@ export class OrgService {
     const prs = new Map<UUID, number>();
     // Runs that opened a pull request, with their agent time, for time saved.
     const prRuns: Array<{ workerId: UUID; ms: number }> = [];
-    // The window before, the same length: what "vs prior" compares against.
-    const priorSince = span > 0 ? (() => {
+    // What "vs prior" compares against: the window before, the same length.
+    // For this month, last month to the same date (Dec 1–10 against Nov
+    // 1–10), so a month-to-date isn't measured against a whole month.
+    let priorSince = 0;
+    let priorUntil = sinceMs;
+    if (span > 0) {
       const d = new Date(sinceMs);
-      d.setDate(d.getDate() - span);
-      return d.getTime();
-    })() : 0;
+      if (month) {
+        d.setMonth(d.getMonth() - 1);
+        priorSince = d.getTime();
+        const end = new Date(priorSince);
+        end.setDate(end.getDate() + span);
+        priorUntil = Math.min(end.getTime(), sinceMs);
+      } else {
+        d.setDate(d.getDate() - span);
+        priorSince = d.getTime();
+      }
+    }
     const priorPrRuns: Array<{ workerId: UUID; ms: number; opened: number }> = [];
     for (const r of this.prRuns()) {
       if (r.at < sinceMs) {
-        if (span > 0 && r.at >= priorSince) priorPrRuns.push(r);
+        if (span > 0 && r.at >= priorSince && r.at < priorUntil) priorPrRuns.push(r);
         continue;
       }
       prs.set(r.workerId, (prs.get(r.workerId) ?? 0) + r.opened);
@@ -1922,12 +1936,12 @@ export class OrgService {
     let prior: ReportPrior | undefined;
     if (span > 0) {
       const both = this.deps.report(priorSince);
-      const firstDay = reportDayKey(sinceMs);
-      prior = { sinceMs: priorSince, untilMs: sinceMs, itemsDone: 0, costUSD: 0, workedMs: 0, tokens: 0, pullRequests: 0, savedMs: 0 };
+      const endDay = reportDayKey(priorUntil);
+      prior = { sinceMs: priorSince, untilMs: priorUntil, itemsDone: 0, costUSD: 0, workedMs: 0, tokens: 0, pullRequests: 0, savedMs: 0 };
       for (const row of both.byWorker) {
         if (!shown.has(row.workerId)) continue;
         for (const d of row.daily) {
-          if (d.day >= firstDay) continue;
+          if (d.day >= endDay) continue;
           prior.itemsDone += d.itemsDone;
           prior.costUSD += d.costUSD;
           prior.workedMs += d.workedMs;

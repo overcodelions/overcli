@@ -1733,7 +1733,7 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     { method: 'GET', path: /^\/api\/workers$/, handle: (c) => org.listWorkers(c) },
     { method: 'GET', path: /^\/api\/workers\/([^/]+)$/, handle: (c, _b, [id]) => org.getWorker(c, decodeURIComponent(id)) },
     { method: 'GET', path: /^\/api\/chart$/, handle: (c) => org.orgChart(c) },
-    { method: 'GET', path: /^\/api\/report$/, handle: (c, _b, _p, url) => org.report(c, Number(url.searchParams.get('days') ?? 30)) },
+    { method: 'GET', path: /^\/api\/report$/, handle: (c, _b, _p, url) => org.report(c, url.searchParams.get('days') === 'month' ? 'month' : Number(url.searchParams.get('days') ?? 30)) },
     { method: 'GET', path: /^\/api\/waiting$/, handle: (c) => org.listWaiting(c) },
     { method: 'GET', path: /^\/api\/hires$/, handle: (c) => org.listHires(c) },
     { method: 'POST', path: /^\/api\/answer$/, handle: (c, b) => org.answer(c, str(b.runId), str(b.answer)) },
