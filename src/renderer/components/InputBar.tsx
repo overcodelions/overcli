@@ -9,9 +9,8 @@ import { useConversation, useConversationRoot, useSlashCommands } from '../hooks
 import { projectPathsForConversation, serviceWorkspaceIdsForConversation } from '../conversationLookup';
 import { useEffect, useMemo } from 'react';
 import { useWorkersStore } from '../workersStore';
-import { useOrchestratorStore } from '../orchestratorStore';
-import { holdingWorker, parseWorkerMention, runHoldingCheckout, workersInScope } from '@shared/workerMentions';
-import { useFlowsStore } from '../flowsStore';
+import { parseWorkerMention, workersInScope } from '@shared/workerMentions';
+import { useCheckoutHolder } from '../checkoutHolder';
 
 export function InputBar({ conversationId }: { conversationId: UUID }) {
   const send = useStore((s) => s.send);
@@ -45,17 +44,10 @@ export function InputBar({ conversationId }: { conversationId: UUID }) {
   const onWorktree = !!conv?.worktreePath && !!conv?.branchName;
   const showPlace = onWorktree && draft.includes('@worker:');
   const place = conv?.workerPlace ?? 'here';
-  // A worker changing this worktree holds the thread's agent until it's done.
-  const batches = useOrchestratorStore((s) => s.orchestrations);
-  // …and so does any worker run changing files in this thread's checkout,
-  // however it was started: a desk run, a schedule, Slack.
-  const flowRuns = useFlowsStore((s) => s.runs);
-  const holder = useMemo(() => {
-    const asked = holdingWorker(conv?.workerAsks, batches);
-    if (asked) return asked;
-    const workerId = runHoldingCheckout(Object.values(flowRuns), rootPath);
-    return workerId ? workers[workerId]?.name ?? 'A worker' : null;
-  }, [conv?.workerAsks, batches, flowRuns, rootPath, workers]);
+  // A worker changing this worktree holds the thread's agent until it's
+  // done, and so does any worker run changing files in this thread's
+  // checkout, however it was started: a desk run, a schedule, Slack.
+  const holder = useCheckoutHolder(conversationId);
   const slashCommands = useSlashCommands(conv?.primaryBackend, conversationId);
   const hasSlash = slashCommands.length > 0;
   // `/chrome <prose>` never reaches the model — rewrite it, or offer the

@@ -25,6 +25,15 @@ enforces the same policy.
 
 The full development loop runs the Vite renderer, the main-process TypeScript compiler, and Electron concurrently. See the [README](README.md#development) for the script reference.
 
+### Regenerating portrait colours
+
+`npm run portraits:tints` is only needed after adding worker portraits. It is not part of the build or the tests, and it needs two things `npm install` doesn't give you:
+
+- a checkout of [overcli-avatars](https://github.com/overcodelions/overcli-avatars) beside this repo (`../overcli-avatars`), built so its `dist/` holds the portraits;
+- Python 3 with [Pillow](https://pypi.org/project/pillow/) (`python3 -m pip install pillow`).
+
+It rewrites `src/shared/flows/portraitTints.ts` and writes Slack's copies into the avatars checkout's `dist/slack`. Commit the first here; the second goes out with the avatars repo's next tag. `scripts/portrait-tints.py` has the details.
+
 ## Before opening a PR
 
 ```bash

@@ -3686,6 +3686,27 @@ describe('where a worker runs', () => {
   it('reads in place anywhere when the worker says it only reads', async () => {
     expect(await errandRunIn({ flowIds: ['solve-ticket'], writesCode: false }, { flowsFor: solveTicket })).toBe('cwd');
   });
+
+  it('marks its work as only reading when none of its flows changes code, and every one of them could be read', async () => {
+    const marked = async (over: Partial<Worker>, flowsFor?: WorkerEngineDeps['flowsFor']) => {
+      const h = makeHarness({ seed: [seedWorker(over)], ...(flowsFor ? { flowsFor } : {}) });
+      h.engine.start();
+      await h.engine.runErrand('worker-1', 'Look into it.');
+      return (h.parked[0].origin as { onlyReads?: boolean }).onlyReads;
+    };
+    expect(await marked({ flowIds: ['look-up'] }, readsOnly)).toBe(true);
+    // A custom step with Edit and Bash still has no code-changing role: a judgment from roles, not a lock.
+    expect(await marked({ flowIds: ['my-review'] }, custom)).toBe(true);
+    expect(await marked({ flowIds: ['solve-ticket'] }, solveTicket)).toBeUndefined();
+    // One reading flow and one that changes code: it changes code.
+    expect(await marked({ flowIds: ['look-up', 'solve-ticket'] }, (ids) => ids.flatMap((id) => (id === 'look-up' ? readsOnly!([id]) : solveTicket!([id]))))).toBeUndefined();
+    // What can't be seen isn't taken for reading: a flow that no longer resolves, or no flows at all.
+    expect(await marked({ flowIds: ['look-up', 'gone'] }, (ids) => readsOnly!(ids.filter((id) => id !== 'gone')))).toBeUndefined();
+    expect(await marked({ flowIds: ['look-up'] })).toBeUndefined();
+    // Said outright on the worker wins, either way.
+    expect(await marked({ flowIds: ['solve-ticket'], writesCode: false }, solveTicket)).toBe(true);
+    expect(await marked({ flowIds: ['look-up'], writesCode: true }, readsOnly)).toBeUndefined();
+  });
 });
 
 describe('multi-flow routing', () => {

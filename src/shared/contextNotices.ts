@@ -16,6 +16,8 @@
 // We therefore dedupe (newest copy of a repeated notice wins) and keep only
 // the most recent few.
 
+import { neutralizeTag } from './inertTags';
+
 /// Notices are joined with a blank line, and each one opens with a bracketed
 /// label on its own line (`[Workspace context update]`, `[Workspace agent
 /// update]`). Splitting on that header rather than on the blank line matters:
@@ -75,11 +77,16 @@ export function trimContextNotices(
 /// The queued notices travel in front of the user's message inside these
 /// tags, so the agent reads them as context and the user's bubble can show
 /// "sent with …" instead of the notes themselves.
-export const AGENT_CONTEXT_OPEN = '<context-for-agent>';
-export const AGENT_CONTEXT_CLOSE = '</context-for-agent>';
+const AGENT_CONTEXT_TAG = 'context-for-agent';
+export const AGENT_CONTEXT_OPEN = `<${AGENT_CONTEXT_TAG}>`;
+export const AGENT_CONTEXT_CLOSE = `</${AGENT_CONTEXT_TAG}>`;
 
+/// The notes hold text nobody here wrote (a worker's reply, which can quote
+/// anything it read), so the block's own tag is made inert inside them: a
+/// planted closing tag would end the block early, and the rest of the reply
+/// would reach the agent, and show in the bubble, as the person's message.
 export function wrapAgentContext(notes: string, message: string): string {
-  return `${AGENT_CONTEXT_OPEN}\n${notes.trim()}\n${AGENT_CONTEXT_CLOSE}\n\n${message}`;
+  return `${AGENT_CONTEXT_OPEN}\n${neutralizeTag(notes.trim(), AGENT_CONTEXT_TAG)}\n${AGENT_CONTEXT_CLOSE}\n\n${message}`;
 }
 
 /// A short name for one notice, from its bracketed header.

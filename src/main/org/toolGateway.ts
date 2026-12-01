@@ -147,8 +147,8 @@ const PR_EDIT_TOOL = {
   name: 'update_pull_request',
   description:
     'Change the title and/or description of an open pull request, through the server, when what it says no longer matches the branch. ' +
-    'Only on a pull request from a branch this server pushed, in one of your repos; you never need a token. Name it by its number (or link), or by its branch. ' +
-    'Write the whole new description: it replaces the old one.',
+    'Only on a pull request from a branch this server pushed for you, in one of your repos; you never need a token. Name it by its number (or link), or by its branch. ' +
+    'Write the whole new description: it replaces the old one. Its risk tier (a title tag, a label, the risk note) is set by the server and stays as it is.',
   inputSchema: {
     type: 'object',
     properties: {

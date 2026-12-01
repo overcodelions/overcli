@@ -1634,6 +1634,20 @@ export class WorkerEngine {
     return isCodingWorker(w, this.deps.flowsFor?.(w.flowIds));
   }
 
+  /// Whether its work only reads code, for a thread sharing its checkout:
+  /// such a worker's runs don't make the thread wait (FlowRun.onlyReads).
+  /// Said outright on the worker, or read off its flows: none has a step
+  /// whose job is changing code. Stricter than `writesCode` about what it
+  /// can't see: a worker with no flow, or one of whose flows can't be read,
+  /// is not known to only read, and holds the checkout like any other.
+  /// It is a judgment from the steps' roles, not a lock on what they do.
+  onlyReads(w: Worker): boolean {
+    if (w.writesCode !== undefined) return !w.writesCode;
+    const flows = this.deps.flowsFor?.(w.flowIds);
+    if (!flows || !w.flowIds.length || flows.length < w.flowIds.length) return false;
+    return !isCodingWorker(w, flows);
+  }
+
   /// The worker with that judgment written on it, for the shared helpers
   /// that can't read its flows (workerOrigin, workerAutoApproveCap): one
   /// answer to "does it change code", wherever it is asked.
@@ -1690,9 +1704,14 @@ export class WorkerEngine {
   /// typed this ask, which is that approval already: a manager who gave a
   /// worker a tool, asked it to use it, and saw every run refuse it, had no
   /// way through but a flow edit.
-  roleOrigin(w: Worker, managerAsked = false): { roleTools?: string[]; roleToolsAlways?: boolean } {
+  /// And whether its work only reads (`onlyReads`), which every batch of a
+  /// worker's carries the same way.
+  roleOrigin(w: Worker, managerAsked = false): { roleTools?: string[]; roleToolsAlways?: boolean; onlyReads?: boolean } {
     const roleTools = workerRunTools(this.deps.roleTools?.(w) ?? [], w.mcpServers);
-    return roleTools.length ? { roleTools, ...(w.caps.roleToolsAlways || managerAsked ? { roleToolsAlways: true } : {}) } : {};
+    return {
+      ...(roleTools.length ? { roleTools, ...(w.caps.roleToolsAlways || managerAsked ? { roleToolsAlways: true } : {}) } : {}),
+      ...(this.onlyReads(w) ? { onlyReads: true } : {}),
+    };
   }
 
   /// The planning turn this worker is in, if any: since when, and for what.
@@ -2631,7 +2650,11 @@ export class WorkerEngine {
         // Asked from a thread on a worktree: answer from that checkout, so the
         // files being discussed (uncommitted edits too) are the ones it reads.
         ...(place?.worktreePath ? { producerCwd: place.worktreePath } : {}),
-        maxConcurrent: Math.min(w.caps.maxItemsPerShift, 4),
+        // In a thread's own files (its worktree, or the checkout it shares
+        // with the worker) the pieces go one at a time: two runs writing one
+        // checkout interleave their edits and commits. On branches of their
+        // own they run side by side.
+        maxConcurrent: place?.kind === 'here' || place?.kind === 'checkout' ? 1 : Math.min(w.caps.maxItemsPerShift, 4),
         title: `[Errand] ${errandLabel(errand)}`,
         // Its manager asking: as much starts on its own as a shift may, by
         // trust (none on probation, two when trusted, its cap when
@@ -2640,10 +2663,11 @@ export class WorkerEngine {
         // a sentence. Anyone else asking proposes, and waits for an OK.
         // Someone else asking a worker that only reads: the same, since
         // nothing it can do needs its manager's say (`changesOf`).
-        // Never in a thread's own worktree: that's your live branch, and the
-        // ask carries quoted thread text, so a person says go there.
-        // In a thread's worktree, the desktop saved it for Undo before asking;
-        // when it couldn't, the ask arrives held and nothing starts.
+        // In a thread's own worktree only its owner's ask starts anything
+        // (errandLaunchRule): that's a live branch, and the ask carries quoted
+        // thread text. The desktop saved the worktree for Undo before asking;
+        // when it couldn't, or another worker was still changing it, the ask
+        // arrives held and nothing starts until a person presses Start.
         ...(launchRule.autoApprove > 0 ? { autoApprove: { maxItems: launchRule.autoApprove } } : {}),
         model: w.heartbeatModel,
         backend: w.heartbeatBackend,

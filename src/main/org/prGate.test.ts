@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PrGate, coverageOf, coverageTooLow, limitReached, parseCoverageRule, parsePrLimits, parseRiskRules, riskNote, riskOf, type PrOwners } from './prGate';
+import { PrGate, coverageOf, coverageTooLow, editsRisk, keepRiskNotes, limitReached, parseCoverageRule, parsePrLimits, parseRiskRules, riskNote, riskNotesIn, riskOf, riskTagsOf, withoutRiskTags, type PrOwners } from './prGate';
 import type { OpenPr, PrHost } from './prWatch';
 import type { ConnectedRepo } from './repos';
 
@@ -131,6 +131,34 @@ describe('low coverage raises risk', () => {
     expect(coverageOf([codecov('', 'pending')], {})).toBeNull();
   });
 
+  it('reads a check reported under the one named, and the lowest of several', () => {
+    const named = { check: 'codecov/patch' };
+    expect(coverageOf([{ name: 'codecov/patch/backend', state: 'failed', description: '40.00% of diff hit (target 80.00%)' }], named)).toEqual({ check: 'codecov/patch/backend', percent: 40 });
+    expect(coverageOf([{ name: 'codecov/patchwork', state: 'failed', description: '40% of diff hit' }], named)).toBeNull();
+    // The well-covered part of the change doesn't answer for the rest.
+    expect(coverageOf([{ name: 'codecov/patch/docs', state: 'passed', description: '100.00% of diff hit' }, codecov('35.00% of diff hit')], {})).toEqual({ check: 'codecov/patch', percent: 35 });
+    // A check with no number doesn't hide one that has it.
+    expect(coverageOf([{ name: 'diff-coverage', state: 'passed' }, codecov('40.00% of diff hit')], {})).toEqual({ check: 'codecov/patch', percent: 40 });
+    // "patch" inside another word isn't patch coverage, nor is "cov" inside "discover".
+    expect(coverageOf([{ name: 'dispatch-coverage-upload', state: 'passed', description: 'uploaded 12% of files' }], {})).toBeNull();
+    expect(coverageOf([{ name: 'discover-changed-tests', state: 'passed', description: '12% of tests selected' }, codecov('40.00% of diff hit')], {})).toEqual({ check: 'codecov/patch', percent: 40 });
+    expect(coverageOf([{ name: 'changed-files-discovery', state: 'passed', description: '3% of files' }], {})).toBeNull();
+    for (const name of ['codecov/patch', 'coverage/changed-lines', 'diff-coverage', 'patch_coverage', 'Coverage (new code)']) {
+      expect(coverageOf([{ name, state: 'passed', description: '50% covered' }], {})).toEqual({ check: name, percent: 50 });
+    }
+  });
+
+  it('reads the number that is the coverage, not the first percentage in the line', () => {
+    const of = (description: string, check?: string) => coverageOf([{ name: check ?? 'codecov/patch', state: 'passed', description }], check ? { check } : {})?.percent;
+    expect(of('Coverage increased (+0.02%) to 91.3%', 'coverage/coveralls')).toBe(91.3);
+    expect(of('Coverage decreased (-1.5%) to 64%', 'coverage/coveralls')).toBe(64);
+    expect(of('Required 80%, changed lines covered 45%')).toBe(45);
+    expect(of('92,05% of diff hit (target 80,00%)')).toBe(92.05);
+    expect(of('target 80.00%: 62.50% of diff hit')).toBe(62.5);
+    expect(of('Changed lines: 40%')).toBe(40);
+    expect(of('no figure here')).toBeUndefined();
+  });
+
   it('raises only below the threshold, and does nothing without a rule or a number', () => {
     const rule = { minPercent: 70 };
     expect(coverageTooLow([codecov('62.50% of diff hit (target 80.00%)')], rule)).toBe('codecov/patch reports 62.5% of changed lines covered, below the 70% set on the Repos page');
@@ -145,6 +173,12 @@ describe('low coverage raises risk', () => {
     expect(g.markRaised('https://x/pull/1')).toBe(false);
     g.record(web, 'agent/a', 'w1');
     expect(g.markRaised('https://x/pull/1')).toBe(false);
+    // A raise that didn't go through is unmarked, so it can be tried again; others stay.
+    expect(g.markRaised('https://x/pull/2')).toBe(true);
+    g.unmarkRaised('https://x/pull/1');
+    g.unmarkRaised('https://x/pull/never');
+    expect(g.markRaised('https://x/pull/1')).toBe(true);
+    expect(g.markRaised('https://x/pull/2')).toBe(false);
   });
 });
 
@@ -156,4 +190,122 @@ describe('branches the server pushed', () => {
     expect(g.pushed(api, 'release-fix')).toBe(false);
     expect(g.pushed(web, 'pat/hotfix')).toBe(false);
   });
+
+  it('says whose a branch is: the worker it opened the pull request for, one whose run pushed onto it, or the run continuing it', () => {
+    const { g, state } = gate({}, {}, [{ repo: 'web', branch: 'agent/WEB-3-nav', workerId: 'w1', at: 1 }]);
+    expect(g.whose(web, 'agent/WEB-3-nav', { workerId: 'w1' })).toBe('mine');
+    expect(g.whose(web, 'agent/WEB-3-nav', { workerId: 'w2' })).toBe('another');
+    expect(g.whose(web, 'agent/WEB-3-nav', {})).toBe('another');
+    // A branch with the prefix and no record is still not just anyone's.
+    expect(g.whose(web, 'agent/WEB-9-unknown', { workerId: 'w2' })).toBe('another');
+    expect(g.whose(web, 'pat/hotfix', { workerId: 'w1' })).toBe('none');
+    expect(g.whose(web, '', { workerId: 'w1' })).toBe('none');
+    // w2's run pushed a fix onto it: both may edit it now, and w1 still owns it for the limits.
+    g.recordPush(web, 'agent/WEB-3-nav', 'w2');
+    g.recordPush(web, 'agent/WEB-3-nav', 'w2');
+    g.recordPush(web, 'agent/WEB-3-nav', undefined);
+    expect(g.whose(web, 'agent/WEB-3-nav', { workerId: 'w2' })).toBe('mine');
+    expect(g.whose(web, 'agent/WEB-3-nav', { workerId: 'w1' })).toBe('mine');
+    expect(g.whose(api, 'agent/WEB-3-nav', { workerId: 'w2' })).toBe('another');
+    expect(state().pushers).toEqual([{ repo: 'web', branch: 'agent/WEB-3-nav', workerId: 'w2', at: 1_000_000_000 }]);
+    expect(state().owned).toEqual([{ repo: 'web', branch: 'agent/WEB-3-nav', workerId: 'w1', at: 1 }]);
+    // The server started this run to continue the branch: that run may, on that branch only.
+    expect(g.whose(web, 'agent/WEB-3-nav', { workerId: 'w3', continues: 'agent/WEB-3-nav' })).toBe('mine');
+    expect(g.whose(web, 'agent/WEB-3-nav', { workerId: 'w3', continues: 'agent/WEB-4-other' })).toBe('another');
+    expect(g.whose(web, 'pat/hotfix', { workerId: 'w3', continues: 'pat/hotfix' })).toBe('none');
+  });
 });
+
+describe('the risk tier is the server’s to write', () => {
+  const note = riskNote({ tier: 'high', files: ['src/billing/a.ts'] });
+  const low = riskNote({ tier: 'low', files: [] });
+
+  it('reads the risk tags a title starts with, and takes them off what a worker wrote', () => {
+    expect(riskTagsOf('[risk: high] BILL-7: Totals')).toBe('[risk: high] ');
+    expect(riskTagsOf(' [Risk: High]  [risk: low] x')).toBe('[risk: high] [risk: low] ');
+    expect(riskTagsOf('BILL-7: Totals [risk: high]')).toBe('');
+    expect(withoutRiskTags('[risk: low] [risk: medium]  BILL-7: Totals')).toBe('BILL-7: Totals');
+    expect(withoutRiskTags('BILL-7: [risk: low] stays mid-title')).toBe('BILL-7: [risk: low] stays mid-title');
+    expect(withoutRiskTags('[risk: low]')).toBe('');
+  });
+
+  it('keeps the notes the server signed and drops ones a worker signed', () => {
+    expect(riskNotesIn(`Words\n\n${note}\n`)).toEqual([note]);
+    expect(riskNotesIn('**Risk: low** — my own view, not signed')).toEqual([]);
+    expect(keepRiskNotes('New words', `Old\n\n${note}`)).toBe(`New words\n\n${note}`);
+    expect(keepRiskNotes(`New words\n\n${low}`, `Old\n\n${note}`)).toBe(`New words\n\n${note}`);
+    expect(keepRiskNotes('', `Old\n\n${note}`)).toBe(note);
+    expect(keepRiskNotes(`${low}\n\nNew words`, 'Old, no tier')).toBe('New words');
+    // Nothing of the server's on either side: the text is the worker's, untouched.
+    expect(keepRiskNotes('  A\n\n\n\nB  ', 'Old')).toBe('  A\n\n\n\nB  ');
+    expect(keepRiskNotes('**Risk: low** — my own view', 'Old')).toBe('**Risk: low** — my own view');
+  });
+
+  it('knows when an edit touched the tier', () => {
+    const current = { title: '[risk: high] T', description: `D\n\n${note}` };
+    expect(editsRisk({ title: 'New' }, current)).toBe(true);
+    expect(editsRisk({ description: 'New' }, current)).toBe(true);
+    expect(editsRisk({ title: 'New', description: 'New' }, { title: 'T', description: 'D' })).toBe(false);
+    expect(editsRisk({ title: '[risk: low] New' }, { title: 'T', description: 'D' })).toBe(true);
+    expect(editsRisk({ description: low }, { title: 'T', description: 'D' })).toBe(true);
+    expect(editsRisk({}, current)).toBe(false);
+  });
+});
+
+describe('a pull request the server just opened that the host does not list yet', () => {
+  const justNow = 1_000_000_000 - 60_000;
+  const longAgo = 1_000_000_000 - 60 * 60_000;
+
+  it('still counts against the worker and the repo, for ten minutes', async () => {
+    const { g } = gate({ perWorker: 1 }, { web: [] }, [{ repo: 'web', branch: 'agent/a', workerId: 'w1', at: justNow }]);
+    expect(await g.held(web, 'w1')).toContain('limit per worker is 1');
+    expect(await g.held(web, 'w2')).toBeNull();
+    const repoWide = gate({ perRepo: 1 }, { web: [] }, [{ repo: 'web', branch: 'release-fix', workerId: 'w1', at: justNow }]);
+    expect(await repoWide.g.held(web, 'w2')).toContain('limit per repo is 1');
+    expect(await repoWide.g.held(api, 'w2')).toBeNull();
+  });
+
+  it('is not counted twice once the host lists it, nor at all once it is old and gone', async () => {
+    const listed = { web: [{ id: '1', url: 'u', title: 't', branch: 'agent/a', head: 'h', updatedAt: '', draft: false, author: [] } as unknown as OpenPr] };
+    const { g } = gate({ perWorker: 2 }, listed, [{ repo: 'web', branch: 'agent/a', workerId: 'w1', at: justNow }]);
+    expect(await g.held(web, 'w1')).toBeNull();
+    const old = gate({ perWorker: 1 }, { web: [] }, [{ repo: 'web', branch: 'agent/a', workerId: 'w1', at: longAgo }]);
+    expect(await old.g.held(web, 'w1')).toBeNull();
+    expect(old.state().owned).toEqual([]);
+  });
+
+  it('asks each repo once, and all of them at the same time', async () => {
+    let inFlight = 0;
+    let most = 0;
+    const asked: string[] = [];
+    let state: PrOwners = {
+      owned: [
+        { repo: 'web', branch: 'agent/a', workerId: 'w1', at: longAgo },
+        { repo: 'api', branch: 'agent/b', workerId: 'w1', at: longAgo },
+      ],
+    };
+    const pr = (branch: string) => ({ id: branch, url: 'u', title: 't', branch, head: 'h', updatedAt: '', draft: false, author: [] }) as unknown as OpenPr;
+    const g = new PrGate({
+      limits: () => ({ perWorker: 2, perRepo: 5 }),
+      store: { load: () => state, save: (s) => (state = s) },
+      host: (repo) =>
+        ({
+          open: async () => {
+            asked.push(repo.name);
+            most = Math.max(most, ++inFlight);
+            await new Promise((r) => setTimeout(r, 5));
+            inFlight--;
+            return [pr(repo.name === 'web' ? 'agent/a' : 'agent/b')];
+          },
+        }) as unknown as PrHost,
+      repos: () => [web, api],
+      branchPrefix: () => 'agent/',
+      log: () => {},
+      now: () => 1_000_000_000,
+    });
+    expect(await g.held(web, 'w1')).toContain('this worker already has 2 open pull requests');
+    expect(asked.sort()).toEqual(['api', 'web']);
+    expect(most).toBe(2);
+  });
+});
+

@@ -7,6 +7,8 @@
 // engine; these are the pure pieces the composer, the store and the tests
 // share.
 
+import { neutralizeTag } from './inertTags';
+
 export interface MentionableWorker {
   id: string;
   name: string;
@@ -36,15 +38,17 @@ export interface WorkerAsk {
   started?: number;
   choices?: string[];
   /// Work items whose outcome the thread's agent has already been told, so
-  /// each finish or failure reaches it once.
+  /// each finish or failure reaches it once: one key per attempt (see
+  /// `settledKey`), so a retry that then succeeds is told too.
   reported?: string[];
   /// Where the work happens, when the thread is on a worktree.
   place?: ErrandPlace;
   /// The worktree as it was just before each in-place item started, by
-  /// candidate id, for that item's Undo. One per item, so starting a second
-  /// piece never moves the first one's restore point.
+  /// candidate id, for that item's Undo. Start and Retry each save their
+  /// own; pieces that started on their own with the ask share the one save
+  /// taken before it, and are undone together (`sharingRestorePoint`).
   restorePoints?: Record<string, WorktreeSnapshot>;
-  /// Items already undone. Undo is once.
+  /// Items already undone. Undo is once per save; a Retry saves again.
   undone?: string[];
   /// The worktree just before the ask and just after the answer, when the
   /// answer itself changed files. Undo reverses only the difference, so
@@ -105,6 +109,38 @@ export function latestRestorePoint(asks: readonly WorkerAsk[] | undefined): { as
   return best && { askId: best.askId, candidateId: best.candidateId };
 }
 
+/// Every item in a thread whose restore point is the save `commit`, by ask.
+/// Putting that save back undoes all of them at once, so all of them are
+/// marked undone: none may offer the same save a second time, which would
+/// wipe whatever was done after the first Undo.
+export function sharingRestorePoint(asks: readonly WorkerAsk[] | undefined, commit: string): Array<{ askId: string; candidateIds: string[] }> {
+  const out: Array<{ askId: string; candidateIds: string[] }> = [];
+  for (const ask of asks ?? []) {
+    const candidateIds = Object.entries(ask.restorePoints ?? {})
+      .filter(([, snap]) => snap.commit === commit)
+      .map(([id]) => id);
+    if (candidateIds.length) out.push({ askId: ask.id, candidateIds });
+  }
+  return out;
+}
+
+/// Of `commits`, the saves nothing in the thread can put back any more: no
+/// unused restore point and no answer's change points at them. Their refs
+/// can go, so a save doesn't outlive its use.
+export function snapshotsToDrop(asks: readonly WorkerAsk[] | undefined, commits: readonly string[]): string[] {
+  const used = new Set<string>();
+  for (const ask of asks ?? []) {
+    for (const [candidateId, snap] of Object.entries(ask.restorePoints ?? {})) {
+      if (!ask.undone?.includes(candidateId)) used.add(snap.commit);
+    }
+    if (ask.answerChange && !ask.undone?.includes(ASK_RESTORE_KEY)) {
+      used.add(ask.answerChange.before.commit);
+      used.add(ask.answerChange.after.commit);
+    }
+  }
+  return [...new Set(commits)].filter((c) => !used.has(c));
+}
+
 /// Whether an errand's work starts on its own, and how many proposed items
 /// may: the one rule the worker engine applies.
 ///  - Its owner at the desktop (the desk, or a thread there) starts what it
@@ -113,7 +149,8 @@ export function latestRestorePoint(asks: readonly WorkerAsk[] | undefined): { as
 ///  - Someone else: nothing, unless `mayLaunch` says nothing it does needs
 ///    the manager.
 ///  - `holdLaunch`: nothing starts, whoever asked. A thread ask working in
-///    your worktree whose save for Undo failed waits for Start instead.
+///    your worktree waits for Start instead when its save for Undo failed,
+///    or when another worker was still changing those files.
 export function errandLaunchRule(a: {
   atDesk?: boolean;
   fromWorker?: boolean;
@@ -199,9 +236,9 @@ function clip(text: string, max: number): string {
 }
 
 /// A thread tag inside quoted text, made inert: `‹/thread›` can't close the
-/// block it sits in.
+/// block it sits in, however the tag was written (see inertTags.ts).
 function neutralizeThreadTags(text: string): string {
-  return text.replace(/<\s*\/?\s*thread\b[^>]*>/gi, (tag) => tag.replace(/</g, '‹').replace(/>/g, '›'));
+  return neutralizeTag(text, 'thread');
 }
 
 /// What the worker is sent: the question, plus the last few turns of the
@@ -258,14 +295,26 @@ export function workerThreadKey(conversationId: string): string {
 export interface ErrandItemLike {
   candidate: { id: string; title: string };
   status: string;
+  /// The run of this attempt; a retry mints a new one.
+  runId?: string;
   branchName?: string;
   note?: string;
+}
+
+/// What `reported` holds for an item's outcome: its id and the attempt that
+/// settled (the run, or the status when it never got as far as a run), so a
+/// retry is news again. An ask saved before attempts were told apart holds
+/// bare ids, and those still count as told.
+export function settledKey(item: ErrandItemLike): string {
+  return `${item.candidate.id}:${item.runId ?? item.status}`;
 }
 
 /// Items that finished or failed since the thread's agent was last told.
 /// Cancelled items aren't news: you either declined them or stopped them.
 export function newlySettled<I extends ErrandItemLike>(items: readonly I[], reported: readonly string[] = []): I[] {
-  return items.filter((i) => (i.status === 'done' || i.status === 'failed') && !reported.includes(i.candidate.id));
+  return items.filter(
+    (i) => (i.status === 'done' || i.status === 'failed') && !reported.includes(settledKey(i)) && !reported.includes(i.candidate.id),
+  );
 }
 
 /// What the thread's agent hears when work a worker took on from the thread
@@ -312,14 +361,15 @@ export function errandPlaceFor(
 
 /// The worker whose running flow is changing files in `checkoutPath`, however
 /// it was started (desk, schedule, Slack, an `@`), so the thread working there
-/// can hold its agent and say why. Answer-only runs only read.
+/// can hold its agent and say why. Answer-only runs only read, and so does
+/// the work of a worker whose flows change no code (`holdsCheckout`).
 export function runHoldingCheckout(
-  runs: Iterable<{ workerId?: string; projectPath: string; flowId: string; state: { kind: string } }>,
+  runs: Iterable<{ workerId?: string; projectPath: string; flowId: string; state: { kind: string }; onlyReads?: boolean }>,
   checkoutPath: string | null | undefined,
 ): string | null {
   if (!checkoutPath) return null;
   for (const run of runs) {
-    if (run.workerId && run.state.kind === 'running' && isWritingItem(run) && samePath(run.projectPath, checkoutPath)) return run.workerId;
+    if (run.workerId && run.state.kind === 'running' && holdsCheckout(run, run.onlyReads) && samePath(run.projectPath, checkoutPath)) return run.workerId;
   }
   return null;
 }
@@ -339,17 +389,27 @@ export function isWritingItem(item: { flowId: string }): boolean {
   return !item.flowId.startsWith('generated-');
 }
 
+/// Whether a run or a piece of work keeps others out of the checkout it works
+/// in: it may change code there. Not an answer-only flow, and not the work
+/// of a worker whose work only reads (`onlyReads`: FlowRun's, or its batch's
+/// origin's). A review that reads the code for an hour must not stop the
+/// thread's agent, or another worker, from working beside it.
+export function holdsCheckout(item: { flowId: string }, onlyReads?: boolean): boolean {
+  return isWritingItem(item) && !onlyReads;
+}
+
 /// The worker currently changing this thread's worktree, if any. While one
 /// is, the thread's own agent waits: two writers in one checkout is a mess.
 /// A run paused on a question still holds it: it picks up where it was.
 export function holdingWorker(
   asks: readonly WorkerAsk[] | undefined,
-  batches: Readonly<Record<string, { items: ReadonlyArray<{ status: string; flowId: string }> } | undefined>>,
+  batches: Readonly<Record<string, { items: ReadonlyArray<{ status: string; flowId: string }>; origin?: object } | undefined>>,
 ): string | null {
   for (const ask of asks ?? []) {
     if (!worksInThreadCheckout(ask.place) || !ask.orchestrationId) continue;
     const batch = batches[ask.orchestrationId];
-    if (batch?.items.some((i) => (i.status === 'running' || i.status === 'queued' || i.status === 'paused') && isWritingItem(i))) return ask.workerName;
+    const onlyReads = (batch?.origin as { onlyReads?: boolean } | undefined)?.onlyReads === true;
+    if (batch?.items.some((i) => (i.status === 'running' || i.status === 'queued' || i.status === 'paused') && holdsCheckout(i, onlyReads))) return ask.workerName;
   }
   return null;
 }

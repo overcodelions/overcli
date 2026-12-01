@@ -1543,6 +1543,10 @@ export function clipForReport(name: string, body: string, limit?: number): { tex
 const ANSWER_CLIP = 20_000;
 /// The same, in my_asks' list: enough to recognise it; check_question has it whole.
 const LISTED_ANSWER_CLIP = 4000;
+/// How far past where an answer is cut it is still scrubbed: longer than any
+/// credential (a PEM key runs to a few thousand characters), so one lying
+/// across the cut is found whole.
+const SCRUB_PAST_CLIP = 16_384;
 
 /// An org import lets the server answer others every this many workers or teams.
 const IMPORT_YIELD_EVERY = 10;
@@ -2440,11 +2444,17 @@ export class OrgService {
     const spent = this.deps.workers.spentThisMonth();
     // Each person by the name the org knows them by now, not whatever they
     // went by when they asked (a token's handle, an old Slack name).
+    // All of them looked up in one pass: each lookup reads the whole token
+    // list and roster, and there is a row per person per worker.
+    const usedBy = [...this.workerUsers()];
+    const askers = [...new Set(usedBy.flatMap(([, rows]) => rows.map((u) => u.slackUserId).filter((id): id is string => !!id)))];
+    const askerNames = this.namesFor(askers);
+    const nameOf = new Map(askers.map((id, i) => [id, askerNames[i]]));
     const users = new Map(
-      [...this.workerUsers()].map(([id, rows]) => [
+      usedBy.map(([id, rows]) => [
         id,
         rows.map((u) => {
-          const name = u.slackUserId ? this.namesFor([u.slackUserId])[0] : u.by;
+          const name = u.slackUserId ? nameOf.get(u.slackUserId) : u.by;
           const by = name && name !== u.slackUserId ? name : u.by;
           return { ...u, by, label: u.teamName ? `${u.teamName}, for ${by}` : by };
         }),
@@ -4041,12 +4051,12 @@ export class OrgService {
     return { ok: true, ask, ...(work ? { work } : {}) };
   }
 
-  private askWork(orchestrationId: UUID, clip = ANSWER_CLIP): AskWork | undefined {
+  private askWork(orchestrationId: UUID, clip = ANSWER_CLIP, scrub?: (text: string) => string): AskWork | undefined {
     const p = this.errandProgress(orchestrationId);
     if (!p?.items.length) return undefined;
     const runs = p.items.map((i) => {
       const r = i.status === 'done' && i.runId ? this.deps.runs.getRun(i.runId) : null;
-      const answer = r ? this.runAnswer(r, clip) : undefined;
+      const answer = r ? this.runAnswer(r, clip, scrub) : undefined;
       return { title: i.title, status: i.status, ...(i.runId ? { runId: i.runId } : {}), ...(i.note ? { note: i.note } : {}), ...(i.paused ? { paused: i.paused } : {}), ...(answer ? { answer } : {}) };
     });
     return { done: p.done, runs, ...(p.links.length ? { links: p.links } : {}) };
@@ -4055,16 +4065,30 @@ export class OrgService {
   /// The file a run's worker page shows as its result, scrubbed and clipped
   /// for a reader off the console. Not the push note or the CI verdict: those
   /// are attached after the run, about it, and aren't what it found.
-  private runAnswer(r: FlowRun, clip = ANSWER_CLIP): AskWork['runs'][number]['answer'] {
+  ///
+  /// Only the part that will be shown is scrubbed, plus `SCRUB_PAST_CLIP`
+  /// beyond the cut so a credential lying across it is still whole when it's
+  /// looked for. An answer can be megabytes, a listing holds fifty of them,
+  /// and all but the first few thousand characters were scrubbed to be
+  /// thrown away.
+  private runAnswer(r: FlowRun, clip = ANSWER_CLIP, scrub: (text: string) => string = this.reportScrubber()): AskWork['runs'][number]['answer'] {
     const a = answerArtifact(r, (x) => x.name === LANDED_ARTIFACT || x.name === 'ci.md');
     if (!a?.body?.trim() || a.kind === 'diff' || a.kind === 'url') return undefined;
-    return { name: a.name, ...clipForReport(a.name, this.scrubbedForReport(a.body), clip) };
+    if (a.body.length <= clip + SCRUB_PAST_CLIP) return { name: a.name, ...clipForReport(a.name, scrub(a.body), clip) };
+    return { name: a.name, text: `${scrub(a.body.slice(0, clip + SCRUB_PAST_CLIP)).slice(0, clip)}\n…`, clipped: true, chars: a.body.length };
   }
 
-  /// Text a run wrote, as a chat reads it: credentials it printed scrubbed
-  /// out first, as the server's logs are.
+  /// Scrubs text a run wrote, as a chat reads it: credentials it printed
+  /// taken out first, as the server's logs are. One scrubber serves a whole
+  /// listing: the secret values to look for are gathered from the
+  /// environment once, not once per answer.
+  private reportScrubber(): (text: string) => string {
+    const known = collectKnownSecretValues(process.env);
+    return (text) => redactSecrets(scrubOutbound(text), known).text;
+  }
+
   private scrubbedForReport(text: string): string {
-    return redactSecrets(scrubOutbound(text), collectKnownSecretValues(process.env)).text;
+    return this.reportScrubber()(text);
   }
 
   /// The caller's own questions, newest first, across every worker or one: so
@@ -4079,6 +4103,7 @@ export class OrgService {
       workerId = w.id;
     }
     const mine = (a: AskRecord) => (caller.slackUserId ? a.slackUserId === caller.slackUserId : a.by === caller.name);
+    const scrub = this.reportScrubber();
     const asks = this.allAsks()
       .filter((a) => mine(a) && (!workerId || a.workerId === workerId))
       // Stored oldest first: reversed, so a tie on time still puts the later one first.
@@ -4086,7 +4111,7 @@ export class OrgService {
       .sort((a, b) => b.at - a.at)
       .slice(0, Math.max(1, Math.min(opts.limit ?? 10, 50)))
       .map((a) => {
-        const work = a.orchestrationId ? this.askWork(a.orchestrationId, LISTED_ANSWER_CLIP) : undefined;
+        const work = a.orchestrationId ? this.askWork(a.orchestrationId, LISTED_ANSWER_CLIP, scrub) : undefined;
         return work ? { ...a, work } : a;
       });
     return { ok: true, asks };
@@ -4329,8 +4354,11 @@ export class OrgService {
       const allowed = new Set(policy.allowedMcpServers ?? []);
       const notAllowed = added.filter((n) => !allowed.has(n));
       if (notAllowed.length && !admin) return { ok: false, error: `Giving ${notAllowed.join(', ')} to a worker needs an admin.` };
-      if (names.length) next.mcpServers = names;
-      else delete next.mcpServers;
+      // An emptied list is kept as empty, which is "no tools". Deleting it
+      // read as "never set", and a worker with no list loads every tool on
+      // the server: taking the last one away would have handed it them all,
+      // the ones that need an admin included.
+      next.mcpServers = names;
     }
     if (patch.role !== undefined) {
       if (patch.role === null || !String(patch.role).trim()) {

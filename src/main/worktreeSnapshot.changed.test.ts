@@ -113,4 +113,45 @@ describe('revertSnapshotChange', () => {
     expect(res.ok).toBe(false);
     expect(read('notes.md')).toBe(lines(12, ' (agent)'));
   });
+
+  it('reverses a change to a file that is not UTF-8, byte for byte', async () => {
+    const latin1 = (text: string) => Buffer.from(text, 'latin1');
+    writeFileSync(join(repo, 'menu.txt'), latin1('caf\xe9\ncr\xe8me\n'));
+    const before = await save();
+    writeFileSync(join(repo, 'menu.txt'), latin1('caf\xe9 au lait\ncr\xe8me\n'));
+    const after = await save();
+    expect(await revertSnapshotChange(repo, before, after)).toEqual({ ok: true, files: 1 });
+    expect(readFileSync(join(repo, 'menu.txt')).equals(latin1('caf\xe9\ncr\xe8me\n'))).toBe(true);
+  });
+
+  it('takes a wholly staged change out of the index in one go', async () => {
+    const before = await save();
+    write('notes.md', lines(12, ' (worker)'));
+    write('worker.txt', 'new\n');
+    git('add', '-A');
+    const after = await save();
+    expect(await revertSnapshotChange(repo, before, after)).toEqual({ ok: true, files: 2 });
+    expect(read('notes.md')).toBe(lines(12));
+    expect(existsSync(join(repo, 'worker.txt'))).toBe(false);
+    expect(git('diff', '--cached', '--name-only')).not.toContain('notes.md');
+    expect(git('diff', '--cached', '--name-only')).not.toContain('worker.txt');
+  });
+
+  it('leaves the index alone when the worker staged nothing', async () => {
+    const staged = git('diff', '--cached', '--name-only');
+    const before = await save();
+    write('notes.md', lines(12, ' (worker)'));
+    write('worker.txt', 'new\n');
+    const after = await save();
+    expect(await revertSnapshotChange(repo, before, after)).toEqual({ ok: true, files: 2 });
+    expect(read('notes.md')).toBe(lines(12));
+    expect(existsSync(join(repo, 'worker.txt'))).toBe(false);
+    expect(git('diff', '--cached', '--name-only')).toBe(staged);
+  });
+
+  it('says nothing changed when the two saves are the same', async () => {
+    const before = await save();
+    const after = await save();
+    expect(await revertSnapshotChange(repo, before, after)).toEqual({ ok: true, files: 0 });
+  });
 });

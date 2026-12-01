@@ -4,18 +4,21 @@
 // A snapshot is a commit of everything in the worktree, untracked files
 // included (ignored ones aren't), built through a scratch index so the
 // user's own index and files are never touched. It sits under
-// `refs/overcli/snapshots/` so gc keeps it until it's used. Restoring puts
-// HEAD, tracked files and untracked files back as they were; the user's
-// changes come back unstaged. Ignored files and staged-vs-unstaged state
-// aren't part of it.
+// `refs/overcli/snapshots/` so gc keeps it while it can still be put back:
+// its ref goes when it's used, when nothing can use it any more
+// (`dropSnapshots`), or once it's two weeks old (`pruneSnapshots`), so the
+// untracked files it holds don't stay reachable in `.git` for good.
+// Restoring puts HEAD, tracked files and untracked files back as they were;
+// the user's changes come back unstaged. Ignored files and
+// staged-vs-unstaged state aren't part of it.
 //
 // Everything here is async: these walk the whole tree, and on a big repo a
 // synchronous git call freezes the app's main process.
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm, rmdir, writeFile } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, rmdir, stat, utimes } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { promisify } from 'node:util';
 import type { WorktreeSnapshot } from '../shared/workerMentions';
 
@@ -57,8 +60,79 @@ function gitError(e: unknown): string {
   return line?.trim() || err.message || 'git failed';
 }
 
+const SNAPSHOT_REFS = 'refs/overcli/snapshots/';
+
 export function snapshotRef(commit: string): string {
-  return `refs/overcli/snapshots/${commit.slice(0, 12)}`;
+  return `${SNAPSHOT_REFS}${commit.slice(0, 12)}`;
+}
+
+/// How long a save nobody used is kept.
+export const SNAPSHOT_KEEP_MS = 14 * 24 * 60 * 60_000;
+
+/// Drop the saves in this repo older than `keepMs`: an Undo that old is no
+/// longer offered as the newest in any thread that's still in use, and each
+/// save keeps a copy of every untracked file reachable. Returns how many went.
+export async function pruneSnapshots(cwd: string, now: number = Date.now(), keepMs: number = SNAPSHOT_KEEP_MS, except?: string): Promise<number> {
+  let listed: string;
+  try {
+    listed = await git(cwd, ['for-each-ref', '--format=%(refname) %(committerdate:unix)', SNAPSHOT_REFS]);
+  } catch {
+    return 0;
+  }
+  let dropped = 0;
+  for (const line of listed.split('\n')) {
+    const [ref, at] = line.trim().split(' ');
+    if (!ref?.startsWith(SNAPSHOT_REFS) || ref === except || !(Number(at) > 0) || now - Number(at) * 1000 < keepMs) continue;
+    if (await gitOk(cwd, ['update-ref', '-d', ref])) dropped++;
+  }
+  return dropped;
+}
+
+/// Drop saves nothing can put back any more (superseded by a newer save, or
+/// taken for an ask that started nothing). Only ever a ref under
+/// `refs/overcli/snapshots/`, whatever is passed.
+export async function dropSnapshots(cwd: string, commits: readonly string[]): Promise<{ ok: true; dropped: number }> {
+  let dropped = 0;
+  for (const commit of new Set(commits)) {
+    if (typeof commit !== 'string' || !/^[0-9a-f]{12,64}$/.test(commit)) continue;
+    const ref = snapshotRef(commit);
+    if ((await gitOk(cwd, ['rev-parse', '-q', '--verify', ref])) && (await gitOk(cwd, ['update-ref', '-d', ref]))) dropped++;
+  }
+  return { ok: true, dropped };
+}
+
+/// The tree of everything in the worktree right now, untracked files
+/// included, written through a scratch index in `dir`.
+///
+/// The scratch index starts as a copy of the repo's own, which already knows
+/// each file's size and times: `git add -A` then re-reads only the files
+/// that changed since git last looked, as `git status` does. Starting from
+/// HEAD's tree instead knows none of that and hashes every file in the
+/// worktree, on every save. That is the fallback, for a repo with no index
+/// yet or one git won't take a copy of.
+///
+/// The copy keeps the original's modified time. Git trusts what an index
+/// says about a file only if the file is older than the index itself; a
+/// copy stamped "now" would look newer than an edit made in the same second
+/// git last looked, and a same-sized edit would be saved as unchanged. The
+/// time is cut down to the millisecond, never rounded up, for the same
+/// reason.
+async function worktreeTree(cwd: string, dir: string, head: string): Promise<string> {
+  const index = join(dir, 'index');
+  const scratch = { GIT_INDEX_FILE: index };
+  try {
+    const real = resolve(cwd, (await git(cwd, ['rev-parse', '--git-path', 'index'])).trim());
+    const written = Math.floor((await stat(real)).mtimeMs) / 1000;
+    await copyFile(real, index);
+    await utimes(index, written, written);
+    await git(cwd, ['add', '-A'], scratch);
+    return (await git(cwd, ['write-tree'], scratch)).trim();
+  } catch {
+    await rm(index, { force: true });
+  }
+  await git(cwd, ['read-tree', head], scratch);
+  await git(cwd, ['add', '-A'], scratch);
+  return (await git(cwd, ['write-tree'], scratch)).trim();
 }
 
 /// The branch checked out in `cwd` (`refs/heads/…`), or '' when detached.
@@ -80,12 +154,11 @@ export async function snapshotWorktree(cwd: string, now: number = Date.now()): P
   try {
     const head = (await git(cwd, ['rev-parse', 'HEAD'])).trim();
     const branch = await currentBranchRef(cwd);
-    const scratch = { GIT_INDEX_FILE: join(dir, 'index') };
-    await git(cwd, ['read-tree', head], scratch);
-    await git(cwd, ['add', '-A'], scratch);
-    const tree = (await git(cwd, ['write-tree'], scratch)).trim();
+    const tree = await worktreeTree(cwd, dir, head);
     const commit = (await git(cwd, ['commit-tree', tree, '-p', head, '-m', 'overcli: worktree before a worker errand'], SNAPSHOT_IDENTITY)).trim();
     await git(cwd, ['update-ref', snapshotRef(commit), commit]);
+    // Old saves go as new ones are made, so they never pile up.
+    await pruneSnapshots(cwd, now, SNAPSHOT_KEEP_MS, snapshotRef(commit)).catch(() => 0);
     return { ok: true, snapshot: { head, commit, branch, takenAt: now } };
   } catch (e) {
     return { ok: false, error: `Couldn't save the worktree before the errand: ${gitError(e)}` };
@@ -94,15 +167,27 @@ export async function snapshotWorktree(cwd: string, now: number = Date.now()): P
   }
 }
 
-/// Remove `file`'s now-empty parent directories, up to (not including) `root`.
-async function pruneEmptyParents(root: string, file: string): Promise<void> {
-  for (let d = dirname(join(root, file)); d.length > root.length && d.startsWith(root); d = dirname(d)) {
+/// Remove `dir` and its parents while they're empty, up to (not including) `root`.
+async function pruneEmptyDirs(root: string, dir: string): Promise<void> {
+  for (let d = dir; d.length > root.length && d.startsWith(root); d = dirname(d)) {
     try {
       await rmdir(d);
     } catch {
       return; // Not empty, or gone already.
     }
   }
+}
+
+/// Remove files an errand created, a batch at a time (a generated folder can
+/// hold thousands), then the folders that left empty, each looked at once.
+async function removeFiles(root: string, files: readonly string[]): Promise<void> {
+  const BATCH = 64;
+  for (let i = 0; i < files.length; i += BATCH) {
+    await Promise.all(files.slice(i, i + BATCH).map((file) => rm(join(root, file), { force: true })));
+  }
+  // Deepest first, so a folder is empty by the time its parent is tried.
+  const dirs = [...new Set(files.map((file) => dirname(join(root, file))))].sort((a, b) => b.length - a.length);
+  for (const dir of dirs) await pruneEmptyDirs(root, dir);
 }
 
 /// Put the worktree back as `snapshot` saw it. Commits made since are left
@@ -145,11 +230,7 @@ export async function restoreWorktreeSnapshot(cwd: string, snapshot: Pick<Worktr
     await git(cwd, ['reset', '-q', '--mixed', snapshot.head]);
     const kept = new Set((await git(cwd, ['ls-tree', '-r', '--name-only', '-z', snapshot.commit])).split('\0').filter(Boolean));
     const untracked = (await git(cwd, ['ls-files', '--others', '--exclude-standard', '-z'])).split('\0').filter(Boolean);
-    for (const file of untracked) {
-      if (kept.has(file)) continue;
-      await rm(join(cwd, file), { force: true });
-      await pruneEmptyParents(cwd, file);
-    }
+    await removeFiles(cwd, untracked.filter((file) => !kept.has(file)));
   } catch (e) {
     return { ok: false, error: `Couldn't fully put the worktree back (${gitError(e)}). The saved state is at ${ref}.` };
   }
@@ -205,10 +286,7 @@ export async function changedSinceSnapshot(
   try {
     const head = (await git(cwd, ['rev-parse', 'HEAD'])).trim();
     if (head !== snapshot.head) return { ok: true, changed: true };
-    const scratch = { GIT_INDEX_FILE: join(dir, 'index') };
-    await git(cwd, ['read-tree', head], scratch);
-    await git(cwd, ['add', '-A'], scratch);
-    const now = (await git(cwd, ['write-tree'], scratch)).trim();
+    const now = await worktreeTree(cwd, dir, head);
     const then = (await git(cwd, ['rev-parse', `${snapshot.commit}^{tree}`])).trim();
     return { ok: true, changed: now !== then };
   } catch (e) {
@@ -233,28 +311,38 @@ export async function revertSnapshotChange(
   try {
     await git(cwd, ['cat-file', '-e', `${before.commit}^{commit}`]);
     await git(cwd, ['cat-file', '-e', `${after.commit}^{commit}`]);
-    const diff = await git(cwd, ['diff', '--binary', '--full-index', before.commit, after.commit]);
-    if (!diff.trim()) return { ok: true, files: 0 };
-    await writeFile(patch, diff);
+    // Git writes the patch itself: read into a string here, a file that
+    // isn't UTF-8 (Latin-1 source, say) comes back changed, the patch no
+    // longer matches the file, and Undo refuses a change it could reverse.
+    await git(cwd, ['diff', '--binary', '--full-index', `--output=${patch}`, before.commit, after.commit]);
+    if (!(await stat(patch)).size) return { ok: true, files: 0 };
     if (!(await gitOk(cwd, ['apply', '-R', '--check', patch]))) {
       return {
         ok: false,
         error: 'Those lines were changed again since, so undoing them would clash. Nothing was changed.',
       };
     }
-    // Staged too (a worker that ran `git add`): take it out of the index,
-    // file by file, wherever the index still holds that file's change. A
-    // file the worker never staged (a new untracked one) is left out, rather
-    // than failing the lot.
     const files = (await git(cwd, ['diff', '--name-only', '-z', before.commit, after.commit])).split('\0').filter(Boolean);
-    for (const file of files) {
-      const one = ['apply', '-R', '--cached', `--include=${file}`];
-      if (await gitOk(cwd, [...one, '--check', patch])) await git(cwd, [...one, patch]);
+    // Staged too (a worker that ran `git add`): take it out of the index.
+    // All of it at once when the index holds the whole change. Otherwise
+    // file by file, wherever the index still holds that file's change; a
+    // file the worker never staged (a new untracked one) is left out, rather
+    // than failing the lot. Only files the index has differently from the
+    // first save can hold any of it, so the rest aren't tried: usually
+    // nothing was staged, and that is one git call, not two per file.
+    if (await gitOk(cwd, ['apply', '-R', '--cached', '--check', patch])) {
+      await git(cwd, ['apply', '-R', '--cached', patch]);
+    } else {
+      const staged = new Set((await git(cwd, ['diff-index', '--cached', '--name-only', '-z', before.commit])).split('\0').filter(Boolean));
+      for (const file of files.filter((f) => staged.has(f))) {
+        const one = ['apply', '-R', '--cached', `--include=${file}`];
+        if (await gitOk(cwd, [...one, '--check', patch])) await git(cwd, [...one, patch]);
+      }
     }
     await git(cwd, ['apply', '-R', patch]);
     await gitOk(cwd, ['update-ref', '-d', snapshotRef(before.commit)]);
     await gitOk(cwd, ['update-ref', '-d', snapshotRef(after.commit)]);
-    return { ok: true, files: (diff.match(/^diff --git /gm) ?? []).length };
+    return { ok: true, files: files.length };
   } catch (e) {
     return { ok: false, error: `Couldn't undo the change: ${gitError(e)}` };
   } finally {

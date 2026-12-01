@@ -550,7 +550,9 @@ export function nextLink(header: string | null): string | undefined {
 
 /// Every page of a Bitbucket list, up to `pages`. A page that can't be read
 /// fails the whole list: a short list reads as pull requests or comments gone.
-async function bbAll<T>(f: Fetch, url: string, auth: Record<string, string>, pages = 5): Promise<T[] | undefined> {
+/// `whole`: so does a list longer than `pages`, for a caller that counts the
+/// list or reads what's missing from it as closed (open pull requests).
+async function bbAll<T>(f: Fetch, url: string, auth: Record<string, string>, pages = 5, whole = false): Promise<T[] | undefined> {
   const out: T[] = [];
   let next: string | undefined = url;
   for (let i = 0; next && i < pages; i++) {
@@ -559,12 +561,12 @@ async function bbAll<T>(f: Fetch, url: string, auth: Record<string, string>, pag
     out.push(...(page.values ?? []));
     next = page.next;
   }
-  return out;
+  return whole && next ? undefined : out;
 }
 
 /// Every page of a GitHub list, following `Link: rel="next"`, up to `pages`.
 /// A page that can't be read fails the whole list, as bbAll.
-async function ghAll<T>(f: Fetch, url: string, headers: Record<string, string>, pages = 5): Promise<T[] | undefined> {
+async function ghAll<T>(f: Fetch, url: string, headers: Record<string, string>, pages = 5, whole = false): Promise<T[] | undefined> {
   const out: T[] = [];
   let next: string | undefined = url;
   for (let i = 0; next && i < pages; i++) {
@@ -573,8 +575,12 @@ async function ghAll<T>(f: Fetch, url: string, headers: Record<string, string>, 
     out.push(...page.body);
     next = page.next;
   }
-  return out;
+  return whole && next ? undefined : out;
 }
+
+/// How many pages of open pull requests are read (1,000 on Bitbucket, 2,000
+/// on GitHub). Past that the list is "couldn't be read", never a short one.
+const OPEN_PR_PAGES = 20;
 
 const names = (...n: Array<string | undefined>) => n.filter((x): x is string => !!x);
 
@@ -634,7 +640,7 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
     };
     return {
       open: async () => {
-        const list = await bbAll<BbPr>(f, `${base}/pullrequests?state=OPEN&pagelen=50`, auth);
+        const list = await bbAll<BbPr>(f, `${base}/pullrequests?state=OPEN&pagelen=50`, auth, OPEN_PR_PAGES, true);
         return list
           ? list.map((p) => ({
               id: String(p.id),
@@ -690,7 +696,7 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
   type GhPr = { number: number; title: string; html_url: string; updated_at: string; draft?: boolean; head?: { ref?: string; sha?: string }; base?: { ref?: string }; user?: { login?: string } };
   return {
     open: async () => {
-      const list = await ghAll<GhPr>(f, `${base}/pulls?state=open&per_page=100`, gh);
+      const list = await ghAll<GhPr>(f, `${base}/pulls?state=open&per_page=100`, gh, OPEN_PR_PAGES, true);
       return list
         ? list.map((p) => ({ id: String(p.number), url: p.html_url, title: p.title, branch: p.head?.ref ?? '', head: p.head?.sha ?? '', updatedAt: p.updated_at, draft: p.draft === true, author: names(p.user?.login), ...(p.base?.ref ? { target: p.base.ref } : {}) }))
         : null;

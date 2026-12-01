@@ -654,6 +654,11 @@ export interface FlowRun {
   /// repos themselves: no file edits outside its own files folder, and only
   /// shell commands that read, whatever its trust.
   readsOnly?: boolean;
+  /// Its worker's work changes no code, as far as its flows say (see
+  /// Orchestration origin `onlyReads`). A judgment, not a lock: nothing here
+  /// refuses a write, as `readsOnly` does. It decides one thing, that this
+  /// run doesn't make a thread working in the same checkout wait.
+  onlyReads?: boolean;
   /// A one-shot grant, not a standing one: the id of the step the user just
   /// approved by clicking Continue on an `externalAction` / `riskyStep`
   /// pause. Consulted

@@ -2878,6 +2878,8 @@ export interface IPCInvokeMap {
   /// Abort a whole batch: queued items become `cancelled`, running child
   /// runs are aborted. Idempotent.
   'orchestrator:abort': (args: { id: UUID }) => { ok: true } | { ok: false; error: string };
+  /// Stop one item of a batch; the rest carry on.
+  'orchestrator:abortItem': (args: { id: UUID; candidateId: string }) => { ok: true } | { ok: false; error: string };
   /// Pause a batch: nothing queued launches, and running child runs stop at
   /// their next step boundary. Idempotent.
   'orchestrator:pause': (args: { id: UUID }) => { ok: true } | { ok: false; error: string };
@@ -3101,7 +3103,8 @@ export interface IPCInvokeMap {
     /// With `conversation`, when the thread is on a worktree.
     place?: ErrandPlace;
     /// Start nothing on its own this time: the worktree couldn't be saved
-    /// for Undo, so its work waits for Start.
+    /// for Undo, or another worker is still changing it, so its work waits
+    /// for Start.
     holdLaunch?: boolean;
   }) => { ok: true; result: WorkerErrandResult } | { ok: false; error: string };
   /// Save a worktree's full state before a worker works in it (see
@@ -3116,6 +3119,8 @@ export interface IPCInvokeMap {
     | { ok: true; files: number }
     | { ok: false; error: string };
   'git:restoreWorktreeSnapshot': (args: { cwd: string; snapshot: WorktreeSnapshot }) => { ok: true } | { ok: false; error: string };
+  /// Let go of saves nothing can put back any more (by snapshot commit).
+  'git:dropWorktreeSnapshots': (args: { cwd: string; commits: string[] }) => { ok: true; dropped: number };
   'git:mergeBranchInto': (args: { cwd: string; branch: string; expectBranch?: string }) => { ok: true } | { ok: false; error: string };
   /// Everything in the worker's own directory, newest first. Deliverables the
   /// engine filed there plus anything the worker wrote for itself.

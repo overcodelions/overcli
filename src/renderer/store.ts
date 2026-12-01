@@ -72,6 +72,8 @@ import {
   worksInThreadCheckout,
   type WorktreeSnapshot,
   newlySettled,
+  settledKey,
+  snapshotsToDrop,
   type ErrandItemLike,
   workerAskContextNote,
   workerThreadKey,
@@ -4081,7 +4083,7 @@ export const useStore = create<StoreState>((set, get) => ({
           ...c,
           pendingContextUpdate: appendContextNotice(c.pendingContextUpdate, note),
           workerAsks: (c.workerAsks ?? []).map((a) =>
-            a.id === ask.id ? { ...a, reported: [...(a.reported ?? []), ...settled.map((i) => i.candidate.id)] } : a,
+            a.id === ask.id ? { ...a, reported: [...(a.reported ?? []), ...settled.map(settledKey)] } : a,
           ),
         }));
       }
@@ -4093,9 +4095,10 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!conv) return;
     const turns = threadTurns(getRunner(conversationId)?.events ?? []);
     // On a worktree, the work goes where the thread chose. A thread ask is
-    // its owner asking, so its work may start on its own; working here, the
-    // worktree is saved first so whatever starts has an Undo. If the save
-    // fails, nothing starts on its own and each piece waits for Start (which
+    // its owner asking, so its work may start on its own, one piece at a
+    // time; working here, the worktree is saved first so whatever starts has
+    // an Undo. If the save fails, or another worker is still changing these
+    // files, nothing starts on its own and each piece waits for Start (which
     // saves again, and won't start without one).
     const place = errandPlaceFor(conv, { checkoutPath: findContainerPath(get(), conversationId), worker });
     // The card and the cleared box come first, so the click registers at
@@ -4117,7 +4120,23 @@ export const useStore = create<StoreState>((set, get) => ({
     }));
     let saved: WorktreeSnapshot | undefined;
     let holdLaunch = false;
+    // Another worker is still changing these files (an ask sent from a
+    // card's answer buttons can arrive then; the composer waits). Nothing
+    // starts on its own behind it, and no save is taken: it would catch that
+    // work half done, and undoing "the answer's changes" would undo that
+    // worker's too. Each piece waits for Start, which saves once it's free.
+    let checkoutBusy = false;
     if (worksInThreadCheckout(place)) {
+      try {
+        const { checkoutHolderNow } = await import('./checkoutHolder');
+        checkoutBusy = !!checkoutHolderNow(conv.workerAsks, place.worktreePath);
+      } catch {
+        checkoutBusy = false;
+      }
+    }
+    if (checkoutBusy) {
+      holdLaunch = true;
+    } else if (worksInThreadCheckout(place)) {
       try {
         const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: place.worktreePath });
         if (snap.ok) saved = snap.snapshot;
@@ -4190,6 +4209,12 @@ export const useStore = create<StoreState>((set, get) => ({
       } catch {
         // No Undo for the answer; the files are as it left them.
       }
+    }
+    // A save nothing ended up needing (nothing started on it, the answer
+    // changed no files) is let go now rather than kept until it ages out.
+    if (saved && worksInThreadCheckout(place)) {
+      const spare = snapshotsToDrop(findConversation(get(), conversationId)?.workerAsks, [saved.commit]);
+      if (spare.length) void window.overcli.invoke('git:dropWorktreeSnapshots', { cwd: place.worktreePath, commits: spare }).catch(() => undefined);
     }
     // The thread's own agent sees the reply once, on its next turn.
     const note = workerAskContextNote({ ...ask, ...answered });

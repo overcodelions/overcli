@@ -194,6 +194,8 @@ export interface FlowRuntimeStartArgs {
   roleToolsCleared?: boolean;
   /// A test run: see FlowRun.trial.
   trial?: boolean;
+  /// Its worker's work changes no code: see FlowRun.onlyReads.
+  onlyReads?: boolean;
   /// A person approved it before it started: see FlowRun.launchApproved.
   launchApproved?: boolean;
   /// Nobody is watching this run, and the launcher is enforcing its own
@@ -1524,6 +1526,7 @@ export class FlowRuntimeImpl {
       ...(args.team ? { team: args.team } : {}),
       ...(args.allowExternalActions && !args.trial ? { allowExternalActions: true } : {}),
       ...(args.trial ? { trial: true } : {}),
+      ...(args.onlyReads ? { onlyReads: true } : {}),
       ...(args.roleTools?.length ? { roleTools: args.roleTools, ...(args.roleToolsCleared ? { roleToolsCleared: true } : {}) } : {}),
       ...(args.launchApproved ? { launchApproved: true } : {}),
       ...(runGrant.length ? { externalActionRunGrant: runGrant } : {}),
