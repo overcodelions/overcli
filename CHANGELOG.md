@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-11-30
+
 ### Added
 - **Ask a worker from a chat thread.** Type `@worker:Name` in a thread to ask one of the project's workers. It answers in the thread from the thread's last few turns, and the thread's agent hears the reply on its next turn. What it proposes starts as it would if you'd asked at its desk, up to its trust, or waits for Start on its card; nobody else's ask starts work in your worktree, and nothing from the thread goes into its memory. (#1329)
 - **Choose where it works.** On a worktree, a worker you ask works in this worktree or on its own branch off it. In this worktree its pieces of work run one at a time, the thread's agent waits while it changes files, and the worktree is saved before any work starts. Nothing starts there on its own if it can't be saved, or while another worker is still changing it: each piece waits for Start. On its own branch, Apply merges it into the branch it came from, on a clean tree, with the repo's hooks off. (#1329)
@@ -1635,7 +1637,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.1...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.2...HEAD
+[0.28.2]: https://github.com/overcodelions/overcli/compare/v0.28.1...v0.28.2
 [0.28.1]: https://github.com/overcodelions/overcli/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/overcodelions/overcli/compare/v0.27.5...v0.28.0
 [0.27.5]: https://github.com/overcodelions/overcli/compare/v0.27.4...v0.27.5
