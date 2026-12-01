@@ -44,7 +44,8 @@ import { FlowRuntimeImpl } from '../main/flows/runtime';
 import { OrchestratorImpl } from '../main/flows/orchestrator';
 import { WorkerEngine } from '../main/flows/workerEngine';
 import { SchedulerEngine } from '../main/flows/scheduler';
-import { pickDrafterBackend, resolveProducerModel } from '../shared/flows/drafterBackend';
+import { pickDrafterBackend, resolveWorkerModel } from '../shared/flows/drafterBackend';
+import { capFlow, capModel, setWorkerModelCeiling, workerModelCeiling } from '../shared/flows/modelCeiling';
 import { runHandoffOutputs } from '../shared/flows/worker';
 import type { MainToRendererEvent, UUID } from '../shared/types';
 import type { PermissionPolicy } from './args';
@@ -333,8 +334,9 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
       if (!backend) return { ok: false, error: 'No signed-in model is available to answer the flow.' };
       return runner.oneShot({
         backend,
-        model: resolveProducerModel(backend, worker.heartbeatModel, settings.flowModelDefaults),
+        model: capModel(backend, resolveWorkerModel(backend, worker.heartbeatModel, settings.flowModelDefaults), workerModelCeiling(worker.id), settings.flowModelDefaults),
         prompt,
+        costTag: { kind: 'supervisor', workerId: worker.id },
         cwd,
         permissionMode: 'plan',
         timeoutMs: 180_000,
@@ -772,13 +774,22 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   // A worker's flow on a connected repo or workspace ships through the
   // server: its own push and "did it ship" steps give way to the server's
   // pull-request step, and the server pushes and hands back the links.
-  flowRuntime.reshapeFlow = (flow, at) => {
-    if (!at.workerId) return flow;
+  // The org's model ceiling (Setup → Models): a worker that doesn't write code
+  // runs no turn and no step above it, unless an admin lifted it.
+  setWorkerModelCeiling((id) => {
+    const ceiling = loadOrgPolicy().policy.workerModelCeiling;
+    const w = ceiling ? workerEngine.get(id) : undefined;
+    return w && !w.aboveModelCeiling && !workerEngine.writesCode(w) ? ceiling : undefined;
+  });
+  flowRuntime.reshapeFlow = (original, at) => {
+    if (!at.workerId) return original;
+    const { flow, lowered } = capFlow(original, workerModelCeiling(at.workerId), Store.load().settings.flowModelDefaults);
+    if (lowered.length) log('info', 'flows', `"${flow.name}" runs under the org's model limit: ${lowered.join(', ')}.`);
     const list = org.repoList({ name: 'overcli', admin: true });
     if (!list.ok) return flow;
     const places = new Set([...list.repos.map((r: ConnectedRepo) => r.path), ...list.workspaces.map((w: { rootPath: string }) => w.rootPath)]);
     if (!places.has(at.projectPath)) return flow;
-    const shaped = serverShapedFlow(flow);
+    const shaped = serverShapedFlow(flow, { modelDefaults: Store.load().settings.flowModelDefaults });
     if (shaped) log('info', 'flows', `"${flow.name}" runs here with the server's push in place of ${flow.steps.length - shaped.steps.length + 1} shipping step(s).`);
     return shaped ?? flow;
   };

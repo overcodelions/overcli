@@ -186,6 +186,9 @@ export async function reviewWork(deps: DraftDeps, input: ReviewInput): Promise<R
     buildSystemPrompt: () => SYSTEM,
     userMessage: reviewPrompt(input),
     verb: 'review the worker',
+    // Reads a lot and judges it, but every suggestion goes past its manager.
+    tier: 'standard',
+    costTag: { kind: 'helper' },
     timeouts: { timeoutMs: 240_000, idleTimeoutMs: 120_000 },
     // Not plan: plan mode has it write a plan file. Everything it needs is in the prompt.
     permissionMode: 'default',

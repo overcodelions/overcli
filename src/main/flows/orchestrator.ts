@@ -51,8 +51,10 @@ import { SCHEDULE_AUTO_APPROVE_MAX } from '../../shared/flows/schedule';
 import {
   pickDrafterBackend,
   resolveProducerModel,
+  resolveWorkerModel,
 } from '../../shared/flows/drafterBackend';
 import { healthyBackends } from '../health';
+import { capModel, workerModelCeiling } from '../../shared/flows/modelCeiling';
 import { holdsCheckout } from '../../shared/workerMentions';
 import { BUILD_FAILED_HEADING } from './mergeOnConflict';
 import type { RunnerManager } from '../runner';
@@ -421,7 +423,12 @@ export class OrchestratorImpl {
     // Never trust a pinned model against a backend it may not belong to: the
     // pin and the backend are resolved from different places and can drift
     // apart (a worker hired under one default provider, run under another).
-    const model = resolveProducerModel(backend, args.model, settings.flowModelDefaults);
+    // A worker's turn with no planning model of its own runs on the fast tier,
+    // not the flagship (`resolveWorkerModel`).
+    // and never above the org's ceiling for it (`workerModelCeiling`).
+    const model = args.progressWorkerId
+      ? capModel(backend, resolveWorkerModel(backend, args.model, settings.flowModelDefaults), workerModelCeiling(args.progressWorkerId), settings.flowModelDefaults)
+      : resolveProducerModel(backend, args.model, settings.flowModelDefaults);
     // Run in the project so MCP servers scoped to that repo (and the model's
     // own file tools) resolve; fall back to home if no project path given.
     const cwd = args.projectPath?.trim();

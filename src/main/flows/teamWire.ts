@@ -8,7 +8,8 @@ import type { MainToRendererEvent, UUID } from '../../shared/types';
 import type { Worker } from '../../shared/flows/worker';
 import { sourceFlowIdOfPiece, withStepTools, type TeamHireRequest } from '../../shared/flows/team';
 import { loadAllFlows, saveFlow } from './storage';
-import { pickDrafterBackend, resolveProducerModel } from '../../shared/flows/drafterBackend';
+import { pickDrafterBackend, resolveWorkerModel } from '../../shared/flows/drafterBackend';
+import { capModel, workerModelCeiling } from '../../shared/flows/modelCeiling';
 import { healthyBackends } from '../health';
 import type { RunnerManager } from '../runner';
 import { Store } from '../store';
@@ -177,8 +178,9 @@ export function createTeamEngine(deps: {
       if (!backend) return { ok: false, error: `No signed-in model is available for ${worker.name}.` };
       const res = await runner.oneShot({
         backend,
-        model: resolveProducerModel(backend, worker.heartbeatModel, settings.flowModelDefaults),
+        model: capModel(backend, resolveWorkerModel(backend, worker.heartbeatModel, settings.flowModelDefaults), workerModelCeiling(worker.id), settings.flowModelDefaults),
         prompt,
+        costTag: { kind: 'team', workerId: worker.id },
         ...(attachments?.length ? { attachments } : {}),
         cwd: os.homedir(),
         permissionMode: 'plan',

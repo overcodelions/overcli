@@ -406,6 +406,8 @@ export function createOrgService(
             buildSystemPrompt: () => system,
             userMessage: message,
             verb: 'pick a picture',
+            tier: 'fast',
+            costTag: { kind: 'helper' },
             timeouts: { timeoutMs: 60_000, idleTimeoutMs: 45_000 },
             permissionMode: 'plan',
           }).then((r) => (r.ok ? r.text : null)),
