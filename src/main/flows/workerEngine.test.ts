@@ -3745,19 +3745,88 @@ describe('multi-flow routing', () => {
 });
 
 describe('standing changes told in an errand', () => {
-  it('go into its journal as notes, out of its reply, and it is told not to start work for them', async () => {
+  const REPLY = '<subject>Track Introw weekly</subject>\nDone: Introw is on my weekly check.\n<remember>Each weekly check also covers Introw, against its own snapshot.</remember>\n<candidates>[]</candidates>';
+  const NOTE = 'Each weekly check also covers Introw, against its own snapshot.';
+  const asked = (h: ReturnType<typeof makeHarness>, errand: string, reply = REPLY) =>
+    h.orchestrations.set('orch-1', workerBatch({
+      origin: { kind: 'worker', workerId: 'worker-1', workerName: 'Scout', task: 'errand', errand } as Orchestration['origin'],
+      producer: { prompt: 'p', reply },
+    }));
+  const notes = (h: ReturnType<typeof makeHarness>) => h.journal.filter((e) => e.kind === 'note').map((e) => e.note);
+
+  it('go into its journal when the ask says so, and the reply says what was noted with a way back', async () => {
     const h = makeHarness({ seed: [seedWorker()] });
     h.engine.start();
-    h.orchestrations.set('orch-1', workerBatch({
-      origin: { kind: 'worker', workerId: 'worker-1', workerName: 'Scout', task: 'errand', errand: 'Add Introw to the weekly check too' } as Orchestration['origin'],
-      producer: { prompt: 'p', reply: '<subject>Track Introw weekly</subject>\nDone: Introw is on my weekly check.\n<remember>Each weekly check also covers Introw, against its own snapshot.</remember>\n<candidates>[]</candidates>' },
-    }));
-    const res = await h.engine.runErrand('worker-1', 'Add Introw to the weekly check too');
+    const errand = 'From now on, add Introw to the weekly check too';
+    asked(h, errand);
+    const res = await h.engine.runErrand('worker-1', errand);
     expect(h.parked[0].prompt).toContain('STANDING CHANGES');
-    expect(h.parked[0].prompt).toContain('Changing an instruction is not work');
+    expect(h.parked[0].prompt).toContain('Changing an');
     if (!res.ok) throw new Error(res.error);
-    expect(res.result.reply).toBe('Done: Introw is on my weekly check.');
-    expect(h.journal.filter((e) => e.kind === 'note').map((e) => e.note)).toEqual(['Each weekly check also covers Introw, against its own snapshot.']);
+    expect(res.result.reply).toBe(`Done: Introw is on my weekly check.\n\nNoted for future work:\n• ${NOTE}\nSay “forget that” to take it back.`);
+    expect(res.result.choices).toEqual(['Forget that']);
+    expect(notes(h)).toEqual([NOTE]);
+  });
+
+  it('asks, rather than keeps, when the ask did not say from now on, and keeps it on Yes', async () => {
+    const h = makeHarness({ seed: [seedWorker()] });
+    h.engine.start();
+    const errand = 'Add Introw to the weekly check too';
+    asked(h, errand);
+    const res = await h.engine.runErrand('worker-1', errand);
+    if (!res.ok) throw new Error(res.error);
+    expect(res.result.reply).toBe(`Done: Introw is on my weekly check.\n\nShould I keep doing this from now on?\n\u2022 ${NOTE}`);
+    expect(res.result.choices).toEqual(['Yes, keep doing this', 'No, just this once']);
+    expect(notes(h)).toEqual([]);
+    const parked = h.parked.length;
+    const yes = await h.engine.runErrand('worker-1', 'Yes, keep doing this');
+    if (!yes.ok) throw new Error(yes.error);
+    expect(h.parked).toHaveLength(parked);
+    expect(notes(h)).toEqual([NOTE]);
+    expect(yes.result.reply).toContain('Noted for future work');
+    expect(yes.result.choices).toEqual(['Forget that']);
+  });
+
+  it('keeps nothing on "No, just this once"', async () => {
+    const h = makeHarness({ seed: [seedWorker()] });
+    h.engine.start();
+    const errand = 'Only use the staging numbers for this one';
+    asked(h, errand);
+    await h.engine.runErrand('worker-1', errand);
+    const no = await h.engine.runErrand('worker-1', 'No, just this once');
+    if (!no.ok) throw new Error(no.error);
+    expect(no.result.reply).toBe('OK, just this once.');
+    expect(notes(h)).toEqual([]);
+    // Nothing left to say yes to.
+    const late = await h.engine.runErrand('worker-1', 'Yes, keep doing this');
+    if (!late.ok) throw new Error(late.error);
+    expect(late.result.reply).toMatch(/nothing I asked about keeping/);
+    expect(notes(h)).toEqual([]);
+  });
+
+  it('takes back the last noted ask on "forget that", with no model turn', async () => {
+    const h = makeHarness({ seed: [seedWorker()] });
+    h.engine.start();
+    asked(h, 'Remember this: add Introw to the weekly check');
+    await h.engine.runErrand('worker-1', 'Remember this: add Introw to the weekly check');
+    expect(notes(h)).toEqual([NOTE]);
+    const parked = h.parked.length;
+    const res = await h.engine.runErrand('worker-1', 'Forget that');
+    if (!res.ok) throw new Error(res.error);
+    expect(h.parked).toHaveLength(parked);
+    expect(res.result.reply).toBe(`Forgot “${NOTE}”. I won’t follow that from now on.`);
+    expect(notes(h)).toEqual([]);
+    const again = await h.engine.runErrand('worker-1', 'forget that.');
+    if (!again.ok) throw new Error(again.error);
+    expect(again.result.reply).toMatch(/nothing I noted/);
+  });
+
+  it('reads which asks say to remember, and which take it back', async () => {
+    const { asksToRemember, asksToForget } = await import('./workerEngine');
+    for (const t of ['Remember this for next time', 'From now on skip drafts', 'Always cc Dana', 'Going forward, use the EU region', 'Stop sending the Friday digest']) expect(asksToRemember(t)).toBe(true);
+    for (const t of ['Use the staging numbers for this one', 'Fix the login bug in acme-api', 'Summarise the thread']) expect(asksToRemember(t)).toBe(false);
+    for (const t of ['Forget that', 'please forget that note', 'undo that', 'forget those']) expect(asksToForget(t)).toBe(true);
+    for (const t of ['Forget the old spec and use the new one', 'forget it, do the staging one instead please']) expect(asksToForget(t)).toBe(false);
   });
 });
 

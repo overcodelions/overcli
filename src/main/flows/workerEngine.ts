@@ -436,15 +436,70 @@ const REPLIES_HINT = [
 /// read only when something thinks to open it.
 const REMEMBER_HINT = [
   '',
-  'STANDING CHANGES. If this changes how you do your job from now on (track something',
-  'new, stop doing something, a rule to follow), record it in your journal, one line',
-  'each, as an instruction to yourself:',
+  'STANDING CHANGES. Only when your manager says this applies from now on (they write',
+  '"remember", "from now on", "always", "next time" or the like), record it in your',
+  'journal, one line each, as an instruction to yourself:',
   '  <remember>Each weekly check also covers Introw, against its own snapshot.</remember>',
-  'Every later shift and errand reads your journal; a note in a file does not reach',
-  'them, so don\u2019t keep it in a file instead. Changing an instruction is not work: start',
-  'nothing just because of it, unless you were asked to do something now as well. Your',
-  'next shift picks it up. Leave it out when nothing changes from now on.',
+  'An instruction about how to do THIS ask is not a standing change, however firmly it is',
+  'put: leave it out, and don\u2019t carry it into later asks. Lines you record are shown to',
+  'your manager, who can take them back. Every later shift and errand reads your journal;',
+  'a note in a file does not reach them, so don\u2019t keep it in a file instead. Changing an',
+  'instruction is not work: start nothing just because of it, unless you were asked to do',
+  'something now as well.',
 ];
+
+/// An ask that says what it tells applies from now on. Only such an ask's
+/// `<remember>` lines are kept: a worker left to judge "is this standing?" took
+/// one task's instructions as rules and followed them on every later task.
+const REMEMBER_ASK = /\b(remember|from now on|going forward|in (?:the )?future|always|never|every time|each time|next time|stop (?:doing|sending|including|adding|using)|don'?t ever|keep in mind|make a note|take a note|note that|for future)\b/i;
+
+export function asksToRemember(errand: string): boolean {
+  return REMEMBER_ASK.test(errand);
+}
+
+/// "Forget that": take back what the last ask that saved notes saved. Also
+/// what the one-tap reply under a saved note sends.
+const FORGET_ASK = /^\s*(?:please\s+)?(?:forget|undo|scratch|don'?t remember)\s+(?:that|this|it|those|them|the last (?:one|note))(?:\s+notes?)?\s*[.!]?\s*$/i;
+
+export function asksToForget(errand: string): boolean {
+  return FORGET_ASK.test(errand);
+}
+
+/// The two answers to "Should I keep doing this from now on?". Also typed.
+export const KEEP_IT = 'Yes, keep doing this';
+export const JUST_ONCE = 'No, just this once';
+const KEEP_ASK = /^\s*(?:yes,?\s*)?keep doing (?:this|that|it)(?: from now on)?\s*[.!]?\s*$/i;
+const ONCE_ASK = /^\s*(?:no,?\s*)?just (?:this|that) once\s*[.!]?\s*$/i;
+
+export function asksToKeep(errand: string): boolean {
+  return KEEP_ASK.test(errand);
+}
+
+export function asksJustOnce(errand: string): boolean {
+  return ONCE_ASK.test(errand);
+}
+
+/// The reply as the person reads it: what was noted for later, with the
+/// one-tap way to take it back, or what it would keep doing, asked rather
+/// than assumed (the ask didn't say "from now on", so the worker can't tell a
+/// change to its job from how to do this one task).
+export function withNoted(reply: string, choices: string[], noted: string[], offered: string[] = []): { reply: string; choices: string[] } {
+  const bullets = (xs: string[]) => xs.map((l) => `\u2022 ${l}`).join('\n');
+  const lead = reply ? `${reply}\n\n` : '';
+  if (noted.length) {
+    return {
+      reply: `${lead}Noted for future work:\n${bullets(noted)}\nSay \u201cforget that\u201d to take ${noted.length > 1 ? 'them' : 'it'} back.`,
+      choices: [...choices.slice(0, 3), 'Forget that'],
+    };
+  }
+  if (offered.length) {
+    return {
+      reply: `${lead}Should I keep doing ${offered.length > 1 ? 'these' : 'this'} from now on?\n${bullets(offered)}`,
+      choices: [...choices.slice(0, 2), KEEP_IT, JUST_ONCE],
+    };
+  }
+  return { reply, choices };
+}
 
 /// How long a Slack thread's conversation with a worker is kept, and how
 /// many threads per worker. Matches how long the front door keeps a thread.
@@ -537,6 +592,9 @@ export class WorkerEngine {
   private readonly journal: NonNullable<WorkerEngineDeps['journal']>;
   private readonly spend: NonNullable<WorkerEngineDeps['spend']>;
   private readonly spendAll: NonNullable<WorkerEngineDeps['spendAll']>;
+  /// What each worker last asked whether to keep doing from now on, until
+  /// its manager answers (`answerOffer`).
+  private readonly offeredNotes = new Map<string, string[]>();
   private readonly treasuryStore: NonNullable<WorkerEngineDeps['treasuryStore']>;
   private readonly handoffStore: NonNullable<WorkerEngineDeps['handoffStore']>;
   private readonly awayStore: NonNullable<WorkerEngineDeps['awayStore']>;
@@ -1231,6 +1289,48 @@ export class WorkerEngine {
     const at = this.now();
     const wrote = this.journal.append({ id: `note-${w.id}-${at}`, workerId: w.id, kind: 'note', at, title: '', note });
     return wrote ? { ok: true } : { ok: false, error: "Couldn't save that note." };
+  }
+
+  /// What an ask told it to remember from now on, as notes marked as told in
+  /// an ask (so \u201cforget that\u201d finds them). The lines saved.
+  private rememberFromAsk(w: Worker, lines: string[]): string[] {
+    const at = this.now();
+    const saved: string[] = [];
+    lines.forEach((line, i) => {
+      const note = line.trim().slice(0, WORKER_NOTE_MAX);
+      if (note && this.journal.append({ id: `note-ask-${w.id}-${at}-${i}`, workerId: w.id, kind: 'note', at, title: '', note })) saved.push(note);
+    });
+    return saved;
+  }
+
+  /// Keep, or let go of, what it last asked whether to keep doing. Held in
+  /// memory only: after a restart the question is simply asked again.
+  private answerOffer(w: Worker, keep: boolean): WorkerErrandResult {
+    const offered = this.offeredNotes.get(w.id) ?? [];
+    this.offeredNotes.delete(w.id);
+    const done = (reply: string, choices?: string[]): WorkerErrandResult => ({ orchestrationId: '', count: 0, queued: 0, launchedNothing: true, reply, ...(choices ? { choices } : {}) });
+    if (!offered.length) return done('There’s nothing I asked about keeping. Tell me what to do from now on and I’ll note it.');
+    if (!keep) return done('OK, just this once.');
+    const noted = this.rememberFromAsk(w, offered);
+    this.emitWorker(this.workers.get(w.id) ?? w);
+    const shown = withNoted('', [], noted);
+    return done(shown.reply, shown.choices);
+  }
+
+  /// Take back the notes the last ask that saved any saved, and start the
+  /// conversation it was said in over.
+  private forgetLastNoted(w: Worker, conversation?: string): WorkerErrandResult {
+    const told = this.journal.load(w.id).filter((e) => e.kind === 'note' && e.id.startsWith(`note-ask-${w.id}-`));
+    const last = told.reduce((n, e) => Math.max(n, e.at), 0);
+    const gone = told.filter((e) => e.at === last && this.forgetNote(w.id, e.id).ok).map((e) => e.note ?? '');
+    if (gone.length) {
+      this.forgetConversations(w.id, { threadKeys: conversation ? [conversation] : [], desk: !conversation });
+      this.emitWorker(this.workers.get(w.id) ?? w);
+    }
+    const reply = gone.length
+      ? `Forgot ${gone.map((n) => `\u201c${n}\u201d`).join(' and ')}. I won\u2019t follow ${gone.length > 1 ? 'those' : 'that'} from now on.`
+      : 'There\u2019s nothing I noted from an ask to forget. Notes I keep are on my page, where each can be taken off.';
+    return { orchestrationId: '', count: 0, queued: 0, launchedNothing: true, reply };
   }
 
   /// Take a note out of its memory: a standing instruction that no longer
@@ -2575,6 +2675,11 @@ export class WorkerEngine {
     place?: ErrandPlace,
     holdLaunch?: boolean,
   ): Promise<{ ok: true; errand: WorkerErrandResult } | { ok: false; error: string }> {
+    // Taking back what an ask told it to remember: no model turn, and the
+    // conversation that heard it starts over, or it would still act on it.
+    if (!from && !untrusted && asksToForget(errand)) return { ok: true, errand: this.forgetLastNoted(w, conversation) };
+    // The answer to "Should I keep doing this from now on?": no model turn either.
+    if (!from && !untrusted && (asksToKeep(errand) || asksJustOnce(errand))) return { ok: true, errand: this.answerOffer(w, asksToKeep(errand)) };
     const at = this.now();
     const rejected = this.journal.rejectedTitles(w.id);
     // What starts on its own: one rule for the drafted answer flow and for
@@ -2731,8 +2836,15 @@ export class WorkerEngine {
     const rawReply = batch?.producer?.reply ?? '';
     const reply = errandReply(rawReply);
     const choices = errandChoices(rawReply);
-    // Standing changes it was told about, into its journal for every later turn.
-    if (!from && !untrusted) for (const line of errandRemembers(rawReply)) this.remember(fresh.id, line);
+    // Standing changes it was told about, into its journal for every later
+    // turn: only from its manager, only when the ask said so, and said back.
+    // Not said? Asked instead: kept only on "Yes, keep doing this".
+    const proposed = !from && !untrusted ? errandRemembers(rawReply) : [];
+    const told = asksToRemember(errand);
+    const noted = told ? this.rememberFromAsk(fresh, proposed) : [];
+    const offered = !told ? proposed : [];
+    if (offered.length) this.offeredNotes.set(fresh.id, offered);
+    const shown = withNoted(reply, choices, noted, offered);
     // What the worker decided to call this. Falls back to the raw ask, which
     // is what every errand was called before — a worker that skips the tag
     // must not end up with an unnamed row.
@@ -2795,8 +2907,8 @@ export class WorkerEngine {
             count: 1,
             queued: built.queued,
             launchedNothing: false,
-            reply,
-            ...(choices.length ? { choices } : {}),
+            reply: shown.reply,
+            ...(shown.choices.length ? { choices: shown.choices } : {}),
           },
         };
       }
@@ -2851,8 +2963,8 @@ export class WorkerEngine {
         count: res.count,
         queued: res.queued,
         launchedNothing,
-        reply,
-        ...(choices.length ? { choices } : {}),
+        reply: shown.reply,
+        ...(shown.choices.length ? { choices: shown.choices } : {}),
       },
     };
   }
