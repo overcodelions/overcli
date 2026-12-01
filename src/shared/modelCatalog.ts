@@ -438,12 +438,31 @@ export function tierDefault(
   tier: ModelSpeed,
   defaults?: FlowModelDefaults,
 ): string | undefined {
-  const override = defaults?.[backend]?.[tier]?.trim();
-  if (override) {
+  // The org's pin first: on a server it is the admin's rule (org.json
+  // `modelDefaults`), over whatever the machine's own settings say.
+  for (const pins of [orgPins(), defaults]) {
+    const override = pins?.[backend]?.[tier]?.trim();
+    if (!override) continue;
     const canon = canonicalizePremiumModel(backend, override);
     if (isSupportedPremiumModel(backend, canon)) return canon;
   }
   return latestAtTier(backend, tier);
+}
+
+let readOrgModelDefaults: () => FlowModelDefaults | undefined = () => undefined;
+
+/// Where the org's tier pins are read from: set by a host that has org rules
+/// (the server), so every tier lookup in the process honours them.
+export function setOrgModelDefaults(read: () => FlowModelDefaults | undefined): void {
+  readOrgModelDefaults = read;
+}
+
+function orgPins(): FlowModelDefaults | undefined {
+  try {
+    return readOrgModelDefaults();
+  } catch {
+    return undefined;
+  }
 }
 
 /// Rewrite a model id to whatever its own tier currently resolves to.

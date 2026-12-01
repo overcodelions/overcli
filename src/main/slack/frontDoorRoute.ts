@@ -3,22 +3,7 @@
 // the person is asked to pick.
 
 import { oneShotDraftText, type DraftDeps } from '../flows/drafter';
-import { pickDrafterBackend } from '../../shared/flows/drafterBackend';
-import { tierDefault, type ModelSpeed } from '../../shared/modelCatalog';
-import { healthyBackends } from '../health';
 import type { FrontDoorWorker } from './frontDoor';
-
-/// The model at `tier` for whichever CLI is signed in. Undefined: the
-/// drafter's own default (no tiers on that backend).
-export async function tierModel(deps: DraftDeps, tier: ModelSpeed): Promise<string | undefined> {
-  const healthy = await healthyBackends(deps.settings.backendPaths);
-  const backend = pickDrafterBackend({
-    preferred: deps.settings.preferredBackend,
-    isHealthy: (b) => healthy.has(b),
-    isEnabled: (b) => deps.settings.disabledBackends[b] !== true,
-  });
-  return backend && backend !== 'ollama' ? tierDefault(backend, tier, deps.settings.flowModelDefaults) : undefined;
-}
 
 const SYSTEM = [
   'You route a request from someone at work to the one AI worker best suited to do it.',
@@ -64,10 +49,12 @@ const DESK = [
 /// A question nobody's job covers, answered by the door itself, with the
 /// workers named so it can point at one that could look something up.
 export async function answerGeneral(deps: DraftDeps, text: string, context: string, workers: FrontDoorWorker[]): Promise<string | null> {
-  const model = await tierModel(deps, 'standard');
   const list = workers.slice(0, 40).map((w) => `- ${w.name}${w.tagline ? ` — ${w.tagline}` : ''}${w.tools?.length ? ` (tools: ${w.tools.join(', ')})` : ''}${w.code ? ` (reads code: ${w.code})` : ''}`).join('\n');
   const res = await oneShotDraftText(deps, {
-    ...(model ? { model } : {}),
+    // Claude has no standard model: this steps down to the fast one, where
+    // working it out beforehand left the model unset and ran it on the flagship.
+    tier: 'standard',
+    costTag: { kind: 'slack' },
     buildSystemPrompt: () => DESK,
     userMessage: `Question:\n${text.slice(0, 4000)}${context ? `\n\nThe thread so far:\n${context}` : ''}${list ? `\n\nWorkers people can ask:\n${list}` : ''}`,
     verb: 'answer the question',
@@ -94,10 +81,10 @@ export function readRoute(reply: string, workers: FrontDoorWorker[]): { workerId
 
 export async function routeRequest(deps: DraftDeps, text: string, workers: FrontDoorWorker[], related?: Array<{ title: string; who: string }>): Promise<{ workerId: string; why: string } | null> {
   if (!workers.length) return null;
-  // Picking from a list: the fast tier, so the person isn't kept waiting.
-  const model = await tierModel(deps, 'fast');
   const res = await oneShotDraftText(deps, {
-    ...(model ? { model } : {}),
+    // Picking from a list: the fast tier, so the person isn't kept waiting.
+    tier: 'fast',
+    costTag: { kind: 'slack' },
     buildSystemPrompt: () => SYSTEM,
     userMessage: routePrompt(text, workers.slice(0, 40), related),
     verb: 'route the request',

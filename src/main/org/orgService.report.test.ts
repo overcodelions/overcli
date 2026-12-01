@@ -207,8 +207,23 @@ describe('OrgService.report', () => {
     // Not a number: the default window.
     const fallback = svc.report(pat, Number('soon'));
     expect(fallback.ok && fallback.report.days).toBe(30);
-    expect(svc.report(pat, 14)).toEqual({ ok: false, error: 'Pick 7 days, 30 days or all time (0).' });
+    expect(svc.report(pat, 14)).toEqual({ ok: false, error: 'Pick 7 days, 30 days, this month or all time (0).' });
     expect(svc.report(pat, -7).ok).toBe(false);
+  });
+
+  it('reports this month from the 1st, against last month to the same date', () => {
+    const DAY = 86_400_000;
+    // NOW is Sep 10: this month is Sep 1-10, the prior Aug 1-10.
+    const { svc } = harness({ facts: [run('ana', 1), run('ana', 3, new Date(2026, 7, 5, 12).getTime()), run('ana', 100, new Date(2026, 7, 20, 12).getTime()), run('ana', 50, NOW - 12 * DAY)] });
+    const month = svc.report(pat, 'month');
+    if (!month.ok) throw new Error(month.error);
+    expect(month.report.daily).toHaveLength(10);
+    expect(month.report.daily[0].day).toBe('2026-09-01');
+    expect(month.report.totals.costUSD).toBe(1);
+    // Aug 5 counts; Aug 20 and Aug 29 are past the same date last month.
+    expect(month.prior?.costUSD).toBe(3);
+    expect(new Date(month.prior!.sinceMs).getDate()).toBe(1);
+    expect(new Date(month.prior!.untilMs).getDate()).toBe(11);
   });
 
   it('adds up the window of equal length before, for the visible workers only', () => {

@@ -7800,6 +7800,8 @@ export const CONSOLE_JS = String.raw`
         h('div', { class: 'stack', style: 'gap:4px' }, opts.numbered ? h('span', { class: 'label', text: 'Step ' + (i + 1) + ' of ' + pages.length }) : null,
           h('h2', { class: 'wz-title', text: p.title }), p.intro ? h('p', { class: 'faint', style: 'margin:0', text: p.intro }) : null)]
         .concat(p.body.filter(Boolean), foot ? [foot] : []));
+      // Anything on the page that reads live (its History) reads again.
+      [].forEach.call(main.querySelectorAll('.wk-history'), function (el) { if (el._reload) el._reload(); });
       // A page starts at its top, under the pinned head.
       if (scroll) {
         var head = document.querySelector('.wk-sticky');
@@ -8379,7 +8381,54 @@ export const CONSOLE_JS = String.raw`
               };
               return h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, sel, said);
             })()),
-          cloud: section('Cloud role', 'The AWS role its shell and its tools use: one set up on Setup → Secrets as OVERGO_AWSWORKER_ROLE (the default) or OVERGO_AWSWORKER_ROLE_<NAME>. Never the role this server runs with. CloudTrail names the worker on every call.',
+          planning: w.planning ? section('Conversation model', 'How it talks and decides what to do: answers, replies, and picking which flow to run. The work itself runs in its flows’ steps, each on its own model (below). Fast suits most workers; every change is on its History, to Restore.',
+            (function () {
+              var p = w.planning;
+              var TIER = { fast: 'Fast', standard: 'Standard', thinking: 'Thinking', frontier: 'Frontier' };
+              var said = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
+              if (!p.choices.length) return h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: p.model + ' on ' + p.backend + '.' });
+              var known = p.choices.some(function (c) { return c.id === p.model; });
+              var sel = h('select', { 'aria-label': 'Conversation model', style: 'max-width:420px', disabled: !w.youManage },
+                (known ? [] : [h('option', { value: p.model, text: p.model + ' (no longer offered)', selected: true })]).concat(p.choices.map(function (c) {
+                  return h('option', { value: c.id, text: c.id + ' · ' + (TIER[c.tier] || c.tier), selected: c.id === p.model });
+                })));
+              sel.onchange = function () {
+                var was = p.model;
+                sel.disabled = true;
+                api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { heartbeatModel: sel.value } }).then(function (x) {
+                  sel.disabled = false; said.textContent = ''; said.appendChild(msg(x, 'Saved. Its next turn uses it.'));
+                  if (x.ok !== false) p.model = sel.value; else sel.value = was;
+                });
+              };
+              // Its flows' steps and their models, read only: where the work runs.
+              var steps = h('div', { class: 'stack', style: 'gap:4px;margin-top:10px' });
+              api('GET', '/api/workers/' + encodeURIComponent(w.id) + '/models').then(function (m) {
+                if (!m || m.ok === false || !(m.flows || []).length) return;
+                append(steps, (m.flows || []).map(function (f) {
+                  return h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'Its flow “' + f.name + '”: ' + (f.steps || []).map(function (s) { return s.label + ' on ' + (s.model || 'no model set'); }).join(', ') + '.' });
+                }));
+              });
+              return h('div', null, h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, sel, w.youManage ? said : h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Its manager can change it.' })), steps);
+            })()) : null,
+          ceiling: section('Model limit', 'Setup → Models can limit workers that don’t write code to cheaper models. Ticked, it ignores that limit and every step keeps the model its flow names.',
+            (function () {
+              if (w.coding) return h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: 'It writes code, so the org’s model limit never applies to it.' });
+              var admin = !!(state.me && state.me.admin);
+              var LIMIT = { fast: 'Fast only', standard: 'Up to Standard', thinking: 'Up to Thinking' };
+              var box = h('input', { type: 'checkbox', checked: !!w.aboveModelCeiling, disabled: !admin || !w.modelLimit });
+              var now = h('p', { class: 'faint', style: 'font-size:12.5px;margin:6px 0 0', text: w.modelLimit ? 'The org’s limit now: ' + (LIMIT[w.modelLimit] || w.modelLimit) + '.' : 'No limit is set on Setup → Models, so there’s nothing to ignore now.' });
+              var said = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
+              box.onchange = function () {
+                box.disabled = true;
+                api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { aboveModelCeiling: box.checked ? true : null } }).then(function (x) {
+                  box.disabled = !w.modelLimit; said.textContent = ''; said.appendChild(msg(x, 'Saved. It applies from its next run.'));
+                  if (x.ok !== false) w.aboveModelCeiling = box.checked || undefined;
+                  else box.checked = !box.checked;
+                });
+              };
+              return h('div', null, h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, h('label', { class: 'toggle' }, box, h('span', { text: 'Can use any model' })), admin ? said : h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Only an admin can change it.' })), now);
+            })()),
+          cloud: section('Cloud role','The AWS role its shell and its tools use: one set up on Setup → Secrets as OVERGO_AWSWORKER_ROLE (the default) or OVERGO_AWSWORKER_ROLE_<NAME>. Never the role this server runs with. CloudTrail names the worker on every call.',
             (function () {
               var roles = w.cloudRoles || [];
               var current = w.cloudRole || 'default';
@@ -8464,7 +8513,7 @@ export const CONSOLE_JS = String.raw`
         var nTrig = (d.triggers || []).length;
         var steps = [
           ['basics', 'Basics', 'Its name, its face, and the line people see under its name.', w.name + (w.tagline ? ' · ' + w.tagline : ''), [g.picture, g.name, g.tagline]],
-          ['where', 'Where it works', 'What it can read and change, how its work runs, and the tools it uses.', placeShort(w.place) + ' · ' + plural((w.tools || []).length, 'tool', 'tools'), [g.where, g.flow, a.writes, a.role, a.tools, a.cloud]],
+          ['where', 'Where it works', 'What it can read and change, how its work runs, and the tools it uses.', placeShort(w.place) + ' · ' + plural((w.tools || []).length, 'tool', 'tools'), [g.where, g.flow, a.writes, a.planning, a.ceiling, a.role, a.tools, a.cloud]],
           ['who', 'Who it works with', 'Who it answers to, who may ask it, whose asks start straight away, and where it listens in Slack.', 'Answers to ' + (w.manager || 'nobody yet') + ' · ' + askers(w) + ' can ask' + ((w.slackHomeChannels || []).length ? ' · ' + plural(w.slackHomeChannels.length, 'Slack channel', 'Slack channels') : ''),
             [g.boss, g.who, settings ? null : a.others, homeChannelsPanel(w), g.slack, a.handOn]],
           ['when', 'When it works', 'Its schedule and the things that set it off, in one place, with a budget that caps both.', (w.cadence ? w.schedule : 'When asked') + ' · ' + plural(nTrig, 'trigger', 'triggers') + ' · ' + money(w.budgetUSDPerMonth) + ' a month', [g.when, trig, g.budget]],
@@ -14847,8 +14896,60 @@ export const CONSOLE_JS = String.raw`
           return { workerAccess: { level: picked, commands: picked === 'shell' ? cmds.value.split('\n').map(function (x) { return x.trim(); }).filter(Boolean) : [], tools: list(extraTools.value) } };
         });
 
+      // Which model each tier means here, and the most a worker that doesn't
+      // write code may run. Over each machine's own Settings → Flows.
+      var md = R.modelDefaults || {}, choices = R.modelChoices || [];
+      var TIER_ROWS = [
+        ['fast', 'Fast', 'Routing, quick answers, workers’ planning turns, pull request descriptions.'],
+        ['standard', 'Standard', 'Mid-weight steps, and reviewing a worker’s work.'],
+        ['thinking', 'Thinking', 'Planning, and the reviews that judge it.'],
+        ['frontier', 'Frontier', 'Only a step that names it. The most expensive models.']];
+      var tierSelects = [];
+      var providerTiers = function (c) {
+        var mine = md[c.backend] || {};
+        return h('div', { class: 'grid2' }, TIER_ROWS.map(function (t) {
+          var auto = c.auto[t[0]];
+          var autoText = auto ? 'Auto (' + auto + ')' : 'Auto (same as ' + (t[0] === 'frontier' ? 'Thinking' : 'Fast') + ')';
+          var sel = h('select', { 'aria-label': c.backend + ' ' + t[1] }, [h('option', { value: '', text: autoText, selected: !mine[t[0]] })].concat(c.models.map(function (m) {
+            return h('option', { value: m.id, text: m.id + (m.tier !== t[0] ? ' (' + m.tier + ')' : ''), selected: mine[t[0]] === m.id });
+          })));
+          tierSelects.push({ backend: c.backend, tier: t[0], sel: sel });
+          return h('label', { class: 'field' }, h('span', null, t[1], h('span', { class: 'faint', style: 'font-size:12.5px;font-weight:400', text: ' · ' + t[2] })), sel);
+        }));
+      };
+      var claudeChoice = choices.filter(function (c) { return c.backend === 'claude'; })[0];
+      var otherChoices = choices.filter(function (c) { return c.backend !== 'claude'; });
+      var preview = R.ceilingPreview;
+      var ceil = h('select', { 'aria-label': 'Model limit', style: 'max-width:520px' },
+        [['', 'No limit: each step runs the model its flow names'], ['thinking', 'Up to Thinking (no Frontier)'], ['standard', 'Up to Standard'], ['fast', 'Fast only: every step and turn on the fast model']].map(function (o) {
+          return h('option', { value: o[0], text: o[1], selected: (R.workerModelCeiling || '') === o[0] });
+        }));
+      var ceilNote = h('p', { class: 'faint', style: 'font-size:13px;margin:0', 'aria-live': 'polite' });
+      var syncCeil = function () {
+        var v = ceil.value;
+        ceilNote.textContent = !v ? 'Nothing is held back.' : !preview ? '' : preview[v] ? plural(preview[v], 'worker', 'workers') + ' that don’t write code would run a cheaper model somewhere under this limit.' : 'No worker that doesn’t write code runs anything above it now.';
+      };
+      ceil.onchange = syncCeil; syncCeil();
+      var tiers = ruleSection('Which model does what', 'Each tier’s model on this server. Auto follows the catalog, so newer models arrive by themselves. This applies over each machine’s own Settings → Flows.',
+        h('div', { class: 'stack', style: 'gap:18px' },
+          claudeChoice ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Claude' }), providerTiers(claudeChoice)) : null,
+          otherChoices.length ? h('details', null, h('summary', { text: 'Other providers' }), h('div', { class: 'stack', style: 'gap:14px;padding-top:10px' }, otherChoices.map(function (c) {
+            return h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'margin:0;font-size:15px;font-weight:650;text-transform:capitalize', text: c.backend }), providerTiers(c));
+          }))) : null,
+          h('div', { class: 'stack', style: 'gap:8px;padding-top:18px;border-top:1px solid var(--line)' },
+            h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Most expensive model for workers that don’t write code' }),
+            h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'A research, digest or triage worker’s planning and review steps otherwise run on the Thinking model. Under a limit, a step or turn above it runs at the limit instead. Workers that write code are never limited, and an admin can tick Can use any model on one worker’s Where it works page.' }),
+            ceil, ceilNote)),
+        function () {
+          var out = {};
+          tierSelects.forEach(function (t) { if (t.sel.value) (out[t.backend] = out[t.backend] || {})[t.tier] = t.sel.value; });
+          return { modelDefaults: Object.keys(out).length ? out : null, workerModelCeiling: ceil.value || null };
+        });
+
       var signin = ssoSection(R)[0], servers = fleetSection(R)[0];
       var parts = { general: identity, hiring: hiring, spending: spending, teams: teams, roles: roles, records: records, capacity: capacity, signin: signin, servers: servers, redaction: redaction, models: models, permissions: permissions };
+      // Models is two sections, each keeping its own title.
+      if (only === 'models') return [head('Models', 'Which model each tier means, the most a worker that doesn’t write code may run, and the id each model goes by on Bedrock or Vertex.'), tiers, models];
       if (typeof only === 'string' && parts[only]) {
         var sec = parts[only];
         [].slice.call(sec.children, 0, sec._sub ? 2 : 1).forEach(function (el) { el.remove(); });
@@ -14856,7 +14957,7 @@ export const CONSOLE_JS = String.raw`
         return [head(sec._title, sec._sub)].concat(only === 'teams' ? [rosterPanel(people, R.teams)] : []).concat([sec]).concat(only === 'spending' ? [budgetsByManager()] : []);
       }
       return [head('Rules', 'What people may do with the workers. Changes apply at once, and each is written to the decision log.', null),
-        identity, hiring, spending, capacity, teams, roles, records, permissions, redaction, models, signin, servers];
+        identity, hiring, spending, capacity, teams, roles, records, permissions, redaction, tiers, models, signin, servers];
     });
   }
 
@@ -16127,7 +16228,7 @@ export const CONSOLE_JS = String.raw`
   }
   /// 7 days, 30 days or all time, for the Workers and Slack reports.
   function reportRange(days) {
-    return h('div', { class: 'seg', role: 'group', 'aria-label': 'Window' }, [[7, '7 days'], [30, '30 days'], [0, 'All time']].map(function (o) {
+    return h('div', { class: 'seg', role: 'group', 'aria-label': 'Window' }, [[7, '7 days'], [30, '30 days'], ['month', 'This month'], [0, 'All time']].map(function (o) {
       return h('button', { 'aria-pressed': days === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.reportDays = o[0]; pressSeg(e.currentTarget); reportsRedraw(); } });
     }));
   }
@@ -16556,7 +16657,8 @@ export const CONSOLE_JS = String.raw`
   function reportPage() {
     var days = state.reportDays == null ? 30 : state.reportDays;
     if (state.reportView === 'spend') return viewSpend();
-    if (state.reportView === 'slack') return viewSlackReport(days);
+    // Slack counts whole days back from today: this month is the date's worth.
+    if (state.reportView === 'slack') return viewSlackReport(days === 'month' ? new Date().getDate() : days, days);
     // Built at once, its rows filled as they load; handed back like the rest.
     if (state.reportView === 'watching') return Promise.resolve(viewWatching());
     return api('GET', '/api/report?days=' + days).then(function (r) {
@@ -16599,7 +16701,7 @@ export const CONSOLE_JS = String.raw`
       var daily = rep.daily || [];
       var span = days && daily.length ? shortDay(daily[0].day) + ' – ' + shortDay(daily[daily.length - 1].day) : 'All time';
       var exportBtn = h('button', { class: 'btn small', onclick: function () {
-        var a = h('a', { href: URL.createObjectURL(new Blob([reportCsv(sorted())], { type: 'text/csv' })), download: 'worker-report-' + (days || 'all') + 'd.csv' });
+        var a = h('a', { href: URL.createObjectURL(new Blob([reportCsv(sorted())], { type: 'text/csv' })), download: 'worker-report-' + (days === 'month' ? 'this-month' : (days || 'all') + 'd') + '.csv' });
         document.body.appendChild(a); a.click(); a.remove();
       } }, 'Export CSV');
 
@@ -16610,7 +16712,7 @@ export const CONSOLE_JS = String.raw`
         var diff = savedMin - priorMin;
         savedDelta = h('span', { class: 'rp-hero-delta' },
           Math.abs(diff) < 1 ? h('span', { class: 'rp-delta', text: 'Same as' }) : h('span', { class: 'rp-delta ' + (diff > 0 ? 'good' : 'warm'), text: (diff > 0 ? '▲ ' : '▼ ') + savedShort(Math.abs(diff)).slice(1) }),
-          h('span', { class: 'faint', text: ' vs prior ' + plural(days, 'day', 'days') }));
+          h('span', { class: 'faint', text: days === 'month' ? ' vs last month to date' : ' vs prior ' + plural(days, 'day', 'days') }));
       }
       var kv = function (k, v) { return h('div', { class: 'rp-kv' }, h('span', { text: k }), h('b', { text: v })); };
       var hero = h('section', { class: 'sec rp-hero', 'aria-label': 'Estimated time saved' },
@@ -16683,7 +16785,7 @@ export const CONSOLE_JS = String.raw`
               h('td', { text: 'All workers' }), trendDays > 1 ? h('td') : null, h('td', { class: 'r', text: String(t.itemsDone) }), h('td', { class: 'r', text: tsr == null ? '—' : Math.round(tsr * 100) + '%' }), h('td', { class: 'r', text: t.pullRequests ? String(t.pullRequests) : '—' }), h('td', { class: 'r', text: String(t.shifts) }),
               h('td', { class: 'r', text: workedTime(t.workedMs) }), h('td', { class: 'r', text: tokens(t.inputTokens + t.outputTokens) }), h('td', { class: 'r', text: cents(t.costUSD) }),
               h('td', { class: 'r', text: t.itemsDone ? cents(t.costUSD / t.itemsDone) : '—' }), h('td', { class: 'r', text: t.pullRequests ? cents(t.costUSD / t.pullRequests) : '—' }), h('td')))))),
-        h('p', { class: 'faint', text: 'Spend is each run’s model cost as its backend reports it; backends that don’t report a price count as $0, and planning and chat turns aren’t included. Only workers you can see are counted.' + (prior ? ' “vs prior” compares with the ' + plural(days, 'day', 'days') + ' before.' : '') })];
+        h('p', { class: 'faint', text: 'Spend is each run’s model cost as its backend reports it; backends that don’t report a price count as $0. A worker’s own planning, desk and team turns count from when this version was installed. Only workers you can see are counted.' + (prior ? ' “vs prior” compares with the ' + plural(days, 'day', 'days') + ' before.' : '') })];
     });
   }
 
@@ -16696,9 +16798,9 @@ export const CONSOLE_JS = String.raw`
   /// Who asks overgo what in Slack, for an org of any size: the totals and
   /// what came of them, by day, then everyone who asked, searched, sorted
   /// and paged on the server. An admin sees everyone; anyone else, themself.
-  function viewSlackReport(days) {
+  function viewSlackReport(days, picked) {
     var admin = !!(state.me && state.me.admin);
-    var seg = h('div', { class: 'page-actions' }, reportSwitch(), reportRange(days));
+    var seg = h('div', { class: 'page-actions' }, reportSwitch(), reportRange(picked == null ? days : picked));
     var sub = admin ? 'Who asks overgo what in Slack, and what came of it.' : 'What you have asked overgo in Slack.';
     return api('GET', '/api/slack/stats?days=' + days + '&limit=0').then(function (r) {
       if (r.ok === false) return [head('Reports', sub, seg, 'Workspace'), emptyState('No Slack report.', r.error)];
@@ -18076,7 +18178,7 @@ export const CONSOLE_JS = String.raw`
       ['capacity', 'Capacity', 'Whether this server is the right size, and how many questions and code runs every worker together may have going at once.'],
       ['permissions', 'Permissions', 'What workers may do on this server without asking: read only, edit files, run listed commands, or everything.'],
       ['redaction', 'Data protection', 'Secrets kept out of what workers say, and tools whose customer data workers must not keep.'],
-      ['models', 'Model ids', 'The id each model goes by on Bedrock or Vertex.']] },
+      ['models', 'Models', 'Which model each tier means, a model limit for workers that don’t write code, and model ids on Bedrock or Vertex.']] },
     { group: 'Connections', pages: [
       ['tools', 'Tools', 'The MCP servers workers here can use, and which workers have each.'],
       ['secrets', 'Secrets', 'Keys the tools and the server use. Changes apply at once, no restart.'],
@@ -18091,7 +18193,7 @@ export const CONSOLE_JS = String.raw`
   // The old Rules tab's address opens its first page.
   var SETUP_OLD = { rules: 'general' };
   var SETUP_RULES = { general: 1, teams: 1, signin: 1, records: 1, hiring: 1, roles: 1, spending: 1, capacity: 1, servers: 1, redaction: 1, models: 1, permissions: 1 };
-  var SETUP_LEARN = { move: 'setup--move-org', offers: 'setup--from-desktops', ready: 'setup--readiness', tools: 'setup--tools', repos: 'setup--repos', databases: 'setup--databases', apis: 'setup--apis', systems: 'setup--apps-to-test', secrets: 'setup--secrets', toolchains: 'setup--toolchains', handbook: 'setup--handbook', capacity: 'setup--capacity', people: 'people', permissions: 'setup--permissions', redaction: 'setup--data-protection', models: 'setup--model-ids' };
+  var SETUP_LEARN = { move: 'setup--move-org', offers: 'setup--from-desktops', ready: 'setup--readiness', tools: 'setup--tools', repos: 'setup--repos', databases: 'setup--databases', apis: 'setup--apis', systems: 'setup--apps-to-test', secrets: 'setup--secrets', toolchains: 'setup--toolchains', handbook: 'setup--handbook', capacity: 'setup--capacity', people: 'people', permissions: 'setup--permissions', redaction: 'setup--data-protection', models: 'setup--models' };
   /// Words people search for that a Setup page's own title and blurb don't
   /// say, so the finder takes "concurrency" to Capacity.
   var SETUP_WORDS = {
@@ -18110,7 +18212,7 @@ export const CONSOLE_JS = String.raw`
     capacity: 'work at once concurrency concurrent parallel parallelism simultaneous limit limits throttle queue slots load cpu memory capacity performance answers code runs',
     permissions: 'access tools shell commands allow list allowlist sandbox',
     redaction: 'redact scrub mask secrets passwords keys tokens security privacy pii personal customer data sensitive tools ephemeral purge gdpr',
-    models: 'bedrock vertex model ids provider aws gcp',
+    models: 'bedrock vertex model ids provider aws gcp tier tiers fast thinking ceiling limit cost cheaper expensive opus sonnet haiku fable',
     tools: 'mcp servers integrations connectors',
     secrets: 'keys tokens credentials env environment api key',
     toolchains: 'java node python go jdk runtime build sdk',
@@ -18189,14 +18291,14 @@ export const CONSOLE_JS = String.raw`
     return api('GET', '/api/admin/tuning').then(function (r) {
       if (r.ok === false) return [top, msg(r)];
       var intro = h('p', { class: 'muted', style: 'margin:0 0 4px;max-width:84ch', text: 'Read from ' + r.runsRead + ' runs over the last ' + r.days + ' days. These are problems no single worker’s page can fix. Each one leaves this list once its fix is in.' });
-      if (!r.suggestions.length) return [top, intro, emptyState('Nothing to tune right now.', 'No tool keeps being refused, nobody keeps asking for a worker they can’t use, and no step stops for an OK that’s always given.')];
+      if (!r.suggestions.length) return [top, intro, emptyState('Nothing to tune right now.', 'No tool keeps being refused, nobody keeps asking for a worker they can’t use, no step stops for an OK that’s always given, and nothing runs on a pricier model than its work needs.')];
       var cards = r.suggestions.map(function (s) {
         var out = h('div', { 'aria-live': 'polite', style: 'font-size:13px' });
         var go_ = h('button', { class: 'btn go small', text: s.apply });
         var card = h('section', { class: 'panel pad stack', style: 'gap:8px' },
           h('div', { class: 'row', style: 'gap:10px;justify-content:space-between;align-items:baseline' },
             h('b', { style: 'font-size:14.5px', text: s.title }),
-            h('span', { class: 'faint', style: 'font-size:12.5px', text: s.runs + (s.unit === 'asks' ? (s.runs === 1 ? ' ask' : ' asks') : (s.runs === 1 ? ' run' : ' runs')) + ' · last ' + ago(s.lastAt) })),
+            h('span', { class: 'faint', style: 'font-size:12.5px', text: s.runs + (s.unit === 'asks' ? (s.runs === 1 ? ' ask' : ' asks') : s.unit === 'turns' ? (s.runs === 1 ? ' turn' : ' turns') : (s.runs === 1 ? ' run' : ' runs')) + ' · last ' + ago(s.lastAt) })),
           h('p', { style: 'margin:0;font-size:13.5px;line-height:1.55;max-width:84ch', text: s.why }),
           h('div', { class: 'row', style: 'gap:10px;align-items:center' }, go_, out));
         go_.onclick = function () {
@@ -18208,7 +18310,7 @@ export const CONSOLE_JS = String.raw`
             if (x.ok === false) { out.appendChild(msg(x)); return; }
             go_.disabled = true;
             card.style.opacity = '0.6';
-            out.appendChild(msg(x, 'Done. It’s in the decision log.'));
+            out.appendChild(msg(x, 'Done. It’s in the decision log.' + (x.undo ? ' ' + x.undo : '')));
           });
         };
         return card;
@@ -21219,7 +21321,12 @@ export const CONSOLE_JS = String.raw`
 
   // A worker's setup over time, newest first, with Restore.
   function workerHistory(w) {
-    var box = h('div', { class: 'stack', style: 'gap:6px' }, h('p', { class: 'faint', text: 'Loading…' }));
+    var box = h('div', { class: 'stack wk-history', style: 'gap:6px' }, h('p', { class: 'faint', text: 'Loading…' }));
+    // Read again each time its page opens: a change made on another step of
+    // Setup since it was drawn belongs on it.
+    var loadedAt = 0;
+    var load = function () {
+    loadedAt = Date.now();
     api('GET', '/api/workers/' + encodeURIComponent(w.id) + '/history').then(function (r) {
       box.textContent = '';
       var vs = r && r.ok !== false ? r.versions || [] : [];
@@ -21240,6 +21347,9 @@ export const CONSOLE_JS = String.raw`
           } }) : null, out));
       });
     });
+    };
+    load();
+    box._reload = function () { if (Date.now() - loadedAt > 1000) load(); };
     return box;
   }
 

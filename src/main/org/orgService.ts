@@ -19,10 +19,12 @@ import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import { pickDrafterBackend } from '../../shared/flows/drafterBackend';
-import { friendlyModelLabel, newestInFamily, type FlowModelDefaults } from '../../shared/modelCatalog';
+import { PREMIUM_MODELS, canonicalizePremiumModel, friendlyModelLabel, isSupportedPremiumModel, modelSpeed, newestInFamily, type FlowModelDefaults } from '../../shared/modelCatalog';
 import type { RunChanges } from './runChanges';
 import { ticketFlowId, ticketFlowYaml, trackerOf } from './ticketFollowUp';
-import { flowRunTitle } from '../../shared/flows/schema';
+import { flowRunTitle, resolveRunStepModel, resolveStepModel } from '../../shared/flows/schema';
+import type { ModelCeiling } from '../../shared/flows/modelCeiling';
+import { stepLabel } from './flowEdit';
 import type { HireMessage, Worker, WorkerAudience, WorkerManager, WorkerErrandResult, WorkerJournalEntry, WorkerTrustLevel, WorkerVisibility } from '../../shared/flows/worker';
 import { ANSWERS_AT_ONCE, ANSWERS_AT_ONCE_MAX, WORKER_NOTE_MAX, isCodingWorker, isSlackUserId, validateOrgFields, workerTagline } from '../../shared/flows/worker';
 import { describeTrigger, type ScheduleTrigger } from '../../shared/flows/schedule';
@@ -58,7 +60,7 @@ import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools
 import { stepsARunGrantCovers } from '../flows/stepEffect';
 import { parseFlowYaml, serializeFlow } from '../../shared/flows/yaml';
 import { copyFlowId, describeFlowEdit, holdFlowEdit, stepsOf, type FlowStepView } from './flowEdit';
-import { ORG_TUNING_DAYS, orgTuning, type OrgTuningSuggestion } from './orgTuning';
+import { ORG_TUNING_DAYS, moveStepModel, orgTuning, type OrgTuningSuggestion } from './orgTuning';
 import { defaultWorkerPicture, initialsPicture, portraitLink } from '../../shared/flows/avatars';
 import { readActivity, type ReviewInput, type ReviewResult, type ReviewedAnswer, type ReviewedRun } from './workerReview';
 import type { TuningWatchStartStore, WorkerReview, WorkerReviewStore } from './orgStores';
@@ -289,6 +291,13 @@ export interface WorkerSummary {
   alwaysAllow?: string[];
   /// Set by hand: whether it changes code. Absent: from its flows (`coding`).
   writesCode?: boolean;
+  /// Above the org's model ceiling (Worker.aboveModelCeiling).
+  aboveModelCeiling?: boolean;
+  /// The model it plans its work on, and the ones its backend offers to
+  /// pick from (none for a local model, typed by hand).
+  planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> };
+  /// The org's model limit (Setup → Models), when one is set.
+  modelLimit?: ModelCeiling;
   /// Its cloud role (Worker.cloudRole): absent for the default, `none`, or a name.
   cloudRole?: string;
   /// The cloud roles set up on this server to pick from (workerCloud.ts):
@@ -603,6 +612,8 @@ export interface ModelUpgradePlan {
     id: string;
     name: string;
     changes: Array<{ backend: Backend; from: string; to: string; where: string[]; change: string }>;
+    /// Each step and the model it runs on, as the flow says.
+    steps: Array<{ id: string; label: string; model: string }>;
     /// Other workers that run it: an upgrade moves them too.
     sharedWith: string[];
     /// Models that run on another backend here, theirs not signed in.
@@ -944,6 +955,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
   };
   /// The all-time run log (`runSummaryLog`): what an evicted run opened,
   /// for the pull requests on the Reports page. Absent: live runs only.
+  /// Workers' own turns outside any run since then: planning, desk answers,
+  /// supervisor replies (turnCostLog.ts). For Setup → Tuning's cost fixes.
+  turnCosts?(sinceMs: number): ReadonlyArray<{ workerId?: string; kind: string; costUSD: number; at: number }>;
   runSummaries?(): ReadonlyArray<{ id: string; workerId?: string; createdAt?: number; terminalAt: number; wallClockMs: number; pullRequestsOpened?: number }>;
   rejectRun(runId: UUID): { ok: true } | { ok: false; error: string };
   /// Stop a worker's run that is going: its batch, so nothing queued behind
@@ -1734,6 +1748,9 @@ export class OrgService {
           ...(w.projectPath ? { place: placeOf(w.projectPath) } : {}),
           ...((this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w)) ? { coding: true } : {}),
           ...(w.writesCode !== undefined ? { writesCode: w.writesCode } : {}),
+          ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
+          ...planningOf(w),
+          ...(policy.workerModelCeiling ? { modelLimit: policy.workerModelCeiling } : {}),
           ...(w.cloudRole ? { cloudRole: w.cloudRole } : {}),
           ...(cloudRoles ? { cloudRoles } : {}),
           ...(w.audience ? { audience: w.audience } : {}),
@@ -1828,10 +1845,12 @@ export class OrgService {
   /// narrowed to the workers the caller can see. Totals and the day-by-day
   /// are re-added from the visible rows only, so a hidden worker's cost never
   /// shows up in a number the caller can read.
-  report(caller: OrgCaller, days: number): Result<{ report: OrgReport; savedMultiplier: number; saved: ReportSaved; prior?: ReportPrior }> {
+  report(caller: OrgCaller, days: number | 'month'): Result<{ report: OrgReport; savedMultiplier: number; saved: ReportSaved; prior?: ReportPrior }> {
     if (!this.deps.report) return { ok: false, error: 'Reports are not available on this server.' };
-    const span = Number.isFinite(days) ? days : 30;
-    if (!REPORT_WINDOWS.has(span)) return { ok: false, error: 'Pick 7 days, 30 days or all time (0).' };
+    const month = days === 'month';
+    // This month: from the 1st, so as many whole days as the date says.
+    const span = month ? new Date(this.now()).getDate() : Number.isFinite(days) ? days : 30;
+    if (!month && !REPORT_WINDOWS.has(span)) return { ok: false, error: 'Pick 7 days, 30 days, this month or all time (0).' };
     // Whole local days, as the desktop counts them: "30 days" is today and
     // the 29 before it, not the instant 30×24h ago.
     let sinceMs = 0;
@@ -1845,16 +1864,28 @@ export class OrgService {
     const prs = new Map<UUID, number>();
     // Runs that opened a pull request, with their agent time, for time saved.
     const prRuns: Array<{ workerId: UUID; ms: number }> = [];
-    // The window before, the same length: what "vs prior" compares against.
-    const priorSince = span > 0 ? (() => {
+    // What "vs prior" compares against: the window before, the same length.
+    // For this month, last month to the same date (Dec 1–10 against Nov
+    // 1–10), so a month-to-date isn't measured against a whole month.
+    let priorSince = 0;
+    let priorUntil = sinceMs;
+    if (span > 0) {
       const d = new Date(sinceMs);
-      d.setDate(d.getDate() - span);
-      return d.getTime();
-    })() : 0;
+      if (month) {
+        d.setMonth(d.getMonth() - 1);
+        priorSince = d.getTime();
+        const end = new Date(priorSince);
+        end.setDate(end.getDate() + span);
+        priorUntil = Math.min(end.getTime(), sinceMs);
+      } else {
+        d.setDate(d.getDate() - span);
+        priorSince = d.getTime();
+      }
+    }
     const priorPrRuns: Array<{ workerId: UUID; ms: number; opened: number }> = [];
     for (const r of this.prRuns()) {
       if (r.at < sinceMs) {
-        if (span > 0 && r.at >= priorSince) priorPrRuns.push(r);
+        if (span > 0 && r.at >= priorSince && r.at < priorUntil) priorPrRuns.push(r);
         continue;
       }
       prs.set(r.workerId, (prs.get(r.workerId) ?? 0) + r.opened);
@@ -1907,12 +1938,12 @@ export class OrgService {
     let prior: ReportPrior | undefined;
     if (span > 0) {
       const both = this.deps.report(priorSince);
-      const firstDay = reportDayKey(sinceMs);
-      prior = { sinceMs: priorSince, untilMs: sinceMs, itemsDone: 0, costUSD: 0, workedMs: 0, tokens: 0, pullRequests: 0, savedMs: 0 };
+      const endDay = reportDayKey(priorUntil);
+      prior = { sinceMs: priorSince, untilMs: priorUntil, itemsDone: 0, costUSD: 0, workedMs: 0, tokens: 0, pullRequests: 0, savedMs: 0 };
       for (const row of both.byWorker) {
         if (!shown.has(row.workerId)) continue;
         for (const d of row.daily) {
-          if (d.day >= firstDay) continue;
+          if (d.day >= endDay) continue;
           prior.itemsDone += d.itemsDone;
           prior.costUSD += d.costUSD;
           prior.workedMs += d.workedMs;
@@ -4184,6 +4215,10 @@ export class OrgService {
       alwaysAllow?: string[];
       /// Whether it changes code; null for "from its flows" again.
       writesCode?: boolean | null;
+      /// The model it plans on, on its own backend.
+      heartbeatModel?: string;
+      /// Above the org's model ceiling; null to hold it to the ceiling again. An admin's call.
+      aboveModelCeiling?: boolean | null;
       /// Its cloud role by name, `none`, or null for the default. An admin's call.
       cloudRole?: string | null;
       /// Who can ask it, picked; null to go back to `visibility`.
@@ -4311,9 +4346,21 @@ export class OrgService {
       if (patch.audience === null || isEmptyAudience(patch.audience)) delete next.audience;
       else next.audience = patch.audience;
     }
+    if (patch.heartbeatModel !== undefined && patch.heartbeatModel.trim() !== w.heartbeatModel) {
+      const b = w.heartbeatBackend ?? 'claude';
+      const id = b === 'ollama' ? patch.heartbeatModel.trim() : canonicalizePremiumModel(b, patch.heartbeatModel.trim());
+      if (!id || (b !== 'ollama' && !isSupportedPremiumModel(b, id))) return { ok: false, error: `${patch.heartbeatModel} isn\u2019t a ${b} model this server offers.` };
+      next.heartbeatModel = id;
+    }
     if (patch.writesCode !== undefined) {
       if (patch.writesCode === null) delete next.writesCode;
       else next.writesCode = patch.writesCode === true;
+    }
+    if (patch.aboveModelCeiling !== undefined && (patch.aboveModelCeiling === true) !== (w.aboveModelCeiling === true)) {
+      // What it may cost per step: an admin says, like its cloud role.
+      if (!admin) return { ok: false, error: 'Only an admin can let a worker use any model.' };
+      if (patch.aboveModelCeiling === true) next.aboveModelCeiling = true;
+      else delete next.aboveModelCeiling;
     }
     if (patch.cloudRole !== undefined) {
       const role = normalizeCloudRole(patch.cloudRole);
@@ -4484,7 +4531,11 @@ export class OrgService {
     this.version(caller, w, next);
     if (renamedFrom) this.record(caller, `Renamed ${renamedFrom} to ${next.name}. Asking for ${renamedFrom} still finds it.`);
     const rest = Object.keys(patch).filter((k) => k !== 'name');
-    if (rest.length) this.record(caller, `Changed ${next.name}: ${rest.join(', ')}.`);
+    const said = (k: string) =>
+      k === 'heartbeatModel' ? `its conversation model to ${next.heartbeatModel}`
+        : k === 'aboveModelCeiling' ? (next.aboveModelCeiling ? 'let it use any model' : 'held it to the model limit')
+          : k;
+    if (rest.length) this.record(caller, `Changed ${next.name}: ${rest.map(said).join(', ')}.`);
     // Re-read through the caller's eyes: moving a worker to another manager
     // can take it out of the caller's sight.
     const summary = this.summaryFor(caller, w.id);
@@ -7042,6 +7093,7 @@ export class OrgService {
         name: f.name,
         changes,
         sharedWith: roster.filter((x) => x.id !== w.id && (x.flowIds.includes(f.id) || x.wrapUpFlowId === f.id)).map((x) => x.name),
+        steps: f.steps.map((s) => ({ id: s.id, label: stepLabel(s), model: resolveStepModel(f, s).model })),
         runsHere: [...new Set(moved.map((m) => `${m.from} runs as ${m.to}`))],
         // Which backends those steps were written for, to name what to sign in.
         missing: [...new Set([...f.participants.map((p) => p.backend), ...f.steps.flatMap((s) => (s.model ? [s.model.backend] : []))].filter((b) => !healthy.includes(b)))],
@@ -7274,6 +7326,8 @@ export class OrgService {
       ...(w.caps.prAuthors?.length ? { prAuthors: [...w.caps.prAuthors] } : {}),
       ...(w.caps.prCommentAuthors?.length ? { prCommentAuthors: [...w.caps.prCommentAuthors] } : {}),
       ...(w.caps.alwaysAllow?.length ? { alwaysAllow: [...w.caps.alwaysAllow] } : {}),
+      ...(w.heartbeatModel ? { heartbeatModel: w.heartbeatModel } : {}),
+      ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
     };
   }
 
@@ -7286,6 +7340,7 @@ export class OrgService {
       jobDescription: 'its job', tagline: 'its tagline', mcpServers: 'its tools', toolScopes: 'how much of its tools', trust: 'its trust', visibility: 'who can ask it',
       budgetUSDPerMonth: 'its budget', cadence: 'when it runs', preferredFlowId: 'its usual flow', answersAtOnce: 'answers at once',
       skipCheckpoints: 'checkpoints', continueOpenPrs: 'the team\u2019s pull requests', anyoneMayStart: 'who may start its work', startAudience: 'who may start its work', approvers: 'who approves its work', prAuthors: 'whose pull requests', prCommentAuthors: 'whose review comments', alwaysAllow: 'what it may always do',
+      heartbeatModel: 'its conversation model', aboveModelCeiling: 'the model limit',
     };
     const keys = [...new Set([...Object.keys(was), ...Object.keys(now)])] as Array<keyof WorkerConfig>;
     const changed = keys.filter((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null)).map((k) => WORDS[k]);
@@ -7394,6 +7449,8 @@ export class OrgService {
       prAuthors: c.prAuthors ?? [],
       prCommentAuthors: c.prCommentAuthors ?? [],
       alwaysAllow: c.alwaysAllow ?? [],
+      ...(c.heartbeatModel ? { heartbeatModel: c.heartbeatModel } : {}),
+      ...(isAdmin(this.policy(), caller) ? { aboveModelCeiling: c.aboveModelCeiling === true ? true : null } : {}),
     });
     if (!res.ok) return res;
     if (c.trust !== found.worker.trust) {
@@ -10430,6 +10487,7 @@ export class OrgService {
         ranSteps: r.attempts.map((a) => a.stepId),
         stepLabels: Object.fromEntries(r.flowSnapshot.steps.map((s) => [s.id, label(s.id)])),
         flowName: r.flowSnapshot.name,
+        stepCosts: stepCostsOf(r),
       }));
     const suggestions = orgTuning({
       now: this.now(),
@@ -10445,7 +10503,12 @@ export class OrgService {
         ...(this.deps.models
           ? { flows: this.deps.models.flows(w.flowIds).map((f) => ({ name: f.name, steps: f.steps.map((s) => ({ id: s.id, ...(s.tools ? { tools: s.tools } : {}), text: s.systemPromptOverride ?? '' })) })) }
           : {}),
+        coding: this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w),
+        ...(w.aboveModelCeiling ? { aboveCeiling: true } : {}),
+        ...(w.heartbeatModel ? { planning: { backend: w.heartbeatBackend ?? 'claude', model: w.heartbeatModel } } : {}),
       })),
+      turns: (this.deps.turnCosts?.(this.now() - ORG_TUNING_DAYS * 86_400_000) ?? []).flatMap((t) => (t.workerId ? [{ workerId: t.workerId, kind: t.kind, costUSD: t.costUSD, at: t.at }] : [])),
+      ...(policy.workerModelCeiling ? { ceiling: policy.workerModelCeiling } : {}),
       cleared: policy.allowedMcpServers ?? [],
       ...(this.deps.tools ? { installed: this.deps.tools.list([]).tools.map((t) => t.name) } : {}),
       // Only asks still missed: once the worker is shared with them, gone.
@@ -10457,7 +10520,7 @@ export class OrgService {
   /// Apply one of orgTuning's worker fixes, found afresh by its id: a tool
   /// given, its tools let loose, a step always allowed. The org rule (any
   /// manager may give a tool) is the control plane's, through the rules.
-  applyOrgTuning(caller: OrgCaller, id: string): Result<{ done: string; rule?: { allowedMcpServers: string[] } }> {
+  applyOrgTuning(caller: OrgCaller, id: string): Result<{ done: string; rule?: Record<string, unknown>; undo?: string }> {
     const found = this.orgTuning(caller);
     if (!found.ok) return found;
     const s = found.suggestions.find((x) => x.id === id);
@@ -10481,6 +10544,29 @@ export class OrgService {
       if (!res.ok) return { ok: false, error: `${w.name}: ${res.error}` };
       this.record(caller, `Tuning: ${s.title}.`);
       return { ok: true, done: s.title };
+    }
+    if (a.kind === 'setCeiling') return { ok: true, done: s.title, rule: { workerModelCeiling: a.ceiling }, undo: 'To undo it, pick No limit on Setup \u2192 Models. To exempt one worker, tick Can use any model on its Where it works page.' };
+    if (a.kind === 'planningModel') {
+      const w = this.deps.workers.get(a.workerId);
+      if (!w) return { ok: false, error: 'That worker is gone.' };
+      // Through the usual change, so its History keeps the model it had.
+      const res = this.update(caller, w.id, { heartbeatModel: a.model });
+      if (!res.ok) return { ok: false, error: `${w.name}: ${res.error}` };
+      this.record(caller, `Tuning: ${s.title}.`);
+      return { ok: true, done: s.title, undo: `To move it back, Restore the version before it on ${w.name}\u2019s History.` };
+    }
+    if (a.kind === 'stepModel') {
+      // The flow as saved: every worker using it moves with it, which the card says.
+      const flow = this.deps.models?.flows([a.flowId])[0];
+      const moved = flow ? moveStepModel(flow, a.stepId, a.backend, a.model) : null;
+      if (!flow || !moved || !this.deps.models) return { ok: false, error: 'That flow or step is gone.' };
+      const saved = this.deps.models.save(moved);
+      if (!saved.ok) return { ok: false, error: `${flow.name}: ${saved.error}` };
+      // The flow as it was, on its History, for Restore.
+      const w = this.deps.workers.get(a.workerId);
+      if (w) this.flowVersion(caller, w, w, flow, moved);
+      this.record(caller, `Tuning: ${s.title}.`);
+      return { ok: true, done: s.title, ...(w ? { undo: `To move it back, Restore the version before it on ${w.name}\u2019s History. That puts the flow back for every worker using it.` } : {}) };
     }
     if (a.kind === 'clearTool') {
       return { ok: true, done: s.title, rule: { allowedMcpServers: [...new Set([...(this.policy().allowedMcpServers ?? []), a.tool])] } };
@@ -10682,4 +10768,31 @@ export interface StorageReport {
   buildCache?: number | null;
   kept: Array<{ runId: string; title: string; worker?: string; workerId?: string; since: number }>;
   measuredAt: number;
+}
+
+/// What each step of a run cost, and on which model. An attempt's cost is
+/// what its participant's conversation had cost so far (FlowStepAttempt), so a
+/// step's own is the rise since that participant's last attempt.
+function stepCostsOf(run: FlowRun): Array<{ stepId: string; role: string; backend: Backend; model: string; costUSD: number }> {
+  const seen = new Map<string, number>();
+  const out: Array<{ stepId: string; role: string; backend: Backend; model: string; costUSD: number }> = [];
+  for (const a of run.attempts) {
+    const step = run.flowSnapshot.steps.find((x) => x.id === a.stepId);
+    if (!step || typeof a.costUSD !== 'number') continue;
+    const key = step.participantId || step.id; // as the runtime keys conversations (stepParticipantKey)
+    const before = seen.get(key) ?? 0;
+    seen.set(key, a.costUSD);
+    const { backend, model } = resolveRunStepModel(run, step);
+    out.push({ stepId: step.id, role: step.role, backend, model, costUSD: Math.max(0, a.costUSD - before) });
+  }
+  return out;
+}
+
+/// A worker's conversation model (`heartbeatModel`) for its settings page,
+/// with its backend's models.
+function planningOf(w: Worker): { planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> } } {
+  if (!w.heartbeatModel) return {};
+  const backend = w.heartbeatBackend ?? 'claude';
+  const choices = backend === 'ollama' ? [] : PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id) }));
+  return { planning: { backend, model: w.heartbeatModel, choices } };
 }

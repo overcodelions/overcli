@@ -34,6 +34,9 @@ export async function rewriteJob(deps: DraftDeps, args: { name: string; job: str
     buildSystemPrompt: () => SYSTEM,
     userMessage: rewritePrompt(args.name, args.job, args.ask),
     verb: 'rewrite the job',
+    // A rewrite with one change worked in, read by a person before it saves.
+    tier: 'fast',
+    costTag: { kind: 'helper' },
     timeouts: { timeoutMs: 120_000, idleTimeoutMs: 60_000 },
     permissionMode: 'plan',
   });

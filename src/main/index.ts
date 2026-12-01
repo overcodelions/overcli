@@ -225,7 +225,8 @@ import type { TeamEngine } from './flows/teamEngine';
 import { createTeamEngine, runDeliverablesFor } from './flows/teamWire';
 import { flushTeamTasks } from './flows/teamsStore';
 import { runHandoffOutputs, workerOrigin, type Worker } from '../shared/flows/worker';
-import { pickDrafterBackend, resolveProducerModel } from '../shared/flows/drafterBackend';
+import { pickDrafterBackend, resolveProducerModel, resolveWorkerModel } from '../shared/flows/drafterBackend';
+import { capModel, workerModelCeiling } from '../shared/flows/modelCeiling';
 import { DEFAULT_TREASURY_USD, allocateTreasury } from '../shared/flows/treasury';
 import {
   draftWorkerFromPrompt,
@@ -797,11 +798,12 @@ export function registerIpc(): void {
           error: 'No signed-in model is available to answer the flow.',
         };
       }
-      const model = resolveProducerModel(backend, worker.heartbeatModel, settings.flowModelDefaults);
+      const model = capModel(backend, resolveWorkerModel(backend, worker.heartbeatModel, settings.flowModelDefaults), workerModelCeiling(worker.id), settings.flowModelDefaults);
       return runner!.oneShot({
         backend,
         model,
         prompt,
+        costTag: { kind: 'supervisor', workerId: worker.id },
         cwd,
         permissionMode: 'plan',
         timeoutMs: 180_000,

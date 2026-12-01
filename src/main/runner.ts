@@ -113,6 +113,7 @@ import {
 import { collectKnownSecretValues, redactSecrets } from './secretScrub';
 import type { BackendCtx, BackendSendArgs } from './backends';
 import { resolveSymlinkWritableRoots } from './workspace';
+import { appendTurnCost, type TurnCostTag } from './flows/turnCostLog';
 import {
   sandboxedCommand,
   sandboxRootsFor,
@@ -1367,6 +1368,9 @@ export class RunnerManager {
       tools: string[];
       seenToolIds: Set<string>;
       onProgress?: (snap: { text: string; tools: string[] }) => void;
+      /// The CLI's latest reported cost for this turn (cumulative for the
+      /// process, so the last one is the turn's), recorded when it ends.
+      costUSD?: number;
       /// Re-arms the caller's idle watchdog. `tapOneShot` calls this on every
       /// streamed event so a turn that is slow but alive isn't killed — only
       /// one that has genuinely gone quiet. No-op when the caller passed no
@@ -1708,6 +1712,9 @@ export class RunnerManager {
     model: string;
     prompt: string;
     cwd: string;
+    /// Whom this turn's cost is for, and what it was (turnCostLog.ts). Absent:
+    /// recorded as `other`, on no worker.
+    costTag?: TurnCostTag;
     /// Images/documents to send alongside the prompt. `send` has always
     /// supported these; oneShot simply never offered them, which is why a
     /// worker errand could not take a screenshot.
@@ -1799,6 +1806,10 @@ export class RunnerManager {
         done = true;
         clearTimeout(timer);
         idle.cancel();
+        // Spent whether it worked or not: a turn that timed out still paid
+        // for what it read before it went quiet.
+        const spent = this.oneShotWaiters.get(conversationId)?.costUSD;
+        if (spent) appendTurnCost({ costUSD: spent, backend: args.backend, model: args.model, ...(args.costTag ?? { kind: 'other' }) });
         this.oneShotWaiters.delete(conversationId);
         if (args.cancelKey) this.oneShotCancelKeys.delete(args.cancelKey);
         // Best-effort teardown so no subprocess / ACP session lingers. We
@@ -1909,6 +1920,10 @@ export class RunnerManager {
         if (ev.kind.type === 'permissionRequest' && !ev.kind.info.decided) {
           const ok = !!waiter.permit?.(ev.kind.info.toolName, ev.kind.info.toolInput);
           this.respondPermission(cid, ev.kind.info.requestId, ok, undefined, 'once', ev.kind.info.toolName, ok ? undefined : waiter.refusal);
+          continue;
+        }
+        if (ev.kind.type === 'result' && typeof ev.kind.info.totalCostUSD === 'number') {
+          waiter.costUSD = ev.kind.info.totalCostUSD;
           continue;
         }
         if (ev.kind.type !== 'assistant' || ev.reviewer) continue;

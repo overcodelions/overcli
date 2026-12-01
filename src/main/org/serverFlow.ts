@@ -15,7 +15,8 @@
 
 import { pullRequestPrompt } from './repos';
 import { PR_STEP_OUTPUT } from './landBranches';
-import type { Flow, FlowStep } from '../../shared/flows/schema';
+import type { Flow, FlowParticipant, FlowStep } from '../../shared/flows/schema';
+import { modelSpeed, tierDefault, type FlowModelDefaults } from '../../shared/modelCatalog';
 
 /// The step id the server's pull-request step takes, and that a trusted
 /// coding worker's grant names (CODING_STEP_GRANT).
@@ -37,7 +38,7 @@ export function stepShips(step: Pick<FlowStep, 'id' | 'role' | 'systemPromptOver
 /// The flow as the server runs it on a connected repo, or null when there is
 /// nothing to change: the server's own repo flows, team pieces, and flows
 /// with no step that ships.
-export function serverShapedFlow(flow: Flow): Flow | null {
+export function serverShapedFlow(flow: Flow, opts: { modelDefaults?: FlowModelDefaults } = {}): Flow | null {
   if (flow.id.startsWith('org-pr-') || flow.id.startsWith('team-piece-')) return null;
   const dropped = new Set<string>();
   const gone = new Set<string>();
@@ -54,8 +55,8 @@ export function serverShapedFlow(flow: Flow): Flow | null {
   if (!kept.length) return null;
   // Its words come from everything the run made: the ask, then each output.
   const inputs = [...new Set(['user_prompt', ...kept.map((s) => s.output).filter((o): o is string => !!o && o !== PR_STEP_OUTPUT)])];
-  const writer = flow.participants.find((p) => p.backend === 'claude') ?? flow.participants.find((p) => p.id === kept[kept.length - 1].participantId) ?? flow.participants[0];
-  if (!writer) return null;
+  const writer = prWriter(flow, opts.modelDefaults);
+  const participants = flow.participants.some((p) => p.id === writer.id) ? flow.participants : [...flow.participants, writer];
   const pr: FlowStep = {
     id: SERVER_PR_STEP,
     participantId: writer.id,
@@ -69,6 +70,27 @@ export function serverShapedFlow(flow: Flow): Flow | null {
   return {
     ...flow,
     description: `${flow.description ? `${flow.description.trim()} ` : ''}On the server: its shipping steps (${[...dropped].join(', ')}) give way to the server's push, which hands back a pull request link per repo.`,
+    participants,
     steps: [...kept, pr],
+  };
+}
+
+/// The participant id the server's pull-request step gets when the flow has
+/// no fast Claude model of its own to give it.
+export const SERVER_PR_WRITER = 'server-pr-writer';
+
+/// Who writes the pull request: a Claude participant on the fast tier. It
+/// reads what the run made and writes a title and a few paragraphs, and it
+/// is Claude because the server pushes with its words. It used to be the
+/// flow's first Claude participant, which is nearly always its planner: Opus,
+/// or Fable, resuming the planner's whole conversation to write a PR body.
+function prWriter(flow: Flow, defaults?: FlowModelDefaults): FlowParticipant {
+  const fast = flow.participants.find((p) => p.backend === 'claude' && modelSpeed(p.model) === 'fast');
+  if (fast) return fast;
+  return {
+    id: SERVER_PR_WRITER,
+    name: 'Pull request',
+    backend: 'claude',
+    model: tierDefault('claude', 'fast', defaults) ?? 'claude-sonnet-5-5',
   };
 }

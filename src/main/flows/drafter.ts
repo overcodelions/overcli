@@ -37,6 +37,7 @@ import {
   liftMissingModel,
   snapToTierDefault,
   type FlowModelDefaults,
+  type ModelSpeed,
 } from '../../shared/modelCatalog';
 import { parseFlowYaml } from '../../shared/flows/yaml';
 import { TAG_AXES } from '../../shared/flows/tagTaxonomy';
@@ -50,11 +51,13 @@ import {
   pickDrafterBackend,
   drafterModelFor,
   drafterModelHints,
+  modelAtTier,
   resolveProducerModel,
 } from '../../shared/flows/drafterBackend';
 import { healthyBackends } from '../health';
 import { flowHasCodeWritingStep, isGatingReviewerRole } from './runtime';
 import type { OneShotResult, RunnerManager } from '../runner';
+import type { TurnCostTag } from './turnCostLog';
 import { SERVER_TOOL } from '../../shared/org/roleTools';
 
 export interface DraftDeps {
@@ -587,6 +590,14 @@ export async function oneShotDraftText(
     /// for a small, mechanical rewrite — those want the fast tier and the
     /// latency that comes with it.
     model?: string;
+    /// Run at this speed tier on whichever backend is picked, rather than a
+    /// fixed id. Preferred over working the id out beforehand: the id then
+    /// always belongs to the backend that runs it, the org's Settings → Flows
+    /// pins apply, and a tier the backend lacks steps down, not up to the
+    /// flagship (`modelAtTier`). `model` wins when both are given.
+    tier?: ModelSpeed;
+    /// What this turn's cost is for (turnCostLog.ts). Absent: `other`.
+    costTag?: TurnCostTag;
     /// Fires with the running assistant text as the turn streams, so a
     /// caller can show the work instead of a spinner.
     onProgress?: (text: string) => void;
@@ -623,7 +634,10 @@ export async function oneShotDraftText(
         'Set up Claude, Codex, Gemini, or Copilot in Settings first.',
     };
   }
-  const model = args.model?.trim() || drafterModelFor(backend);
+  const model =
+    args.model?.trim() ||
+    (args.tier && backend !== 'ollama' ? modelAtTier(backend, args.tier, deps.settings.flowModelDefaults) : '') ||
+    drafterModelFor(backend);
   const label = backendLabel(backend);
   const sys = args.buildSystemPrompt(backend);
 
@@ -643,7 +657,7 @@ export async function oneShotDraftText(
     !(args.attachments && args.attachments.length > 0);
   const text = useClaudeSdk
     ? await draftViaClaudeSdk(args.userMessage, model, sys, deps.settings.backendPaths.claude)
-    : await draftViaRunner(deps.runner, backend, model, sys, args.userMessage, args.attachments, args.onProgress, args.cancelKey, args.timeouts, args.permissionMode);
+    : await draftViaRunner(deps.runner, backend, model, sys, args.userMessage, args.attachments, args.onProgress, args.cancelKey, args.timeouts, args.permissionMode, args.costTag);
   if (!text.ok) return text;
   return { ok: true, text: text.text, label, backend };
 }
@@ -716,12 +730,14 @@ async function draftViaRunner(
   cancelKey?: string,
   timeouts?: { timeoutMs: number; idleTimeoutMs: number },
   permissionMode?: PermissionMode,
+  costTag?: TurnCostTag,
 ): Promise<OneShotResult> {
   const prompt = `${systemPromptText}\n\n---\n\n${userMessage}`;
   return runner.oneShot({
     backend,
     model,
     prompt,
+    ...(costTag ? { costTag } : {}),
     attachments,
     // Drafting is pure text generation — the SDK sibling of this function
     // disables tools outright. Booting the user's MCP servers first buys

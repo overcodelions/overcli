@@ -46,6 +46,9 @@ export async function findOverlap(deps: DraftDeps, job: string, workers: Overlap
     buildSystemPrompt: () => SYSTEM,
     userMessage: overlapPrompt(job, workers.slice(0, 40)),
     verb: 'check for a worker who already does this',
+    // Matching a job against a short list, beside the hire: no flagship.
+    tier: 'fast',
+    costTag: { kind: 'helper' },
     timeouts: { timeoutMs: 60_000, idleTimeoutMs: 45_000 },
     permissionMode: 'plan',
   });

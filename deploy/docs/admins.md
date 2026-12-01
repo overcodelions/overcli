@@ -26,7 +26,7 @@ People publish their setup from the overcli app: **Settings → Your org → Pub
 
 Takes the whole org to another server, or brings one in. Admins only, on both servers.
 
-**Export this org** downloads one file: every worker with its trust, manager, who it reports to, its triggers, how much of each tool it may use, what it knows, its notes and its journal; every team and process; and the org's setup: its rules (hiring, budgets, approvers, groups, role catalog, tool defaults, capacity, records, model ids), its handbook, and its tools, repos, workspaces, databases and APIs. Keep the file safe: it holds every worker's journal.
+**Export this org** downloads one file: every worker with its trust, manager, who it reports to, its triggers, how much of each tool it may use, what it knows, its notes and its journal; every team and process; and the org's setup: its rules (hiring, budgets, approvers, groups, role catalog, tool defaults, capacity, records, models), its handbook, and its tools, repos, workspaces, databases and APIs. Keep the file safe: it holds every worker's journal.
 
 **Import an org file** reads a file exported from another server and shows what would land before anything changes: each worker's trust and manager, whether it lands paused, and which tools need their keys here. **Import** makes it so.
 
@@ -368,7 +368,7 @@ People can save a team's files into their own Google Drive, as themselves. There
 
 ## Setup → Rules, spending and sign-in
 
-The org's rules, kept in `org.json` on the volume (or set by Claude with `set_org_rules`). Every change is checked and logged. They're spread across Setup's pages: the org's name, address and time zone on **General**; teams on **Groups**; who may hire, approvals, visibility and web pages on **Hiring**; roles on **Role catalog**; the org budget on **Spending**; what workers may do on **Permissions**; credentials kept out of answers, and tools that may return customer data, on **Data protection**; Bedrock and Vertex model ids on **Model ids**; how long records are kept on **Records**; company sign-in on **Sign-in**.
+The org's rules, kept in `org.json` on the volume (or set by Claude with `set_org_rules`). Every change is checked and logged. They're spread across Setup's pages: the org's name, address and time zone on **General**; teams on **Groups**; who may hire, approvals, visibility and web pages on **Hiring**; roles on **Role catalog**; the org budget on **Spending**; what workers may do on **Permissions**; credentials kept out of answers, and tools that may return customer data, on **Data protection**; which model each tier means, the model limit, and Bedrock and Vertex model ids on **Models**; how long records are kept on **Records**; company sign-in on **Sign-in**.
 
 - **Who may hire:** anyone in your Slack workspace, or a list of people.
 - **Allowances:** what one person's workers may cost a month before a hire needs an approver; per-person overrides; who the approvers are.
@@ -453,7 +453,23 @@ What workers may repeat to people, and what they may keep.
 - **Secrets in answers:** on by default. Credentials are replaced with `[REDACTED]` in everything workers say to people: Slack, the console, MCP, attached text files and notifications. See [Security model](security.md#secrets).
 - **Tools that may return customer data** (`sensitiveTools` in `org.json`): tick the tools whose output may hold customer data, such as a log reader, a support inbox or a CRM. A worker that has one of them makes it *ephemeral*, whether the tool is its own, its role's or shared with every worker. An ephemeral worker keeps no content after its conversation ends, but the record of what it did stays. Once the conversation has been quiet for 2 hours, or 24 hours after it began, its session transcripts, runs, work log, journal, files and answered asks are deleted. Before each run goes, the decision log gets that run's action record: its id, when it ran, how it ended, its cost, and each tool it called with a count (`acme_logs.search ×3`), never what a tool was given or returned. A line then says what was purged, with counts. Decision-log entries about such a worker (approvals, answers, a stop) name its runs by id rather than by title, and leave out note text, so they line up with the action records and repeat no customer data. All of it is kept like the rest of the log, for as long as **Records** says. Emails, card numbers and phone numbers are removed from what it posts, even with secret redaction off. It never files deliverables into a project, where a checkpoint would commit them. A tool shared with every worker makes every worker ephemeral, and the page warns you when you tick one.
 
-## Setup → Model ids
+## Setup → Models
+
+### Which model does what
+
+Every model turn on the server asks for a speed tier rather than a model: Slack routing and quick answers, workers' planning turns and pull request descriptions ask for **Fast**; planning steps ask for **Thinking**. Pick the model each tier means here (`modelDefaults` in `org.json`), per provider. **Auto** follows the catalog, so newer models arrive by themselves. Claude has no Standard model, so Auto there means the Fast one. These apply over each machine's own Settings → Flows.
+
+Start with Auto. Pin Fast to Haiku only once routing and pull request descriptions have run well on it for a while.
+
+### Most expensive model for workers that don't write code
+
+A research, digest or triage worker's planning and review steps otherwise run on the Thinking model, which is where most of what it costs goes. Set a model limit (`workerModelCeiling`) and every step and turn above it runs at the ceiling instead: same flow, same provider, cheaper model. The page says how many workers it would move down before you save.
+
+- Workers that write code are never held: planning a code change is where the Thinking model earns its price.
+- An admin can exempt one worker: **Can use any model**, on the worker's **Where it works** page.
+- Each run it lowers says what it changed in the server log.
+
+### Model ids
 
 On Bedrock (`CLAUDE_CODE_USE_BEDROCK=1`) or Vertex (`CLAUDE_CODE_USE_VERTEX=1`), the id each model goes by there. The page says which provider the server uses and lists every Claude model overcli offers, each with its default in grey: on Bedrock `anthropic.<id>`, on Vertex the id as it is.
 

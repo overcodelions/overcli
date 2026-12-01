@@ -8,7 +8,6 @@
 
 import { oneShotDraftText, type DraftDeps } from '../flows/drafter';
 import type { ExistingHit } from './existingWork';
-import { tierModel } from './frontDoorRoute';
 import { withoutPaths } from './deliver';
 
 export { withoutPaths };
@@ -85,9 +84,9 @@ export async function answerFromWork(deps: DraftDeps, question: string, sources:
   if (!sources.length) return null;
   // Reading and saying what it read, not working something out: the standard
   // tier, no extended thinking, keeps it to seconds.
-  const model = await tierModel(deps, 'standard');
   const res = await oneShotDraftText(deps, {
-    ...(model ? { model } : {}),
+    tier: 'standard',
+    costTag: { kind: 'slack' },
     buildSystemPrompt: () => SYSTEM,
     userMessage: answerPrompt(question, sources),
     verb: 'answer the question',

@@ -125,3 +125,25 @@ export function resolveProducerModel(
   const translated = tier === 'frontier' ? hints.thinking : hints[tier];
   return translated || drafterModelFor(backend);
 }
+
+/// The model at `tier` on a backend that has already been picked, degrading
+/// the way `drafterModelHints` does when the backend has nothing at the tier.
+/// Claude ships no 'standard' model, so a plain `tierDefault(…, 'standard')`
+/// comes back undefined there, and a caller that then leaves the model unset
+/// lands on the drafter default: the flagship. Asking for the middle tier
+/// must never cost more than asking for the top one.
+export function modelAtTier(backend: Backend, tier: ModelSpeed, defaults?: FlowModelDefaults): string {
+  if (backend === 'ollama') return '';
+  return drafterModelHints(backend, defaults)[tier === 'frontier' ? 'thinking' : tier] || drafterModelFor(backend);
+}
+
+/// `resolveProducerModel` for a worker's own turns: shift planning, desk
+/// answers, a supervisor's reply, a member speaking in a team room. These are
+/// the cheap turns, run on a cadence. A worker with no planning model (an
+/// imported bundle without `heartbeat_model`, a hire whose draft left it
+/// empty) used to run every one of them on the flagship; it gets the fast
+/// tier instead, the same model a fresh hire is given.
+export function resolveWorkerModel(backend: Backend, pinned: string | undefined, defaults?: FlowModelDefaults): string {
+  if (!pinned?.trim() && backend !== 'ollama') return modelAtTier(backend, 'fast', defaults);
+  return resolveProducerModel(backend, pinned, defaults);
+}

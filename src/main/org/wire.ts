@@ -17,6 +17,7 @@ import { runDeliverablesFor } from '../flows/teamWire';
 import { listWorkerFiles, readWorkerFileBytes } from '../flows/workerFiles';
 import { loadAllFlows, saveFlow } from '../flows/storage';
 import { loadRunSummaries } from '../flows/runSummaryLog';
+import { workerTurnCostsBetween } from '../flows/turnCostLog';
 import { buildWorkerShare, importWorkerYaml } from '../flows/workerShare';
 import { appendWorkerJournalEntry } from '../flows/workerJournal';
 import { healthyBackends, resolveBackendPath } from '../health';
@@ -378,6 +379,7 @@ export function createOrgService(
       chatWithRun: (args) => flowRuntime.chatWithRun(args),
     },
     runSummaries: () => loadRunSummaries(),
+    turnCosts: (sinceMs) => workerTurnCostsBetween(sinceMs),
     rejectRun: (runId) => rejectWorkerRun(engines, runId),
     stopRun: (runId) => {
       const run = flowRuntime.getRun(runId);
@@ -406,6 +408,8 @@ export function createOrgService(
             buildSystemPrompt: () => system,
             userMessage: message,
             verb: 'pick a picture',
+            tier: 'fast',
+            costTag: { kind: 'helper' },
             timeouts: { timeoutMs: 60_000, idleTimeoutMs: 45_000 },
             permissionMode: 'plan',
           }).then((r) => (r.ok ? r.text : null)),

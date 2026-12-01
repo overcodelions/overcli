@@ -6,6 +6,8 @@ import {
   drafterModelFor,
   drafterModelHints,
   resolveProducerModel,
+  resolveWorkerModel,
+  modelAtTier,
 } from './drafterBackend';
 import { modelSpeed } from '../modelCatalog';
 
@@ -203,5 +205,32 @@ describe('resolveProducerModel', () => {
     // Local model names are never in the premium catalog; there is nothing to
     // validate against and nothing to translate to.
     expect(resolveProducerModel('ollama', 'qwen2.5-coder:32b')).toBe('qwen2.5-coder:32b');
+  });
+});
+
+describe('modelAtTier', () => {
+  it('steps a missing middle tier down to the fast model, never up to the flagship', () => {
+    // Claude has no standard model. The Slack front door asked for it and,
+    // getting nothing back, ran every general answer on Opus.
+    expect(modelAtTier('claude', 'standard')).toBe('claude-sonnet-5-5');
+    expect(modelSpeed(modelAtTier('claude', 'standard'))).toBe('fast');
+    expect(modelAtTier('codex', 'standard')).toBe('gpt-6.1-terra');
+  });
+
+  it("honours the org's tier pins", () => {
+    expect(modelAtTier('claude', 'fast', { claude: { fast: 'claude-haiku-5-5' } })).toBe('claude-haiku-5-5');
+  });
+});
+
+describe('resolveWorkerModel', () => {
+  it('gives a worker with no planning model the fast tier, not the flagship', () => {
+    expect(resolveWorkerModel('claude', undefined)).toBe('claude-sonnet-5-5');
+    expect(resolveWorkerModel('claude', '  ')).toBe('claude-sonnet-5-5');
+    expect(resolveWorkerModel('codex', '')).toBe('gpt-5.6-luna');
+  });
+
+  it('keeps a pinned model, and translates one from another backend', () => {
+    expect(resolveWorkerModel('claude', 'claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(resolveWorkerModel('codex', 'claude-sonnet-5')).toBe('gpt-5.6-luna');
   });
 });
