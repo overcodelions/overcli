@@ -79,7 +79,7 @@ export interface OrgBundleSetup {
 export const PORTABLE_RULES = [
   'timezone', 'hirers', 'budgetAllowanceUSD', 'otherPeopleLimitUSD', 'approvers', 'orgVisibilityNeedsAdmin', 'tuningWatch', 'webNeedsApproval', 'webFetch',
   'ownDomains', 'serviceAccounts', 'allowedMcpServers', 'sharedMcpServers', 'teams', 'roles', 'orgBudgetUSD', 'alertAtPercent', 'prSavedMultiplier',
-  'prSavedMinHours', 'retentionDays', 'people', 'answersAtOnce', 'codeRunsAtOnce', 'redactSecrets', 'providerModels', 'workerAccess',
+  'prSavedMinHours', 'retentionDays', 'people', 'answersAtOnce', 'codeRunsAtOnce', 'redactSecrets', 'providerModels', 'workerAccess', 'modelDefaults', 'workerModelCeiling',
 ] as const;
 
 /// A repo's address with any name or password taken out of it.

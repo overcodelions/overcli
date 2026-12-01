@@ -87,6 +87,8 @@ The org's identity and rules, on the data volume. Write it with `overcli org ini
 | `workerAccess` | What workers may do: `{ "level": "read" \| "standard" \| "shell" \| "everything", "commands": [...], "tools": [...] }`. Absent: what `--allow-tool` lists |
 | `redactSecrets` | Replace credentials in what workers say to people. On unless `false` |
 | `providerModels` | Model ids on Bedrock or Vertex, by overcli's id; `"*"` with `{id}` for the rest |
+| `modelDefaults` | Which model each tier means on this server, per provider: `{ "claude": { "fast": "claude-haiku-5-5" } }`. Tiers are `fast`, `standard`, `thinking` and `frontier`; one left out follows the catalog. Applies over the machine's own Settings → Flows |
+| `workerModelCeiling` | The highest tier a worker that doesn't write code may run: `"fast"`, `"standard"` or `"thinking"`. A step or turn above it runs at it instead. Absent: no limit. An admin can exempt one worker (Can use any model) |
 | `serviceAccounts` | Tools whose keys an admin marked as a service account's |
 | `sso` | Company sign-in: issuer, client ID, whether it's required |
 | `people` | Email → Slack member ID, for company sign-in |

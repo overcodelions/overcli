@@ -19,10 +19,12 @@ import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import { pickDrafterBackend } from '../../shared/flows/drafterBackend';
-import { friendlyModelLabel, newestInFamily, type FlowModelDefaults } from '../../shared/modelCatalog';
+import { PREMIUM_MODELS, canonicalizePremiumModel, friendlyModelLabel, isSupportedPremiumModel, modelSpeed, newestInFamily, type FlowModelDefaults } from '../../shared/modelCatalog';
 import type { RunChanges } from './runChanges';
 import { ticketFlowId, ticketFlowYaml, trackerOf } from './ticketFollowUp';
-import { flowRunTitle } from '../../shared/flows/schema';
+import { flowRunTitle, resolveRunStepModel, resolveStepModel } from '../../shared/flows/schema';
+import type { ModelCeiling } from '../../shared/flows/modelCeiling';
+import { stepLabel } from './flowEdit';
 import type { HireMessage, Worker, WorkerAudience, WorkerManager, WorkerErrandResult, WorkerJournalEntry, WorkerTrustLevel, WorkerVisibility } from '../../shared/flows/worker';
 import { ANSWERS_AT_ONCE, ANSWERS_AT_ONCE_MAX, WORKER_NOTE_MAX, isCodingWorker, isSlackUserId, validateOrgFields, workerTagline } from '../../shared/flows/worker';
 import { describeTrigger, type ScheduleTrigger } from '../../shared/flows/schedule';
@@ -289,6 +291,13 @@ export interface WorkerSummary {
   alwaysAllow?: string[];
   /// Set by hand: whether it changes code. Absent: from its flows (`coding`).
   writesCode?: boolean;
+  /// Above the org's model ceiling (Worker.aboveModelCeiling).
+  aboveModelCeiling?: boolean;
+  /// The model it plans its work on, and the ones its backend offers to
+  /// pick from (none for a local model, typed by hand).
+  planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> };
+  /// The org's model limit (Setup → Models), when one is set.
+  modelLimit?: ModelCeiling;
   /// Its cloud role (Worker.cloudRole): absent for the default, `none`, or a name.
   cloudRole?: string;
   /// The cloud roles set up on this server to pick from (workerCloud.ts):
@@ -1734,6 +1743,9 @@ export class OrgService {
           ...(w.projectPath ? { place: placeOf(w.projectPath) } : {}),
           ...((this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w)) ? { coding: true } : {}),
           ...(w.writesCode !== undefined ? { writesCode: w.writesCode } : {}),
+          ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
+          ...planningOf(w),
+          ...(policy.workerModelCeiling ? { modelLimit: policy.workerModelCeiling } : {}),
           ...(w.cloudRole ? { cloudRole: w.cloudRole } : {}),
           ...(cloudRoles ? { cloudRoles } : {}),
           ...(w.audience ? { audience: w.audience } : {}),
@@ -4184,6 +4196,10 @@ export class OrgService {
       alwaysAllow?: string[];
       /// Whether it changes code; null for "from its flows" again.
       writesCode?: boolean | null;
+      /// The model it plans on, on its own backend.
+      heartbeatModel?: string;
+      /// Above the org's model ceiling; null to hold it to the ceiling again. An admin's call.
+      aboveModelCeiling?: boolean | null;
       /// Its cloud role by name, `none`, or null for the default. An admin's call.
       cloudRole?: string | null;
       /// Who can ask it, picked; null to go back to `visibility`.
@@ -4311,9 +4327,21 @@ export class OrgService {
       if (patch.audience === null || isEmptyAudience(patch.audience)) delete next.audience;
       else next.audience = patch.audience;
     }
+    if (patch.heartbeatModel !== undefined && patch.heartbeatModel.trim() !== w.heartbeatModel) {
+      const b = w.heartbeatBackend ?? 'claude';
+      const id = b === 'ollama' ? patch.heartbeatModel.trim() : canonicalizePremiumModel(b, patch.heartbeatModel.trim());
+      if (!id || (b !== 'ollama' && !isSupportedPremiumModel(b, id))) return { ok: false, error: `${patch.heartbeatModel} isn\u2019t a ${b} model this server offers.` };
+      next.heartbeatModel = id;
+    }
     if (patch.writesCode !== undefined) {
       if (patch.writesCode === null) delete next.writesCode;
       else next.writesCode = patch.writesCode === true;
+    }
+    if (patch.aboveModelCeiling !== undefined && (patch.aboveModelCeiling === true) !== (w.aboveModelCeiling === true)) {
+      // What it may cost per step: an admin says, like its cloud role.
+      if (!admin) return { ok: false, error: 'Only an admin can let a worker use any model.' };
+      if (patch.aboveModelCeiling === true) next.aboveModelCeiling = true;
+      else delete next.aboveModelCeiling;
     }
     if (patch.cloudRole !== undefined) {
       const role = normalizeCloudRole(patch.cloudRole);
@@ -4484,7 +4512,11 @@ export class OrgService {
     this.version(caller, w, next);
     if (renamedFrom) this.record(caller, `Renamed ${renamedFrom} to ${next.name}. Asking for ${renamedFrom} still finds it.`);
     const rest = Object.keys(patch).filter((k) => k !== 'name');
-    if (rest.length) this.record(caller, `Changed ${next.name}: ${rest.join(', ')}.`);
+    const said = (k: string) =>
+      k === 'heartbeatModel' ? `its conversation model to ${next.heartbeatModel}`
+        : k === 'aboveModelCeiling' ? (next.aboveModelCeiling ? 'let it use any model' : 'held it to the model limit')
+          : k;
+    if (rest.length) this.record(caller, `Changed ${next.name}: ${rest.map(said).join(', ')}.`);
     // Re-read through the caller's eyes: moving a worker to another manager
     // can take it out of the caller's sight.
     const summary = this.summaryFor(caller, w.id);
@@ -7274,6 +7306,8 @@ export class OrgService {
       ...(w.caps.prAuthors?.length ? { prAuthors: [...w.caps.prAuthors] } : {}),
       ...(w.caps.prCommentAuthors?.length ? { prCommentAuthors: [...w.caps.prCommentAuthors] } : {}),
       ...(w.caps.alwaysAllow?.length ? { alwaysAllow: [...w.caps.alwaysAllow] } : {}),
+      ...(w.heartbeatModel ? { heartbeatModel: w.heartbeatModel } : {}),
+      ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
     };
   }
 
@@ -7286,6 +7320,7 @@ export class OrgService {
       jobDescription: 'its job', tagline: 'its tagline', mcpServers: 'its tools', toolScopes: 'how much of its tools', trust: 'its trust', visibility: 'who can ask it',
       budgetUSDPerMonth: 'its budget', cadence: 'when it runs', preferredFlowId: 'its usual flow', answersAtOnce: 'answers at once',
       skipCheckpoints: 'checkpoints', continueOpenPrs: 'the team\u2019s pull requests', anyoneMayStart: 'who may start its work', startAudience: 'who may start its work', approvers: 'who approves its work', prAuthors: 'whose pull requests', prCommentAuthors: 'whose review comments', alwaysAllow: 'what it may always do',
+      heartbeatModel: 'its conversation model', aboveModelCeiling: 'the model limit',
     };
     const keys = [...new Set([...Object.keys(was), ...Object.keys(now)])] as Array<keyof WorkerConfig>;
     const changed = keys.filter((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null)).map((k) => WORDS[k]);
@@ -7394,6 +7429,8 @@ export class OrgService {
       prAuthors: c.prAuthors ?? [],
       prCommentAuthors: c.prCommentAuthors ?? [],
       alwaysAllow: c.alwaysAllow ?? [],
+      ...(c.heartbeatModel ? { heartbeatModel: c.heartbeatModel } : {}),
+      ...(isAdmin(this.policy(), caller) ? { aboveModelCeiling: c.aboveModelCeiling === true ? true : null } : {}),
     });
     if (!res.ok) return res;
     if (c.trust !== found.worker.trust) {
@@ -10445,7 +10482,12 @@ export class OrgService {
         ...(this.deps.models
           ? { flows: this.deps.models.flows(w.flowIds).map((f) => ({ name: f.name, steps: f.steps.map((s) => ({ id: s.id, ...(s.tools ? { tools: s.tools } : {}), text: s.systemPromptOverride ?? '' })) })) }
           : {}),
+        coding: this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w),
+        ...(w.aboveModelCeiling ? { aboveCeiling: true } : {}),
+        ...(w.heartbeatModel ? { planning: { backend: w.heartbeatBackend ?? 'claude', model: w.heartbeatModel } } : {}),
       })),
+      turns: (this.deps.turnCosts?.(this.now() - ORG_TUNING_DAYS * 86_400_000) ?? []).flatMap((t) => (t.workerId ? [{ workerId: t.workerId, kind: t.kind, costUSD: t.costUSD, at: t.at }] : [])),
+      ...(policy.workerModelCeiling ? { ceiling: policy.workerModelCeiling } : {}),
       cleared: policy.allowedMcpServers ?? [],
       ...(this.deps.tools ? { installed: this.deps.tools.list([]).tools.map((t) => t.name) } : {}),
       // Only asks still missed: once the worker is shared with them, gone.
@@ -10481,6 +10523,29 @@ export class OrgService {
       if (!res.ok) return { ok: false, error: `${w.name}: ${res.error}` };
       this.record(caller, `Tuning: ${s.title}.`);
       return { ok: true, done: s.title };
+    }
+    if (a.kind === 'setCeiling') return { ok: true, done: s.title, rule: { workerModelCeiling: a.ceiling }, undo: 'To undo it, pick No limit on Setup \u2192 Models. To exempt one worker, tick Can use any model on its Where it works page.' };
+    if (a.kind === 'planningModel') {
+      const w = this.deps.workers.get(a.workerId);
+      if (!w) return { ok: false, error: 'That worker is gone.' };
+      // Through the usual change, so its History keeps the model it had.
+      const res = this.update(caller, w.id, { heartbeatModel: a.model });
+      if (!res.ok) return { ok: false, error: `${w.name}: ${res.error}` };
+      this.record(caller, `Tuning: ${s.title}.`);
+      return { ok: true, done: s.title, undo: `To move it back, Restore the version before it on ${w.name}\u2019s History.` };
+    }
+    if (a.kind === 'stepModel') {
+      // The flow as saved: every worker using it moves with it, which the card says.
+      const flow = this.deps.models?.flows([a.flowId])[0];
+      const moved = flow ? moveStepModel(flow, a.stepId, a.backend, a.model) : null;
+      if (!flow || !moved || !this.deps.models) return { ok: false, error: 'That flow or step is gone.' };
+      const saved = this.deps.models.save(moved);
+      if (!saved.ok) return { ok: false, error: `${flow.name}: ${saved.error}` };
+      // The flow as it was, on its History, for Restore.
+      const w = this.deps.workers.get(a.workerId);
+      if (w) this.flowVersion(caller, w, w, flow, moved);
+      this.record(caller, `Tuning: ${s.title}.`);
+      return { ok: true, done: s.title, ...(w ? { undo: `To move it back, Restore the version before it on ${w.name}\u2019s History. That puts the flow back for every worker using it.` } : {}) };
     }
     if (a.kind === 'clearTool') {
       return { ok: true, done: s.title, rule: { allowedMcpServers: [...new Set([...(this.policy().allowedMcpServers ?? []), a.tool])] } };

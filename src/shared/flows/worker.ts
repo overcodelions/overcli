@@ -259,6 +259,10 @@ export interface Worker {
   /// repos in place and can't change them. Absent: on when it has one of
   /// the server's pull-request flows (`isCodingWorker`).
   writesCode?: boolean;
+  /// Above the org's model ceiling (`workerModelCeiling`): its turns and
+  /// steps keep the models its flows name. An admin's call. Absent: held to
+  /// the ceiling, when it doesn't write code.
+  aboveModelCeiling?: boolean;
   /// The cloud role its runs get (org/workerCloud.ts): absent for the
   /// default (OVERGO_AWSWORKER_ROLE), `none` for no cloud access, or a name
   /// like QA for OVERGO_AWSWORKER_ROLE_QA. An admin's call.

@@ -21,7 +21,9 @@ import { STARTER_ROLES, asCatalogRole, starterRole, type StarterRole } from '../
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isAdmin, parseOrgPolicy, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
 import { isSlackUserId } from '../../shared/flows/worker';
-import { PREMIUM_MODELS } from '../../shared/modelCatalog';
+import { PREMIUM_MODELS, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
+import type { ModelCeiling } from '../../shared/flows/modelCeiling';
+import type { Backend } from '../../shared/types';
 import { modelProvider, type ModelProviderKind } from '../backends/providerModels';
 import { accessServer, refusalSummary, type AccessServer } from './workerAccess';
 import type { WorkerAccess } from '../../shared/org/access';
@@ -119,6 +121,8 @@ export interface AccessDeps {
     dmLinkSlack?(slackUserId: string, linkId: string, signedInAs: string, org: string): Promise<boolean>;
   };
   now?(): number;
+  /// How many workers each model ceiling would move down (`ceilingPreview`).
+  ceilingPreview?(): Record<ModelCeiling, number>;
 }
 
 /// Setup → Readiness's "Who the org is": org.json's identity, and how it
@@ -140,6 +144,17 @@ export interface OrgSetupView {
   meInSlack: boolean;
 }
 
+const TIERS: ModelSpeed[] = ['fast', 'standard', 'thinking', 'frontier'];
+
+/// Every provider's models by tier, and the catalog's own pick at each tier.
+function modelChoices(): EditableRules['modelChoices'] {
+  return (Object.keys(PREMIUM_MODELS) as Array<Exclude<Backend, 'ollama'>>).map((backend) => ({
+    backend,
+    models: PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id) })),
+    auto: Object.fromEntries(TIERS.map((t) => [t, latestAtTier(backend, t)]).filter(([, m]) => !!m)),
+  }));
+}
+
 /// The rules the Admin page may change. Admins, allowances and roles of
 /// people are set from People; the Slack workspace only with `org init`.
 export const EDITABLE_RULES = [
@@ -147,7 +162,7 @@ export const EDITABLE_RULES = [
   'name', 'publicUrl', 'timezone', 'hirers', 'budgetAllowanceUSD', 'approvers', 'orgVisibilityNeedsAdmin', 'tuningWatch', 'webNeedsApproval', 'webFetch', 'ownDomains', 'serviceAccounts',
   'allowedMcpServers', 'sharedMcpServers', 'teams', 'roles', 'orgBudgetUSD', 'alertAtPercent', 'prSavedMultiplier', 'prSavedMinHours', 'retentionDays', 'sso', 'people', 'fleet',
   'answersAtOnce', 'codeRunsAtOnce',
-  'redactSecrets', 'sensitiveTools', 'providerModels', 'workerAccess',
+  'redactSecrets', 'sensitiveTools', 'providerModels', 'workerAccess', 'modelDefaults', 'workerModelCeiling',
 ] as const;
 
 export interface EditableRules {
@@ -190,6 +205,15 @@ export interface EditableRules {
   /// which provider this server's environment sends them to.
   claudeModels: string[];
   modelProvider: ModelProviderKind;
+  /// Which model each tier means here (Setup → Models), and the ceiling for
+  /// workers that don't write code.
+  modelDefaults: FlowModelDefaults;
+  workerModelCeiling: ModelCeiling | null;
+  /// Read only, for Setup → Models: each provider's models with their tier,
+  /// what Auto means at each tier, and how many workers each ceiling would
+  /// move down (null: this server can't count them).
+  modelChoices: Array<{ backend: Exclude<Backend, 'ollama'>; models: Array<{ id: string; tier: ModelSpeed }>; auto: Partial<Record<ModelSpeed, string>> }>;
+  ceilingPreview: Record<ModelCeiling, number> | null;
   workerAccess: WorkerAccess | null;
   /// Read only, for the Permissions page: whether this server lets the
   /// console set a level, the highest it allows, and the last week's refusals.
@@ -740,6 +764,16 @@ export class AccessService {
         providerModels: p.providerModels ?? {},
         claudeModels: [...PREMIUM_MODELS.claude],
         modelProvider: modelProvider(),
+        modelDefaults: p.modelDefaults ?? {},
+        workerModelCeiling: p.workerModelCeiling ?? null,
+        modelChoices: modelChoices(),
+        ceilingPreview: (() => {
+          try {
+            return this.deps.ceilingPreview?.() ?? null;
+          } catch {
+            return null;
+          }
+        })(),
         workerAccess: p.workerAccess ?? null,
         accessServer: accessServer(),
         accessRefusals: refusalSummary(),

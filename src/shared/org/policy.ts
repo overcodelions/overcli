@@ -16,6 +16,8 @@ import type { Worker, WorkerVisibility } from '../flows/worker';
 import { isSlackUserId } from '../flows/worker';
 import { managerFor } from '../flows/org';
 import { parseToolScope, type ToolScopes } from '../flows/toolScope';
+import { PREMIUM_MODELS, canonicalizePremiumModel, isSupportedPremiumModel, type FlowModelDefaults, type ModelSpeed } from '../modelCatalog';
+import { isModelCeiling, type ModelCeiling } from '../flows/modelCeiling';
 
 /// A role the org has approved for hiring: a known job, a known cost, and
 /// tools cleared in advance. Hiring from one skips the drafter's interview,
@@ -121,6 +123,13 @@ export interface OrgPolicy {
   /// id overcli knows: `{ "claude-opus-5-5": "us.anthropic.claude-opus-5-5" }`.
   /// Absent ones are translated by rule (`providerModelId`).
   providerModels?: Record<string, string>;
+  /// Which model each speed tier means on this server, per provider:
+  /// `{ "claude": { "fast": "claude-haiku-5-5" } }`. Over the machine's own
+  /// settings. A tier left out follows the catalog.
+  modelDefaults?: FlowModelDefaults;
+  /// The highest tier a worker that doesn't write code may run: a step or turn
+  /// above it runs at it instead (shared/flows/modelCeiling.ts). Absent: none.
+  workerModelCeiling?: ModelCeiling;
   /// What every worker together may cost in a month. Past it, scheduled runs
   /// stop until the month turns or someone raises it. Absent: no org cap,
   /// only each worker's own budget.
@@ -427,6 +436,13 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
         }
         return Object.keys(out).length ? { providerModels: out } : {};
       })(),
+      ...parseModelDefaults(r.modelDefaults, warnings),
+      ...(() => {
+        if (r.workerModelCeiling === undefined) return {};
+        if (isModelCeiling(r.workerModelCeiling)) return { workerModelCeiling: r.workerModelCeiling };
+        warnings.push('workerModelCeiling must be "fast", "standard" or "thinking".');
+        return {};
+      })(),
       ...(orgBudget ? { orgBudgetUSD: orgBudget } : {}),
       alertAtPercent: Math.min(alertAt, 100),
       prSavedMultiplier,
@@ -440,6 +456,37 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
     },
     warnings,
   };
+}
+
+const MODEL_TIERS: readonly ModelSpeed[] = ['fast', 'standard', 'thinking', 'frontier'];
+
+/// org.json's `modelDefaults`: only providers, tiers and models overcli knows,
+/// so a typo is said rather than quietly sending every turn to the catalog.
+function parseModelDefaults(raw: unknown, warnings: string[]): { modelDefaults?: FlowModelDefaults } {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    warnings.push('modelDefaults must map a provider to its tiers, like { "claude": { "fast": "claude-sonnet-5-5" } }.');
+    return {};
+  }
+  const out: FlowModelDefaults = {};
+  for (const [backend, tiers] of Object.entries(raw as Record<string, unknown>)) {
+    if (!(backend in PREMIUM_MODELS)) {
+      warnings.push(`modelDefaults: "${backend}" is not a provider (claude, codex, gemini or copilot).`);
+      continue;
+    }
+    const b = backend as keyof typeof PREMIUM_MODELS;
+    if (!tiers || typeof tiers !== 'object' || Array.isArray(tiers)) {
+      warnings.push(`modelDefaults: ${backend} needs its tiers, like { "fast": "${PREMIUM_MODELS[b].at(-1)}" }.`);
+      continue;
+    }
+    for (const [tier, model] of Object.entries(tiers as Record<string, unknown>)) {
+      const id = typeof model === 'string' ? canonicalizePremiumModel(b, model.trim()) : '';
+      if (!MODEL_TIERS.includes(tier as ModelSpeed)) warnings.push(`modelDefaults: ${backend} has no "${tier}" tier (fast, standard, thinking or frontier).`);
+      else if (!isSupportedPremiumModel(b, id)) warnings.push(`modelDefaults: ${backend} ${tier} "${String(model)}" is not a model overcli offers.`);
+      else (out[b] ??= {})[tier as ModelSpeed] = id;
+    }
+  }
+  return Object.keys(out).length ? { modelDefaults: out } : {};
 }
 
 export function isAdmin(policy: OrgPolicy, caller: OrgCaller): boolean {

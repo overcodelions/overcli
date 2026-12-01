@@ -51,6 +51,10 @@ import { serverToolConfig } from '../org/toolGateway';
 import { fileDigestState, orgDir } from '../org/orgStores';
 import { digestDue } from '../org/orgService';
 import { Store } from '../store';
+import { setOrgModelDefaults } from '../../shared/modelCatalog';
+import { ceilingPreview } from '../../shared/flows/modelCeiling';
+import { isCodingWorker } from '../../shared/flows/worker';
+import { loadAllFlows } from '../flows/storage';
 import { setProviderModels } from '../backends/providerModels';
 import { changesOfRun } from '../org/runChanges';
 
@@ -128,6 +132,8 @@ export function createOrgControl(
   });
   // Model ids as the server's provider (Bedrock, Vertex) names them.
   setProviderModels(() => loadOrgPolicy().policy.providerModels);
+  // Which model each tier means here (Setup → Models), over the machine's own settings.
+  setOrgModelDefaults(() => loadOrgPolicy().policy.modelDefaults);
   // Each person's own Google Drive. Its client comes from Setup → Secrets
   // (or the environment); its encryption key stays in the secrets store.
   const secrets = engines.secrets;
@@ -165,6 +171,12 @@ export function createOrgControl(
       link: (name, admin, id, slackName) => linkTokensToSlack(name, admin, id, slackName),
     },
     linkManagers: (name, id, slackName) => org.linkManagers(name, id, slackName),
+    // Workers a ceiling would hold: enabled, not lifted, not writing code.
+    ceilingPreview: () =>
+      ceilingPreview(
+        engines.workerEngine.roster().filter((w) => w.enabled && !w.aboveModelCeiling && !isCodingWorker(w)),
+        loadAllFlows({ projectPaths: Store.load().projects.map((p) => p.path) }),
+      ),
     updateOrg: (mutate) => updateOrgFile(mutate),
     orgFileExists: () => loadOrgPolicy().fromFile,
     slackTeamId: () => slack.teamId(),
