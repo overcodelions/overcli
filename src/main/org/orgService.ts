@@ -60,7 +60,7 @@ import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools
 import { stepsARunGrantCovers } from '../flows/stepEffect';
 import { parseFlowYaml, serializeFlow } from '../../shared/flows/yaml';
 import { copyFlowId, describeFlowEdit, holdFlowEdit, stepsOf, type FlowStepView } from './flowEdit';
-import { ORG_TUNING_DAYS, orgTuning, type OrgTuningSuggestion } from './orgTuning';
+import { ORG_TUNING_DAYS, moveStepModel, orgTuning, type OrgTuningSuggestion } from './orgTuning';
 import { defaultWorkerPicture, initialsPicture, portraitLink } from '../../shared/flows/avatars';
 import { readActivity, type ReviewInput, type ReviewResult, type ReviewedAnswer, type ReviewedRun } from './workerReview';
 import type { TuningWatchStartStore, WorkerReview, WorkerReviewStore } from './orgStores';
@@ -10470,6 +10470,7 @@ export class OrgService {
         ranSteps: r.attempts.map((a) => a.stepId),
         stepLabels: Object.fromEntries(r.flowSnapshot.steps.map((s) => [s.id, label(s.id)])),
         flowName: r.flowSnapshot.name,
+        stepCosts: stepCostsOf(r),
       }));
     const suggestions = orgTuning({
       now: this.now(),
@@ -10502,7 +10503,7 @@ export class OrgService {
   /// Apply one of orgTuning's worker fixes, found afresh by its id: a tool
   /// given, its tools let loose, a step always allowed. The org rule (any
   /// manager may give a tool) is the control plane's, through the rules.
-  applyOrgTuning(caller: OrgCaller, id: string): Result<{ done: string; rule?: { allowedMcpServers: string[] } }> {
+  applyOrgTuning(caller: OrgCaller, id: string): Result<{ done: string; rule?: Record<string, unknown>; undo?: string }> {
     const found = this.orgTuning(caller);
     if (!found.ok) return found;
     const s = found.suggestions.find((x) => x.id === id);
@@ -10750,4 +10751,31 @@ export interface StorageReport {
   buildCache?: number | null;
   kept: Array<{ runId: string; title: string; worker?: string; workerId?: string; since: number }>;
   measuredAt: number;
+}
+
+/// What each step of a run cost, and on which model. An attempt's cost is
+/// what its participant's conversation had cost so far (FlowStepAttempt), so a
+/// step's own is the rise since that participant's last attempt.
+function stepCostsOf(run: FlowRun): Array<{ stepId: string; role: string; backend: Backend; model: string; costUSD: number }> {
+  const seen = new Map<string, number>();
+  const out: Array<{ stepId: string; role: string; backend: Backend; model: string; costUSD: number }> = [];
+  for (const a of run.attempts) {
+    const step = run.flowSnapshot.steps.find((x) => x.id === a.stepId);
+    if (!step || typeof a.costUSD !== 'number') continue;
+    const key = step.participantId || step.id; // as the runtime keys conversations (stepParticipantKey)
+    const before = seen.get(key) ?? 0;
+    seen.set(key, a.costUSD);
+    const { backend, model } = resolveRunStepModel(run, step);
+    out.push({ stepId: step.id, role: step.role, backend, model, costUSD: Math.max(0, a.costUSD - before) });
+  }
+  return out;
+}
+
+/// A worker's conversation model (`heartbeatModel`) for its settings page,
+/// with its backend's models.
+function planningOf(w: Worker): { planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> } } {
+  if (!w.heartbeatModel) return {};
+  const backend = w.heartbeatBackend ?? 'claude';
+  const choices = backend === 'ollama' ? [] : PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id) }));
+  return { planning: { backend, model: w.heartbeatModel, choices } };
 }

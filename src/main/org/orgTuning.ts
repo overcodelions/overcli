@@ -15,12 +15,27 @@
 
 import { parseMcpToolName } from '../../shared/flows/mcpTools';
 import { mcpServerKey } from '../../shared/flows/toolScope';
+import { modelSpeed } from '../../shared/modelCatalog';
+import { modelAtTier } from '../../shared/flows/drafterBackend';
+import { aboveCeiling, type ModelCeiling } from '../../shared/flows/modelCeiling';
+import type { Backend } from '../../shared/types';
+import type { Flow } from '../../shared/flows/schema';
 
 export const ORG_TUNING_DAYS = 30;
 /// A step stopped for an OK in at least this many runs…
 export const PAUSE_MIN_RUNS = 3;
 /// …and was approved in at least this share of them.
 export const PAUSE_APPROVED_SHARE = 0.8;
+/// Workers that don't write code spent at least this on Thinking or Frontier
+/// steps before a ceiling is suggested…
+export const CEILING_MIN_USD = 10;
+/// …a worker's planning turns on such a model, before moving them…
+export const PLANNING_MIN_USD = 3;
+/// …and one step that neither plans nor reviews, over at least as many runs.
+export const STEP_MIN_USD = 5;
+export const STEP_MIN_RUNS = 3;
+/// Steps whose job is reasoning: a Thinking model there is the point.
+const REASONING_ROLES = new Set(['planner', 'plan-reviewer', 'reviewer', 'code-reviewer', 'security-reviewer', 'adversarial-reviewer', 'debugger', 'researcher']);
 
 export interface OrgTuningRun {
   id: string;
@@ -36,6 +51,16 @@ export interface OrgTuningRun {
   /// A step's label by id, from its flow.
   stepLabels: Record<string, string>;
   flowName: string;
+  /// What each step cost in this run, and on which model.
+  stepCosts?: Array<{ stepId: string; role: string; backend: Backend; model: string; costUSD: number }>;
+}
+
+/// A worker's own turn outside any run (turnCostLog.ts).
+export interface OrgTuningTurn {
+  workerId: string;
+  kind: string;
+  costUSD: number;
+  at: number;
 }
 
 export interface OrgTuningWorker {
@@ -52,6 +77,12 @@ export interface OrgTuningWorker {
   /// Its flows' steps: the tools each lists (absent: it may use any) and
   /// the step's own instructions.
   flows?: Array<{ name: string; steps: Array<{ id: string; tools?: string[]; text: string }> }>;
+  /// Whether it writes code: the model ceiling never holds it.
+  coding?: boolean;
+  /// An admin lifted it above the model ceiling.
+  aboveCeiling?: boolean;
+  /// The model it plans its work on.
+  planning?: { backend: Backend; model: string };
 }
 
 export type OrgTuningAction =
@@ -61,7 +92,13 @@ export type OrgTuningAction =
   | { kind: 'alwaysAllowStep'; workerId: string; key: string }
   | { kind: 'shareWorker'; workerId: string; people: string[] }
   /// A flow change, not a switch: opens the worker's own Tuning with `ask`.
-  | { kind: 'tuneFlow'; workerId: string; tool: string; ask: string };
+  | { kind: 'tuneFlow'; workerId: string; tool: string; ask: string }
+  /// The org's model ceiling, through the rules.
+  | { kind: 'setCeiling'; ceiling: ModelCeiling }
+  /// The model a worker plans on.
+  | { kind: 'planningModel'; workerId: string; model: string }
+  /// One step of a flow onto another model on the same backend.
+  | { kind: 'stepModel'; workerId: string; flowId: string; stepId: string; backend: Backend; model: string };
 
 /// Someone asked the Slack front door for a worker by name that isn't
 /// shared with them, so it went to another worker.
@@ -86,7 +123,7 @@ export interface OrgTuningSuggestion {
   action: OrgTuningAction;
   runs: number;
   /// What `runs` counts, when not runs.
-  unit?: 'asks';
+  unit?: 'asks' | 'turns';
   workers: string[];
   lastAt: number;
 }
@@ -101,6 +138,10 @@ export function orgTuning(input: {
   installed?: string[];
   /// Asks for a worker that still isn't shared with the asker.
   missed?: OrgTuningMiss[];
+  /// Workers' own turns, for what planning costs.
+  turns?: OrgTuningTurn[];
+  /// The org's model ceiling now (Setup → Models).
+  ceiling?: ModelCeiling;
 }): OrgTuningSuggestion[] {
   const since = input.now - ORG_TUNING_DAYS * 86_400_000;
   const runs = input.runs.filter((r) => r.createdAt >= since);
@@ -281,7 +322,162 @@ export function orgTuning(input: {
     }
   }
 
+  out.push(...costSuggestions(input, runs, since));
   return out.sort((a, b) => b.runs - a.runs || b.lastAt - a.lastAt);
+}
+
+/// What costs more than the work needs: Thinking and Frontier models where no
+/// planning or review is going on. Each sums what the runs and turns reported,
+/// so a backend that doesn't price (a local model) never shows up.
+function costSuggestions(
+  input: Parameters<typeof orgTuning>[0],
+  runs: OrgTuningRun[],
+  since: number,
+): OrgTuningSuggestion[] {
+  const out: OrgTuningSuggestion[] = [];
+  const byId = new Map(input.workers.map((w) => [w.id, w]));
+  const usd = (n: number) => `$${n.toFixed(2)}`;
+  // Thinking or Frontier.
+  const pricey = (b: Backend, m: string) => aboveCeiling(b, m, 'standard');
+  const tierWord = (m: string) => (modelSpeed(m) === 'frontier' ? 'Frontier' : 'Thinking');
+  // Already run lower by the ceiling, whatever its flow says.
+  const held = (w: OrgTuningWorker, b: Backend, m: string) => !!input.ceiling && !w.coding && !w.aboveCeiling && aboveCeiling(b, m, input.ceiling);
+
+  // ---- A ceiling, when there is none ----
+  if (!input.ceiling) {
+    let cost = 0;
+    let lastAt = 0;
+    let frontierOnly = true;
+    const who = new Set<string>();
+    const inRuns = new Set<string>();
+    for (const r of runs) {
+      const w = byId.get(r.workerId);
+      if (!w || w.coding || w.aboveCeiling) continue;
+      for (const s of r.stepCosts ?? []) {
+        if (!pricey(s.backend, s.model) || !(s.costUSD > 0)) continue;
+        cost += s.costUSD;
+        who.add(w.name);
+        inRuns.add(r.id);
+        lastAt = Math.max(lastAt, r.createdAt);
+        if (modelSpeed(s.model) !== 'frontier') frontierOnly = false;
+      }
+    }
+    if (cost >= CEILING_MIN_USD) {
+      const ceiling: ModelCeiling = frontierOnly ? 'thinking' : 'fast';
+      const to = ceiling === 'fast' ? 'Fast' : 'Thinking';
+      out.push({
+        id: `ceiling:${ceiling}`,
+        title: frontierOnly ? 'Keep workers that don’t write code off Frontier models' : 'Limit workers that don’t write code to Fast models',
+        why: `${list([...who])} ran steps on ${frontierOnly ? 'Frontier' : 'Thinking or Frontier'} models in ${plural(inRuns.size, 'run')} over the last ${ORG_TUNING_DAYS} days, ${usd(cost)} of what they cost. None of them writes code, where those models earn their price. A model limit runs those steps on the ${to} model instead. Tick Can use any model on a worker’s Where it works page to exempt it, and compare a few results before and after.`,
+        apply: `Set the model limit to ${ceiling === 'fast' ? 'Fast only' : 'Up to Thinking'}`,
+        action: { kind: 'setCeiling', ceiling },
+        runs: inRuns.size,
+        workers: [...who],
+        lastAt,
+      });
+    }
+  }
+
+  // ---- Planning on a Thinking model ----
+  const turns = (input.turns ?? []).filter((t) => t.at >= since && t.kind !== 'helper' && t.kind !== 'slack');
+  for (const w of input.workers) {
+    const p = w.planning;
+    if (!p || !pricey(p.backend, p.model) || held(w, p.backend, p.model)) continue;
+    const mine = turns.filter((t) => t.workerId === w.id);
+    const cost = mine.reduce((n, t) => n + t.costUSD, 0);
+    if (cost < PLANNING_MIN_USD) continue;
+    const to = modelAtTier(p.backend, 'fast');
+    if (!to || to === p.model) continue;
+    out.push({
+      id: `planning:${w.id}:${to}`,
+      title: `Move ${w.name}’s conversation model to ${to}`,
+      why: `${w.name} answers people, replies and decides what to run on ${p.model}, a ${tierWord(p.model)} model: ${plural(mine.length, 'turn')} for ${usd(cost)} in the last ${ORG_TUNING_DAYS} days. The work itself runs in its flows’ steps, which keep their own models. New hires start on the Fast model.`,
+      apply: `Use ${to}`,
+      action: { kind: 'planningModel', workerId: w.id, model: to },
+      runs: mine.length,
+      unit: 'turns',
+      workers: [w.name],
+      lastAt: Math.max(...mine.map((t) => t.at)),
+    });
+  }
+
+  // ---- A step on a pricier model than its kind of work needs ----
+  // Routine work (formatting, summing up, posting) on Thinking or Frontier
+  // goes to Fast; planning or review on Frontier goes to Thinking. A step
+  // whose work can't be told from its role and name is left alone: drafted
+  // flows call most steps `custom`, and a wrong "this doesn't plan" is worse
+  // than no card.
+  const steps = new Map<string, { w: OrgTuningWorker; flowId: string; flowName: string; stepId: string; label: string; kind: StepKind; backend: Backend; model: string; cost: number; runs: Set<string>; lastAt: number }>();
+  for (const r of runs) {
+    const w = byId.get(r.workerId);
+    if (!w) continue;
+    for (const s of r.stepCosts ?? []) {
+      if (!pricey(s.backend, s.model) || held(w, s.backend, s.model) || !(s.costUSD > 0)) continue;
+      const label = r.stepLabels[s.stepId] ?? s.stepId;
+      const kind = stepKind(s.role, `${s.stepId} ${label}`);
+      if (kind === 'unclear' || (kind === 'reasoning' && modelSpeed(s.model) !== 'frontier')) continue;
+      const key = `${w.id}|${r.flowId}|${s.stepId}|${s.model}`;
+      const e = steps.get(key) ?? { w, flowId: r.flowId, flowName: r.flowName, stepId: s.stepId, label, kind, backend: s.backend, model: s.model, cost: 0, runs: new Set<string>(), lastAt: 0 };
+      e.cost += s.costUSD;
+      e.runs.add(r.id);
+      e.lastAt = Math.max(e.lastAt, r.createdAt);
+      steps.set(key, e);
+    }
+  }
+  for (const e of steps.values()) {
+    if (e.runs.size < STEP_MIN_RUNS || e.cost < STEP_MIN_USD) continue;
+    const routine = e.kind === 'routine';
+    const to = modelAtTier(e.backend, routine ? 'fast' : 'thinking');
+    if (!to || to === e.model) continue;
+    const spent = `It ran on ${e.model}, a ${tierWord(e.model)} model, in ${plural(e.runs.size, 'run')} over the last ${ORG_TUNING_DAYS} days, for ${usd(e.cost)}.`;
+    const shared = `Every worker using “${e.flowName}” gets the change, so try it on a past run from ${e.w.name}’s Tuning tab if you’re unsure.`;
+    out.push({
+      id: `step:${e.w.id}:${e.flowId}:${e.stepId}:${to}`,
+      title: `Run ${e.w.name}’s “${e.label}” step on ${to}`,
+      why: routine
+        ? `“${e.label}” in “${e.flowName}” is routine work: it puts together what earlier steps found rather than working anything out. ${spent} Work like it usually does as well on the Fast model. It starts its own conversation there and still gets every earlier step’s output. ${shared}`
+        : `“${e.label}” in “${e.flowName}” plans or reviews, which is what Thinking models are for, but it runs on a Frontier one. ${spent} Frontier costs about twice as much, and planning rarely needs it. ${shared}`,
+      apply: `Move it to ${to}`,
+      action: { kind: 'stepModel', workerId: e.w.id, flowId: e.flowId, stepId: e.stepId, backend: e.backend, model: to },
+      runs: e.runs.size,
+      workers: [e.w.name],
+      lastAt: e.lastAt,
+    });
+  }
+  return out;
+}
+
+type StepKind = 'reasoning' | 'routine' | 'unclear';
+
+const ROUTINE_ROLES = new Set(['technical-writer', 'editor', 'shipper']);
+/// Words in a step's name that say it works something out.
+const REASONING_WORDS = /\b(plan|planning|design|architect|review|research|investigat\w*|analy[sz]\w*|triage|diagnos\w*|debug|decide|decision|spec|assess\w*|evaluat\w*|critique|audit|judge|verify|root.?cause|explor\w*|scope|strategy|think)\b/i;
+/// Words that say it only puts things together, reformats or sends.
+const ROUTINE_WORDS = /\b(format\w*|summar\w*|write.?up|report|post|notify|publish|send|collect|gather|fetch|extract|convert|clean\w*|label|tag|compile|digest|announce|share|deliver|tidy)\b/i;
+
+/// What kind of work a step does, from its role and its name. Reasoning wins
+/// over routine ("Review and summarise" reviews).
+export function stepKind(role: string, name: string): StepKind {
+  const words = name.replace(/[_-]+/g, ' ');
+  if (REASONING_ROLES.has(role) || REASONING_WORDS.test(words)) return 'reasoning';
+  if (ROUTINE_ROLES.has(role) || ROUTINE_WORDS.test(words)) return 'routine';
+  return 'unclear';
+}
+
+/// `flow` with one step on `model`: a participant already on it, or a new
+/// one. Other steps keep theirs. Null when the step is gone.
+export function moveStepModel(flow: Flow, stepId: string, backend: Backend, model: string): Flow | null {
+  const step = flow.steps.find((s) => s.id === stepId);
+  if (!step) return null;
+  const existing = flow.participants.find((p) => p.backend === backend && p.model === model);
+  let id = existing?.id ?? 'fast';
+  for (let n = 2; !existing && flow.participants.some((p) => p.id === id); n++) id = `fast_${n}`;
+  const participants = existing ? flow.participants : [...flow.participants, { id, name: model, backend, model }];
+  return {
+    ...flow,
+    participants,
+    steps: flow.steps.map((s) => (s.id === stepId ? { ...s, participantId: id, ...(s.model ? { model: { backend, model } } : {}) } : s)),
+  };
 }
 
 /// Whether text names a tool: by its name, or by its last distinctive word

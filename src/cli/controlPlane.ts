@@ -300,8 +300,8 @@ function accessRoutes(org: OrgService, access: AccessService, slackPeople?: () =
       handle: (c, b) => {
         const res = org.applyOrgTuning(c, str(b.id));
         if (!res.ok || !res.rule) return res;
-        const set = access.setRules(c, { allowedMcpServers: res.rule.allowedMcpServers });
-        return set.ok ? { ok: true, done: res.done } : set;
+        const set = access.setRules(c, res.rule);
+        return set.ok ? { ok: true, done: res.done, ...(res.undo ? { undo: res.undo } : {}) } : set;
       },
     },
     { method: 'POST', path: /^\/api\/devices\/([^/]+)\/signout$/, handle: (c, _b, [id]) => access.signOutDevice(c, id) },

@@ -18288,14 +18288,14 @@ export const CONSOLE_JS = String.raw`
     return api('GET', '/api/admin/tuning').then(function (r) {
       if (r.ok === false) return [top, msg(r)];
       var intro = h('p', { class: 'muted', style: 'margin:0 0 4px;max-width:84ch', text: 'Read from ' + r.runsRead + ' runs over the last ' + r.days + ' days. These are problems no single worker’s page can fix. Each one leaves this list once its fix is in.' });
-      if (!r.suggestions.length) return [top, intro, emptyState('Nothing to tune right now.', 'No tool keeps being refused, nobody keeps asking for a worker they can’t use, and no step stops for an OK that’s always given.')];
+      if (!r.suggestions.length) return [top, intro, emptyState('Nothing to tune right now.', 'No tool keeps being refused, nobody keeps asking for a worker they can’t use, no step stops for an OK that’s always given, and nothing runs on a pricier model than its work needs.')];
       var cards = r.suggestions.map(function (s) {
         var out = h('div', { 'aria-live': 'polite', style: 'font-size:13px' });
         var go_ = h('button', { class: 'btn go small', text: s.apply });
         var card = h('section', { class: 'panel pad stack', style: 'gap:8px' },
           h('div', { class: 'row', style: 'gap:10px;justify-content:space-between;align-items:baseline' },
             h('b', { style: 'font-size:14.5px', text: s.title }),
-            h('span', { class: 'faint', style: 'font-size:12.5px', text: s.runs + (s.unit === 'asks' ? (s.runs === 1 ? ' ask' : ' asks') : (s.runs === 1 ? ' run' : ' runs')) + ' · last ' + ago(s.lastAt) })),
+            h('span', { class: 'faint', style: 'font-size:12.5px', text: s.runs + (s.unit === 'asks' ? (s.runs === 1 ? ' ask' : ' asks') : s.unit === 'turns' ? (s.runs === 1 ? ' turn' : ' turns') : (s.runs === 1 ? ' run' : ' runs')) + ' · last ' + ago(s.lastAt) })),
           h('p', { style: 'margin:0;font-size:13.5px;line-height:1.55;max-width:84ch', text: s.why }),
           h('div', { class: 'row', style: 'gap:10px;align-items:center' }, go_, out));
         go_.onclick = function () {
@@ -18307,7 +18307,7 @@ export const CONSOLE_JS = String.raw`
             if (x.ok === false) { out.appendChild(msg(x)); return; }
             go_.disabled = true;
             card.style.opacity = '0.6';
-            out.appendChild(msg(x, 'Done. It’s in the decision log.'));
+            out.appendChild(msg(x, 'Done. It’s in the decision log.' + (x.undo ? ' ' + x.undo : '')));
           });
         };
         return card;
