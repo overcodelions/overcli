@@ -1664,6 +1664,34 @@ describe('my_asks', () => {
     const one = svc.askStatus(pat, started.askId);
     expect(one.ok && one.work?.runs[0].answer?.clipped).toBeFalsy();
   });
+
+  it('scrubs a credential that lies across where a long answer is cut', async () => {
+    const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+    // Put together here so no token-shaped text sits in the source.
+    const token = ['xoxb', 'ABCDEFGHIJKLMNOP1234'].join('-');
+    // Only the head of a long answer is scrubbed: the token starts before the cut and ends after it.
+    const long = `${'x'.repeat(3990)} ${token} ${'y'.repeat(60_000)}`;
+    const run = {
+      id: 'r1', workerId: 'open', flowId: 'analyse', createdAt: 1000, attempts: [], state: { kind: 'done', success: true },
+      flowSnapshot: { name: 'Analyse', steps: [{ id: 'analyse', output: 'answer.md' }] },
+      artifacts: { 'answer.md': { name: 'answer.md', body: long, producedAt: 2000, producedByStepId: 'analyse' } },
+    } as unknown as FlowRun;
+    const h = harness({ roster, runs: [run], launches: 1 });
+    const svc = new OrgService({
+      ...(h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps,
+      orchestration: (id: string) => (id === 'o' ? ({ id: 'o', items: [{ candidate: { title: 'Look into it' }, status: 'done', runId: 'r1' }] } as never) : null),
+    });
+    const started = svc.startAsk(pat, 'Open', 'look into it');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    const listed = svc.myAsks(pat);
+    if (!listed.ok) throw new Error(listed.error);
+    const answer = listed.asks[0].work!.runs[0].answer!;
+    expect(answer).toMatchObject({ clipped: true, chars: long.length });
+    expect(answer.text.length).toBeLessThan(4100);
+    expect(answer.text).not.toContain('xoxb-ABC');
+    expect(answer.text.startsWith('x'.repeat(3990))).toBe(true);
+  });
 });
 
 describe('check_question on work that stopped or never started', () => {

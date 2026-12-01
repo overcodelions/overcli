@@ -154,7 +154,7 @@ export function WorkerOrgFields({
       </div>
 
       <div>
-        <Label label="Avatar" hint="a portrait, or an https image — its face here and in Slack" />
+        <Label label="Picture" hint="a portrait, or an https image — its face here and in Slack" />
         <div className="mb-2">
           <PortraitPicker value={draft.avatarUrl} onPick={(url) => patch({ avatarUrl: url })} />
         </div>

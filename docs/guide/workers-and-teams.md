@@ -123,10 +123,37 @@ If the answer needs real work, the worker proposes it on its card. It's you aski
 
 On a worktree you choose where the work happens:
 
-- **This worktree**: on the thread's own branch. The worktree is saved before any work starts (if it can't be, nothing starts until you press Start), the thread's agent waits while the worker edits, and **Undo** puts back the newest saved state. Undo refuses if a different branch is checked out or the branch was rewritten. It leaves ignored files alone.
-- **Its own branch**: forked from the thread's branch. When it's done, **Apply to this worktree** merges it in, but only onto that branch and only on a clean tree.
+- **This worktree**: on the thread's own branch. The worktree is saved before any work starts, the worker's pieces of work run one at a time, and the thread's agent waits while it edits. If the worktree can't be saved, or another worker is still changing it, nothing starts on its own: each piece waits for **Start**, which saves first.
+- **Its own branch**: forked from the thread's branch, so pieces can run side by side. When one is done, **Apply to this worktree** merges it in, but only onto that branch and only on a clean tree.
+
+Each piece of work on the card has its own actions:
+
+- **Stop** stops that piece. The rest carry on.
+- **Retry** runs a failed piece again. In this worktree it saves the worktree again first, so the new attempt has its own Undo.
+- **Undo** (this worktree only) puts the whole worktree back as it was when that piece started. Everything changed since is discarded, your own edits and commits on top included, so it asks first. It's offered on the newest save only, and not while a worker is still changing files. Pieces that started on their own with your ask share one save, taken before the ask: Undo puts all of them back together. It refuses if a different branch is checked out or the branch was rewritten, and it leaves ignored files alone.
+
+**Undo its changes**, at the bottom of the card, is a different Undo. It appears when the worker changed files while answering, and reverses only that change. Whatever you or the thread's agent changed since is kept; if the same lines were changed again, it changes nothing.
+
+A save is kept in the repo under `refs/overcli/snapshots/`, never pushed, until it's used, nothing can use it any more, or it is two weeks old.
 
 In a thread without a worktree, a worker set to work in the project's checkout (only autonomous workers can be) works in the thread's own files, so it's saved first and has **Undo** the same way. And whenever any worker's run is changing the files a thread works in, however it was started, that thread's agent waits and says which worker it's waiting for.
+
+A worker whose work only reads never makes a thread wait, and never takes a turn in the worktree: a reviewer can read the code for an hour while you and the thread's agent carry on. The app takes a worker for one of these when none of its flows has a step whose job is changing code (an implementer, test-writer or debugger step). That is read from the flows, not enforced: a step with a shell can still write a file, so give a flow that edits code one of those roles.
+
+## Built-in tools on the org server
+
+On the [org server](slack-and-org.md#the-org-server), every worker's runs have a few tools of the server's own, beside the ones on its Setup tab. They go through the server, so the worker never holds a token.
+
+| Tool | What it does | Changes anything? |
+|---|---|---|
+| `notify` | Sends a person a short Slack message. A few per run. | Yes: needs the run's OK to act outside the server. |
+| `ask_desktop` | Hands a step it can't do on the server to your desktop app, when that's switched on for it. | It asks; nothing runs until you allow it. |
+| `build_status` | Reads what CI says about a branch or commit in one of its repos, with the failing tests and the end of the log on a red build. | No. |
+| `update_pull_request` | Rewrites the title and description of an open pull request, when a fix changed what the branch does. | Yes: needs the same OK as `notify`. |
+
+`update_pull_request` works only on a pull request from a branch the server pushed for that worker (it opened the pull request, pushed a fix onto it, or its run was started to continue it), in a repo the run can reach. It can't change the pull request's risk tier: the title tag, the label and the risk note stay as the server set them.
+
+Every worker has these unless its scope says otherwise. To take one away, narrow the worker's scope for the server's own tool (`overgo`), as for any other tool: **read only** leaves `build_status`, and a list of calls names the ones it keeps. An admin can set the same as the org's default, for every worker at once.
 
 ## Sharing a worker
 

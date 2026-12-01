@@ -126,7 +126,51 @@ export function riskNote(v: RiskVerdict): string {
   const more = v.files.length > 5 ? ` and ${v.files.length - 5} more` : '';
   const why =
     v.tier === 'high' ? `it changes high-risk paths: ${shown}${more}` : v.tier === 'low' ? 'every file it changes is on the low-risk list' : `${shown}${more} ${v.files.length === 1 ? 'is' : 'are'} on neither list`;
-  return `**Risk: ${v.tier}** — ${why}. (Set by overgo from the risk paths on its Repos page.)`;
+  return `**Risk: ${v.tier}** — ${why}. ${RISK_NOTE_SIGNED}`;
+}
+
+/// How the server signs its risk note. A line carrying it claims to be the
+/// server's, so only the server may write one.
+const RISK_NOTE_SIGNED = '(Set by overgo from the risk paths on its Repos page.)';
+const RISK_NOTE_LINE = /^[ \t]*\*\*Risk: (?:low|medium|high)\*\*.*\(Set by overgo from the risk paths on its Repos page\.\)[ \t]*$/gim;
+const RISK_TAGS = /^(?:\s*\[risk: (?:low|medium|high)\])+\s*/i;
+
+/// The risk tags a title starts with (`[risk: high] `), as the server wrote
+/// them on Bitbucket, or '' when it has none.
+export function riskTagsOf(title: string): string {
+  const tags = RISK_TAGS.exec(title)?.[0].match(/\[risk: (?:low|medium|high)\]/gi) ?? [];
+  return tags.length ? `${tags.map((t) => t.toLowerCase()).join(' ')} ` : '';
+}
+
+/// A title without risk tags at its start: what a worker wrote, which never
+/// sets the tier.
+export function withoutRiskTags(title: string): string {
+  return title.replace(RISK_TAGS, '').trim();
+}
+
+/// The server's risk notes in a description, one per line it signed.
+export function riskNotesIn(description: string): string[] {
+  return (description.match(RISK_NOTE_LINE) ?? []).map((l) => l.trim());
+}
+
+/// A description a worker wrote, with the risk notes the server already put
+/// on the pull request (`current`) kept at its end. A line in the worker's
+/// text that is signed as the server's is dropped: the tier is the server's
+/// to say, at opening and on every edit after.
+export function keepRiskNotes(written: string, current: string): string {
+  const notes = riskNotesIn(current);
+  const forged = riskNotesIn(written).length > 0;
+  if (!notes.length && !forged) return written;
+  const own = (forged ? written.replace(RISK_NOTE_LINE, '').replace(/\n{3,}/g, '\n\n') : written).trim();
+  return notes.length ? `${own}${own ? '\n\n' : ''}${notes.join('\n')}` : own;
+}
+
+/// Whether an edit touched what only the server sets: the pull request has a
+/// risk tag or note to keep, or the new text tried to write one.
+export function editsRisk(edit: { title?: string; description?: string }, current: { title: string; description: string }): boolean {
+  const title = edit.title !== undefined && (riskTagsOf(current.title) !== '' || withoutRiskTags(edit.title) !== edit.title.trim());
+  const description = edit.description !== undefined && (riskNotesIn(current.description).length > 0 || riskNotesIn(edit.description).length > 0);
+  return title || description;
 }
 
 // ---- COVERAGE ---------------------------------------------------------------
@@ -155,17 +199,48 @@ export function parseCoverageRule(raw: unknown): Result<{ rule: CoverageRule | n
   return { ok: true, rule: { minPercent: n, ...(check ? { check } : {}) } };
 }
 
-const COVERAGE_NAME = /(patch|diff|changed|new[- ]?code).*cov|cov.*(patch|diff|changed|new[- ]?code)/i;
+// A check named like patch or diff coverage. Each word starts where a word
+// does: "dispatch-coverage-upload" is not patch coverage, and
+// "discover-changed-tests" is not coverage at all.
+const COVERAGE_NAME = /(?<![a-z])(patch|diff|changed|new[- ]?code).*(?<![a-z])(?:code)?cov|(?<![a-z])(?:code)?cov.*(?<![a-z])(patch|diff|changed|new[- ]?code)/i;
 
-/// The coverage on changed lines CI reported, from the check's description
-/// ("62.50% of diff hit (target 80.00%)"): the first percentage in it.
+const PERCENT = '(\\d{1,3}(?:[.,]\\d+)?)';
+const PERCENT_OF_DIFF = new RegExp(`${PERCENT}\\s*%\\s*of\\s+(?:the\\s+)?(?:diff|patch|changed|new)`, 'i');
+const PERCENT_COVERED = new RegExp(`cover(?:ed|age)(?:\\s+is)?[:\\s]+${PERCENT}\\s*%`, 'i');
+// Not a change in coverage ("+0.02%"), and not the tail of a longer number.
+const PERCENT_PLAIN = new RegExp(`(?<![-+\\d.,])${PERCENT}\\s*%`);
+
+/// The share of changed lines covered that a check's description states.
+/// "62.50% of diff hit (target 80.00%)" is 62.5; "Coverage increased (+0.02%)
+/// to 91.3%" is 91.3; a decimal comma reads as a point. The wording that says
+/// what the number is wins over the first number in the line. A description
+/// that leads with its target and names the result no other way ("Required
+/// 80%: got 45%") still reads as the first: name the check on the Repos page
+/// and make its description lead with the result.
+function percentIn(description: string): number | null {
+  const m = PERCENT_OF_DIFF.exec(description) ?? PERCENT_COVERED.exec(description) ?? PERCENT_PLAIN.exec(description);
+  if (!m) return null;
+  const percent = Number(m[1].replace(',', '.'));
+  return Number.isFinite(percent) && percent <= 100 ? percent : null;
+}
+
+/// The coverage on changed lines CI reported. With a check named on the
+/// Repos page, that check or any reported under it (`codecov/patch` also
+/// reads `codecov/patch/backend`); otherwise any check named like patch or
+/// diff coverage. Of the ones that state a percentage, the lowest: a rule
+/// that raises risk on low coverage must not be answered by the one part of
+/// the change that happens to be well covered, or by a check with no number.
 export function coverageOf(checks: readonly CiCheck[], rule: Pick<CoverageRule, 'check'>): { check: string; percent: number } | null {
   const want = rule.check?.toLowerCase();
-  const found = checks.find((c) => c.state !== 'pending' && (want ? c.name.toLowerCase() === want : COVERAGE_NAME.test(c.name) || /of diff hit/i.test(c.description ?? '')));
-  const m = found?.description ? /(\d+(?:\.\d+)?)\s*%/.exec(found.description) : null;
-  if (!found || !m) return null;
-  const percent = Number(m[1]);
-  return Number.isFinite(percent) ? { check: found.name, percent } : null;
+  let lowest: { check: string; percent: number } | null = null;
+  for (const c of checks) {
+    if (c.state === 'pending') continue;
+    const name = c.name.toLowerCase();
+    const reports = want ? name === want || name.startsWith(`${want}/`) : COVERAGE_NAME.test(c.name) || /of diff hit/i.test(c.description ?? '');
+    const percent = reports && c.description ? percentIn(c.description) : null;
+    if (percent !== null && (!lowest || percent < lowest.percent)) lowest = { check: c.name, percent };
+  }
+  return lowest;
 }
 
 /// Why a pull request is raised to high risk, or null when its coverage is fine or unknown.
@@ -182,10 +257,17 @@ export function coverageTooLow(checks: readonly CiCheck[], rule: CoverageRule | 
 /// knows the server's token opened them all, so the server remembers.
 export interface PrOwners {
   owned: Array<{ repo: string; branch: string; workerId: string; at: number }>;
+  /// Which workers' runs pushed onto which branch: a branch can have several
+  /// (one opened it, another added a fix). Kept apart from `owned`, which
+  /// the limits count by.
+  pushers?: Array<{ repo: string; branch: string; workerId: string; at: number }>;
   /// Pull requests already raised to high risk for low coverage: once each.
   raised?: string[];
 }
 const MAX_OWNED = 2000;
+/// How long a pull request the server just opened is counted without the
+/// host's list: a list can lag the create by a moment.
+const JUST_OPENED_MS = 10 * 60_000;
 
 export interface PrGateDeps {
   limits(): PrLimits;
@@ -208,34 +290,53 @@ export class PrGate {
     const limits = this.deps.limits();
     if (!limits.perRepo && !(limits.perWorker && workerId)) return null;
     const owned = this.deps.store.load().owned;
-    const openIn = new Map<string, OpenPr[] | null>();
-    const list = async (r: ConnectedRepo) => {
-      if (!openIn.has(r.name)) openIn.set(r.name, (await this.deps.host(r)?.open().catch(() => null)) ?? null);
-      return openIn.get(r.name)!;
+    const now = this.deps.now?.() ?? Date.now();
+    // Each repo asked once, and all of them at once: a worker with pull
+    // requests in several repos shouldn't wait on them one after another.
+    const asked = new Map<string, Promise<OpenPr[] | null>>();
+    const list = (r: ConnectedRepo) => {
+      if (!asked.has(r.name)) asked.set(r.name, Promise.resolve(this.deps.host(r)?.open()).then((l) => l ?? null, () => null));
+      return asked.get(r.name)!;
     };
+    // One the server opened a moment ago that the host's list doesn't show
+    // yet still counts: two runs landing together would otherwise both find room.
+    const justOpened = (o: PrOwners['owned'][number], open: OpenPr[]) => now - o.at < JUST_OPENED_MS && !open.some((p) => p.branch === o.branch);
+    const mineByRepo = new Map<string, PrOwners['owned']>();
+    if (limits.perWorker && workerId) {
+      for (const o of owned) if (o.workerId === workerId) mineByRepo.set(o.repo, [...(mineByRepo.get(o.repo) ?? []), o]);
+    }
+    const repos = this.deps.repos();
+    const [openHere, mineOpen] = await Promise.all([
+      limits.perRepo ? list(repo) : Promise.resolve(null),
+      Promise.all(
+        [...mineByRepo].map(async ([name, mine]) => {
+          const r = repos.find((x) => x.name === name);
+          return { mine, open: r ? await list(r) : null };
+        }),
+      ),
+    ]);
     let repoCount = 0;
     if (limits.perRepo) {
-      const open = await list(repo);
-      if (!open) {
+      if (!openHere) {
         this.deps.log(`Couldn't count the open pull requests in ${repo.name}, so its limit wasn't checked.`);
       } else {
         const prefix = this.deps.branchPrefix();
-        const mine = new Set(owned.filter((o) => o.repo === repo.name).map((o) => o.branch));
-        repoCount = open.filter((p) => (prefix && p.branch.startsWith(prefix)) || mine.has(p.branch)).length;
+        const here = owned.filter((o) => o.repo === repo.name);
+        const mine = new Set(here.map((o) => o.branch));
+        repoCount = openHere.filter((p) => (prefix && p.branch.startsWith(prefix)) || mine.has(p.branch)).length + here.filter((o) => justOpened(o, openHere)).length;
       }
     }
     let workerCount: number | undefined;
     if (limits.perWorker && workerId) {
       workerCount = 0;
-      const byRepo = new Map<string, Set<string>>();
-      for (const o of owned) if (o.workerId === workerId) byRepo.set(o.repo, (byRepo.get(o.repo) ?? new Set()).add(o.branch));
-      for (const [name, branches] of byRepo) {
-        const r = this.deps.repos().find((x) => x.name === name);
-        const open = r ? await list(r) : null;
+      for (const { mine, open } of mineOpen) {
         if (!open) continue;
-        workerCount += open.filter((p) => branches.has(p.branch)).length;
+        const branches = new Set(mine.map((o) => o.branch));
+        workerCount += open.filter((p) => branches.has(p.branch)).length + mine.filter((o) => justOpened(o, open)).length;
       }
     }
+    const openIn = new Map<string, OpenPr[] | null>();
+    for (const [name, pending] of asked) openIn.set(name, await pending);
     this.forgetClosed(openIn);
     return limitReached(limits, { repo: repoCount, ...(workerCount !== undefined ? { worker: workerCount } : {}) }, repo.name);
   }
@@ -257,12 +358,43 @@ export class PrGate {
     return this.deps.store.load().owned.some((o) => o.repo === repo.name && o.branch === branch);
   }
 
+  /// A branch the server just pushed for a worker's run, whether or not it
+  /// opened the pull request (a held one, or a link someone opens by hand).
+  recordPush(repo: ConnectedRepo, branch: string, workerId: string | undefined): void {
+    if (!workerId) return;
+    const state = this.deps.store.load();
+    const pushers = (state.pushers ?? []).filter((p) => !(p.repo === repo.name && p.branch === branch && p.workerId === workerId));
+    pushers.push({ repo: repo.name, branch, workerId, at: this.deps.now?.() ?? Date.now() });
+    this.deps.store.save({ ...state, pushers: pushers.slice(-MAX_OWNED) });
+  }
+
+  /// Whose branch this is to a worker asking to edit its pull request:
+  /// `mine` when the server opened its pull request for that worker, one of
+  /// that worker's runs pushed onto it, or the run asking was started to
+  /// continue it (`continues`, chosen by the server, never by the run);
+  /// `another` when the server pushed it for someone else; `none` when the
+  /// server didn't push it at all.
+  whose(repo: ConnectedRepo, branch: string, by: { workerId?: string; continues?: string }): 'mine' | 'another' | 'none' {
+    if (!branch || !this.pushed(repo, branch)) return 'none';
+    if (by.continues === branch) return 'mine';
+    if (!by.workerId) return 'another';
+    const state = this.deps.store.load();
+    const same = (o: { repo: string; branch: string; workerId: string }) => o.repo === repo.name && o.branch === branch && o.workerId === by.workerId;
+    return state.owned.some(same) || (state.pushers ?? []).some(same) ? 'mine' : 'another';
+  }
+
   /// True the first time a pull request is marked raised; false after.
   markRaised(prUrl: string): boolean {
     const state = this.deps.store.load();
     if (state.raised?.includes(prUrl)) return false;
     this.deps.store.save({ ...state, raised: [...(state.raised ?? []), prUrl].slice(-MAX_OWNED) });
     return true;
+  }
+
+  /// The raise didn't go through: it may be tried again.
+  unmarkRaised(prUrl: string): void {
+    const state = this.deps.store.load();
+    if (state.raised?.includes(prUrl)) this.deps.store.save({ ...state, raised: state.raised.filter((u) => u !== prUrl) });
   }
 
   /// Ones no longer open in a repo just listed are merged or closed: forgotten,
@@ -272,7 +404,7 @@ export class PrGate {
     const state = this.deps.store.load();
     const owned = state.owned.filter((o) => {
       const open = openIn.get(o.repo);
-      return !open || now - o.at < 10 * 60_000 || open.some((p) => p.branch === o.branch);
+      return !open || now - o.at < JUST_OPENED_MS || open.some((p) => p.branch === o.branch);
     });
     if (owned.length !== state.owned.length) this.deps.store.save({ ...state, owned });
   }

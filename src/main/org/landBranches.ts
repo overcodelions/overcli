@@ -48,7 +48,10 @@ export interface LandDeps {
     title: string,
     body: string,
     ctx?: { workerId?: string; files?: string[] },
-  ): Promise<{ url: string; draft: boolean; existed?: true } | { error: string } | { held: string } | null>;
+  ): Promise<{ url: string; draft: boolean; existed?: true; note?: string } | { error: string } | { held: string } | null>;
+  /// New commits went onto a pull request that was already open: what the
+  /// branch changes now, so a risk tier set when it was opened can be raised.
+  reassessPr?(repo: ConnectedRepo, branch: string, files: string[]): Promise<void>;
   /// After a run's branches are pushed: the ticket follow-up hangs off this.
   onLanded?(run: FlowRun, landed: Landed[]): void;
   /// Nothing pushed anywhere: a CI fix that changed nothing hangs off this.
@@ -71,6 +74,9 @@ export interface Landed {
   prError?: string;
   /// Why it wasn't opened on purpose (an open pull request limit); the link stands.
   prHeld?: string;
+  /// Something its reader should know about the pull request that was
+  /// opened (its risk label wouldn't go on).
+  prNote?: string;
   error?: string;
   /// Branches in this checkout holding commits the run made that its push
   /// doesn't carry: one run pushes one branch, so these went nowhere.
@@ -168,7 +174,7 @@ export class BranchLander {
       const repo = this.deps.repos().find((r) => r.path === place.projectPath);
       out.push(
         await this.landOne(place, repo, `${o.branch}-fix`, message, '', o.head, undefined, o.branch)
-          .then((l) => (l.updated ? l : this.withPr(l, repo, message, '', place.worktreePath, run.workerId)))
+          .then((l) => (l.updated ? this.reassessed(l, repo, place.worktreePath) : this.withPr(l, repo, message, '', place.worktreePath, run.workerId)))
           .catch((err: unknown) => ({ repo: o.repo, error: err instanceof Error ? err.message : String(err) })),
       );
     }
@@ -191,6 +197,7 @@ export class BranchLander {
       out.push(
         await this.landOne(place, repo, branch, title, body, baseline, run.createdAt, run.continues)
           .then((l) => this.withPr(l, repo, title, body, place.worktreePath, run.workerId))
+          .then((l) => this.reassessed(l, repo, place.worktreePath))
           .catch((err: unknown) => ({ repo: place.name, error: err instanceof Error ? err.message : String(err) })),
       );
     }
@@ -333,9 +340,7 @@ export class BranchLander {
   /// page says so. Failing that, the link to open one stays.
   private async withPr(l: Landed, repo: ConnectedRepo | undefined, title: string, body: string, cwd?: string, workerId?: string): Promise<Landed> {
     if (!repo || !l.branch || l.error || l.skipped || !this.deps.openPr) return l;
-    // What the branch changes against the default branch, for the risk label.
-    const diff = cwd ? await this.deps.git(['diff', '--name-only', `origin/${repo.defaultBranch}...HEAD`], cwd).catch(() => null) : null;
-    const files = diff?.ok ? diff.stdout.split('\n').map((f) => f.trim()).filter(Boolean) : undefined;
+    const files = await this.changedFiles(repo, cwd);
     const pr = await this.deps
       .openPr(repo, l.branch, title, body, { ...(workerId ? { workerId } : {}), ...(files ? { files } : {}) })
       .catch((err: unknown) => ({ error: err instanceof Error ? err.message : String(err) }));
@@ -348,7 +353,34 @@ export class BranchLander {
       this.deps.log(`Couldn't open the pull request for ${l.repo} ${l.branch}: ${pr.error}`);
       return { ...l, prError: pr.error };
     }
-    return { ...l, url: pr.url, pr: pr.draft ? 'draft' : 'open', ...(pr.existed ? { existed: true as const } : {}) };
+    return { ...l, url: pr.url, pr: pr.draft ? 'draft' : 'open', ...(pr.existed ? { existed: true as const } : {}), ...(pr.note ? { prNote: pr.note } : {}) };
+  }
+
+  /// What the branch changes against the default branch, for the risk label.
+  /// Renames are listed as the file they were and the file they became: with
+  /// git following them, a file moved out of a high-risk path and edited was
+  /// listed only where it landed, and the pull request came out lower risk.
+  private async changedFiles(repo: ConnectedRepo, cwd?: string): Promise<string[] | undefined> {
+    // The server's git hands back what git printed and what it warned in
+    // one string, the warnings last. Names end in a NUL (`-z`), so whatever
+    // follows the last one is a warning, not a changed file that is on
+    // neither list (which made a low-risk pull request medium).
+    const diff = cwd ? await this.deps.git(['diff', '--name-only', '--no-renames', '-z', `origin/${repo.defaultBranch}...HEAD`], cwd).catch(() => null) : null;
+    return diff?.ok ? diff.stdout.split('\0').slice(0, -1).filter(Boolean) : undefined;
+  }
+
+  /// New commits on a pull request already open: its risk was set from what
+  /// the branch changed when it was opened, so what it changes now is looked
+  /// at again. Only ever raised (prGate.ts); the landing stands either way.
+  private async reassessed(l: Landed, repo: ConnectedRepo | undefined, cwd?: string): Promise<Landed> {
+    if (!repo || !l.updated || !l.branch || l.error || !this.deps.reassessPr) return l;
+    const files = await this.changedFiles(repo, cwd);
+    if (files?.length) {
+      await this.deps.reassessPr(repo, l.branch, files).catch((err: unknown) => {
+        this.deps.log(`Couldn't look again at the risk of ${l.repo} ${l.branch}: ${err instanceof Error ? err.message : String(err)}`);
+      });
+    }
+    return l;
   }
 }
 
@@ -439,7 +471,7 @@ function landedLine(l: Landed): string {
         : l.existed
         ? `${l.repo}: its pull request was already open, left as it was: ${l.url} (branch ${l.branch})`
         : l.pr
-        ? `${l.pr === 'draft' ? 'Opened a draft pull request' : 'Opened a pull request'} for ${l.repo}: ${l.url} (branch ${l.branch})`
+        ? `${l.pr === 'draft' ? 'Opened a draft pull request' : 'Opened a pull request'} for ${l.repo}: ${l.url} (branch ${l.branch})${l.prNote ? `. ${l.prNote}` : ''}`
         : l.url
         ? `Open a pull request for ${l.repo}: ${l.url} (branch ${l.branch})${l.prHeld ? ` (held back: ${l.prHeld})` : l.prError ? ` (it couldn't be opened for you: ${l.prError})` : ''}`
         : l.branch

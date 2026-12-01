@@ -641,9 +641,10 @@ describe("giving a worker a tool", () => {
     expect(h.svc.update(pat, 'Triage', { mcpServers: ['tracker'] })).toMatchObject({ ok: false, error: expect.stringContaining('needs an admin') });
     expect(h.svc.update(admin, 'Triage', { mcpServers: ['tracker'] }).ok).toBe(true);
     expect(h.roster.get('triage')?.mcpServers).toEqual(['tracker']);
-    // Taking one away is the manager's call too.
+    // Taking one away is the manager's call too. The last one gone leaves
+    // an empty list (no tools), never no list (every tool on the server).
     expect(h.svc.update(pat, 'Triage', { mcpServers: [] }).ok).toBe(true);
-    expect(h.roster.get('triage')?.mcpServers).toBeUndefined();
+    expect(h.roster.get('triage')?.mcpServers).toEqual([]);
     expect(h.svc.update(admin, 'Triage', { mcpServers: ['bad name'] }).ok).toBe(false);
   });
 });

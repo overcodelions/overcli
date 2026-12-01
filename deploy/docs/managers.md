@@ -108,6 +108,8 @@ The worker then plans the change, makes it, and writes the pull request. On prob
 
 A team's code works the same way: when a team task in a repo or workspace is done, **Push the branches** on its card pushes each repo's branch past its tests.
 
+**Reading a build, and keeping a description true.** A worker can read what CI says about a branch (`build_status`) instead of guessing from the code, and can rewrite the title and description of a pull request the server pushed for it (`update_pull_request`) when a fix changed what the branch does. The rewrite needs the same OK from you as sending a message, it never reaches another worker's or a person's pull request, and it can't change the risk tier your admin's rules gave it.
+
 **The ticket it was for hears about it.** When a pull request is opened for a ticket (the first ticket key in the work's title), the worker comments the link on the ticket and moves it on to review, or to the status your admin set under **Setup → Repos → Then move the ticket to**. A status the ticket can't reach in one step is reached in as few as it takes. Fields the move requires, such as a root cause or the date a bug came in, are filled from what the run found and from the worker's job description, so write in the job how it should fill them. A field nothing supports is left empty, and the ticket stays where it is with a line saying which field.
 
 ### The team's pull requests

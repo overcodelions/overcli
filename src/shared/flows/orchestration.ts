@@ -223,6 +223,12 @@ export interface Orchestration {
         roleToolsAlways?: boolean;
         /// A test run from its Tuning tab: FlowRun.trial.
         trial?: boolean;
+        /// Its work changes no code: the worker says so, or none of its flows
+        /// has a step whose job is changing code (and every one of them could
+        /// be read). Judged when the batch was made, and carried onto its
+        /// runs (FlowRun.onlyReads), so its work never holds a checkout
+        /// against a thread, or against another worker's work there.
+        onlyReads?: boolean;
         /// Snapshot of `Worker.browser`: the batch's runs launch with the
         /// browser switch on. Absent means off.
         browser?: boolean;

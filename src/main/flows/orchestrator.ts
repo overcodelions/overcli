@@ -53,6 +53,7 @@ import {
   resolveProducerModel,
 } from '../../shared/flows/drafterBackend';
 import { healthyBackends } from '../health';
+import { holdsCheckout } from '../../shared/workerMentions';
 import { BUILD_FAILED_HEADING } from './mergeOnConflict';
 import type { RunnerManager } from '../runner';
 import {
@@ -89,6 +90,8 @@ export interface FlowLauncher {
     chainParentRunId?: UUID;
     workerId?: UUID;
     workerName?: string;
+    /// Its worker's work changes no code: see FlowRun.onlyReads.
+    onlyReads?: boolean;
     team?: FlowRunTeam;
     allowExternalActions?: boolean;
     externalActionGrant?: string[];
@@ -124,6 +127,16 @@ export interface BatchLauncher extends FlowLauncher {
 /// A batch item's key among the code runs (`codeItems`). Ids hold no newline.
 function codeKey(orchestrationId: UUID, candidateId: string): string {
   return `${orchestrationId}\n${candidateId}`;
+}
+
+/// Whether a batch is the work of a worker whose work only reads.
+function onlyReadsOf(o: Orchestration): boolean {
+  return o.origin?.kind === 'worker' && o.origin.onlyReads === true;
+}
+
+/// One checkout, however its path was written.
+function treeKey(worktreePath: string): string {
+  return worktreePath.replace(/[\\/]+$/, '');
 }
 
 export function sharedBranchInstruction(branch: string): string {
@@ -698,8 +711,10 @@ export class OrchestratorImpl {
       runIn,
       baseBranch,
       ...(runIn === 'worktree' && args.adoptWorktrees ? { adoptWorktrees: args.adoptWorktrees } : {}),
+      // Adopted worktrees are one checkout for every item, as `cwd` is: one
+      // at a time, whatever the caller asked for.
       maxConcurrent:
-        runIn === 'cwd' ? 1 : Math.max(1, Math.min(8, Math.floor(args.maxConcurrent) || 1)),
+        runIn === 'cwd' || args.adoptWorktrees ? 1 : Math.max(1, Math.min(8, Math.floor(args.maxConcurrent) || 1)),
       producer: { prompt: args.prompt, reply: produced.reply },
       origin,
       createdAt: Date.now(),
@@ -802,8 +817,10 @@ export class OrchestratorImpl {
       runIn,
       baseBranch,
       ...(runIn === 'worktree' && args.adoptWorktrees ? { adoptWorktrees: args.adoptWorktrees } : {}),
+      // Adopted worktrees are one checkout for every item, as `cwd` is: one
+      // at a time, whatever the caller asked for.
       maxConcurrent:
-        runIn === 'cwd' ? 1 : Math.max(1, Math.min(8, Math.floor(args.maxConcurrent) || 1)),
+        runIn === 'cwd' || args.adoptWorktrees ? 1 : Math.max(1, Math.min(8, Math.floor(args.maxConcurrent) || 1)),
       // No `reply`: there was no turn to reply. The prompt is recorded so the
       // ledger can still show what was asked for and by whom.
       producer: { prompt, reply: '' },
@@ -903,6 +920,9 @@ export class OrchestratorImpl {
     item.finishedAt = Date.now();
     this.persistAndEmit(o);
     this.maybeComplete(o);
+    // A paused run turned down no longer holds its checkout.
+    void this.pump(o.id);
+    this.kickTrees(o.id);
     return { ok: true };
   }
 
@@ -930,13 +950,16 @@ export class OrchestratorImpl {
     }
     let launchedAny = false;
     let freedCode = false;
+    let freedTree = false;
     // Loop because a slot may free up (a synchronous startRun failure)
     // while we're still filling — re-evaluate until no queued item can go.
     // eslint-disable-next-line no-constant-condition
     while (true) {
       const running = o.items.filter((i) => i.status === 'running').length;
       if (running >= o.maxConcurrent) break;
-      const next = o.items.find((i) => i.status === 'queued');
+      // Work that changes an adopted checkout waits its turn there, whichever
+      // batch has it (`treeHeld`); `kickTrees` pumps this batch when it frees.
+      const next = o.items.find((i) => i.status === 'queued' && !this.treeHeld(o, i));
       if (!next) break;
       // A code run waits for a place on the server. Checked and taken before
       // any await, so two pumps can't both take the last one; `kickCodeQueue`
@@ -1035,6 +1058,7 @@ export class OrchestratorImpl {
                 ...(o.origin.roleTools?.length ? { roleTools: o.origin.roleTools, roleToolsCleared: o.origin.roleToolsAlways === true || !o.autoLaunched } : {}),
                 ...(!o.autoLaunched ? { launchApproved: true } : {}),
                 ...(o.origin.trial ? { trial: true } : {}),
+                ...(o.origin.onlyReads ? { onlyReads: true } : {}),
                 ...(o.origin.browser ? { chrome: true } : {}),
                 ...(o.origin.team
                   ? { team: { teamId: o.origin.team.teamId, teamName: o.origin.team.teamName, taskId: o.origin.team.taskId } }
@@ -1057,6 +1081,20 @@ export class OrchestratorImpl {
       }
       if (res.ok) {
         next.runId = res.runId;
+        // Read afresh: `abort` and `abortItem` settle it while startRun is awaited.
+        const settled = (next as OrchestrationItem).status;
+        if (settled === 'failed' || settled === 'cancelled') {
+          // Stopped while it was launching (`abort`, `abortItem`): the run
+          // that just came back has nobody waiting for it.
+          try {
+            this.launcher.abortRun({ runId: res.runId });
+          } catch {
+            // best-effort
+          }
+          freedCode ||= code;
+          freedTree = true;
+          continue;
+        }
         this.runToBatch.set(res.runId, o.id);
         // Close a race: if the child run already reached a terminal state
         // synchronously (e.g. an immediate abort inside executeStep) before
@@ -1076,12 +1114,56 @@ export class OrchestratorImpl {
         next.note = res.error;
         next.finishedAt = Date.now();
         freedCode ||= code;
+        freedTree = true;
       }
     }
     if (launchedAny) this.persistAndEmit(o);
     this.maybeComplete(o);
     // A code run that never started gave its place back: another batch may be waiting for it.
     if (freedCode) this.kickCodeQueue();
+    // And a launch that failed gave back the checkout it would have worked in.
+    if (freedTree && o.adoptWorktrees) this.kickTrees(o.id);
+  }
+
+  /// Whether `next` has to wait for a checkout another run is changing.
+  ///
+  /// A batch that adopts worktrees works in somebody's live checkout: a
+  /// thread's worktree a worker was asked from, or a team task's branch. Its
+  /// own items go one at a time (`maxConcurrent` is 1), but two batches can
+  /// adopt the same one (two asks in a thread), so the wait is across
+  /// batches. A run paused on a question still holds the checkout: it picks
+  /// up where it stopped, and edits made under it meanwhile would be the
+  /// mess this exists to stop. Work that only reads (`holdsCheckout`: an
+  /// answer-only flow, or a worker whose flows change no code) neither waits
+  /// nor holds. A `shared` batch forked its worktree for itself alone.
+  private treeHeld(o: Orchestration, next: OrchestrationItem): boolean {
+    if (o.runIn === 'shared' || !o.adoptWorktrees || !holdsCheckout(next, onlyReadsOf(o))) return false;
+    const trees = new Set(o.adoptWorktrees.repos.map((r) => treeKey(r.worktreePath)));
+    for (const other of this.batches.values()) {
+      if (other.runIn === 'shared' || !other.adoptWorktrees?.repos.some((r) => trees.has(treeKey(r.worktreePath)))) continue;
+      if (other.items.some((i) => i !== next && this.holdsTree(other, i))) return true;
+    }
+    return false;
+  }
+
+  /// Whether an item is in its checkout now. Only while its run is really
+  /// there: an item left "paused" by a run that was since deleted must not
+  /// keep everyone else out of the checkout for good. One just launched has
+  /// no run id yet and holds it all the same.
+  private holdsTree(o: Orchestration, i: OrchestrationItem): boolean {
+    if (!holdsCheckout(i, onlyReadsOf(o))) return false;
+    if (i.status === 'running') return !i.runId || !!this.launcher.getRun(i.runId);
+    if (i.status === 'paused') return !!i.runId && this.launcher.getRun(i.runId)?.state.kind === 'paused';
+    return false;
+  }
+
+  /// An adopted checkout may have freed: pump every batch with work waiting
+  /// on one, oldest first, so asks take it in the order they were made.
+  private kickTrees(except?: UUID): void {
+    const waiting = [...this.batches.values()]
+      .filter((o) => o.id !== except && o.runIn !== 'shared' && !!o.adoptWorktrees && o.items.some((i) => i.status === 'queued'))
+      .sort((a, b) => a.createdAt - b.createdAt);
+    for (const o of waiting) void this.pump(o.id);
   }
 
   /// The server's limit on code runs at once (pools.ts), a number or read
@@ -1213,9 +1295,10 @@ export class OrchestratorImpl {
       // result. It lands as a second persist+emit when it resolves.
       void this.captureLandingCommit(o.id, item.candidate.id, run);
       // A slot freed up (if it was running) — fill it, and any place on the
-      // server it held.
+      // server or checkout it held.
       void this.pump(orchId);
       this.kickCodeQueue();
+      this.kickTrees(orchId);
     }
   }
 
@@ -1269,8 +1352,43 @@ export class OrchestratorImpl {
     }
     this.persistAndEmit(o);
     this.maybeComplete(o);
-    // Its code runs gave their places back.
+    // Its code runs gave their places back, and its checkout is free.
     this.kickCodeQueue();
+    this.kickTrees(o.id);
+    return { ok: true };
+  }
+
+  /// Stop one item and leave the rest of its batch as it is: Stop on one
+  /// piece of work, where `abort` is Stop on the list. Settles the way
+  /// `abort` settles each item (a running one failed, one that was waiting
+  /// or parked cancelled), then lets the next queued item take its slot.
+  abortItem(args: { id: UUID; candidateId: string }): { ok: true } | { ok: false; error: string } {
+    const o = this.batches.get(args.id);
+    if (!o) return { ok: false, error: `Batch ${args.id} not found.` };
+    const item = o.items.find((i) => i.candidate.id === args.candidateId);
+    if (!item) return { ok: false, error: `Item ${args.candidateId} not found in batch.` };
+    if (item.status !== 'queued' && item.status !== 'running' && item.status !== 'paused') {
+      return { ok: false, error: 'That work has already stopped.' };
+    }
+    const runId = item.runId;
+    // Settled before its run is told: the run's own abort emits a terminal
+    // update that re-enters onRunUpdate, which then finds nothing to do.
+    if (runId) this.runToBatch.delete(runId);
+    item.status = item.status === 'running' ? 'failed' : 'cancelled';
+    item.note = item.note ?? 'Stopped.';
+    item.finishedAt = Date.now();
+    if (runId) {
+      try {
+        this.launcher.abortRun({ runId });
+      } catch {
+        // best-effort
+      }
+    }
+    this.persistAndEmit(o);
+    this.maybeComplete(o);
+    void this.pump(o.id);
+    this.kickCodeQueue();
+    this.kickTrees(o.id);
     return { ok: true };
   }
 
@@ -1384,6 +1502,9 @@ export class OrchestratorImpl {
     this.batches.delete(args.id);
     deleteOrchestration(args.id);
     this.emit({ type: 'orchestrationDeleted', id: args.id });
+    // Whatever it was running gave its place and its checkout back.
+    this.kickCodeQueue();
+    this.kickTrees();
     return { ok: true };
   }
 

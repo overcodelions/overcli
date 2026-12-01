@@ -60,6 +60,7 @@ function makeHarness(opts: {
     mergeRepos?: string[];
     workerId?: string;
     workerName?: string;
+    onlyReads?: boolean;
     allowExternalActions?: boolean;
     chrome?: boolean;
     unattended?: boolean;
@@ -106,6 +107,7 @@ function makeHarness(opts: {
         mergeRepos: args.mergeRepos,
         workerId: args.workerId,
         workerName: args.workerName,
+        onlyReads: args.onlyReads,
         allowExternalActions: args.allowExternalActions,
         chrome: args.chrome,
         unattended: args.unattended,
@@ -1582,5 +1584,159 @@ describe('one worktree for the whole batch', () => {
       ['failed', 'no repo here'],
       ['failed', 'no repo here'],
     ]);
+  });
+});
+
+describe('work in an adopted checkout', () => {
+  // A thread's worktree a worker was asked from: every item of every ask in
+  // that thread adopts the same one.
+  const here = { branch: 'feat/a', repos: [{ name: 'proj', projectPath: '/proj', worktreePath: '/wt/a' }] };
+  const three =
+    '<candidates>[{"id":"one","title":"One","prompt":"do one"},{"id":"two","title":"Two","prompt":"do two"},{"id":"three","title":"Three","prompt":"do three"}]</candidates>';
+  const ask = (h: ReturnType<typeof makeHarness>, over: Record<string, unknown> = {}) =>
+    h.engine.parkProposal({ projectPath: '/proj', prompt: 'plan', flowId: 'fix', runIn: 'worktree', adoptWorktrees: here, maxConcurrent: 4, autoApprove: { maxItems: 3 }, ...over });
+  const statuses = (h: ReturnType<typeof makeHarness>, id: string) => h.engine.get(id)!.items.map((i) => i.status);
+
+  it('runs its items one at a time, whatever concurrency was asked for', async () => {
+    const h = makeHarness({ producerReply: three });
+    const res = await ask(h);
+    if (!res.ok) throw new Error(res.error);
+    expect(h.engine.get(res.orchestrationId)!.maxConcurrent).toBe(1);
+    expect(h.started.map((s) => s.prompt)).toEqual(['do one']);
+    expect(statuses(h, res.orchestrationId)).toEqual(['running', 'queued', 'queued']);
+    await h.finish('run-1');
+    expect(h.started.map((s) => s.prompt)).toEqual(['do one', 'do two']);
+    await h.finish('run-2');
+    await h.finish('run-3');
+    expect(statuses(h, res.orchestrationId)).toEqual(['done', 'done', 'done']);
+  });
+
+  it('still runs items on branches of their own side by side', async () => {
+    const h = makeHarness({ producerReply: three });
+    await ask(h, { adoptWorktrees: undefined, baseBranch: 'feat/a' });
+    expect(h.started).toHaveLength(3);
+  });
+
+  it('makes a second ask in the same checkout wait for the first, and starts it when that frees', async () => {
+    const h = makeHarness({ producerReply: three });
+    const first = await ask(h, { autoApprove: { maxItems: 1 } });
+    const second = await ask(h, { autoApprove: { maxItems: 1 } });
+    if (!first.ok || !second.ok) throw new Error('park failed');
+    expect(h.started).toHaveLength(1);
+    expect(statuses(h, second.orchestrationId)[0]).toBe('queued');
+    // A different checkout is nobody's business.
+    const elsewhere = await ask(h, { autoApprove: { maxItems: 1 }, adoptWorktrees: { branch: 'feat/b', repos: [{ name: 'proj', projectPath: '/proj', worktreePath: '/wt/b' }] } });
+    if (!elsewhere.ok) throw new Error(elsewhere.error);
+    expect(h.started).toHaveLength(2);
+    expect(statuses(h, elsewhere.orchestrationId)[0]).toBe('running');
+    await h.finish('run-1');
+    expect(h.started).toHaveLength(3);
+    expect(statuses(h, second.orchestrationId)[0]).toBe('running');
+  });
+
+  it('keeps the checkout for a run paused on a question, until it is answered or stopped', async () => {
+    const h = makeHarness({ producerReply: three });
+    const res = await ask(h, { autoApprove: { maxItems: 2 } });
+    if (!res.ok) throw new Error(res.error);
+    await h.transition('run-1', { kind: 'paused', nextStepId: 's2', reason: 'needsInput' });
+    expect(statuses(h, res.orchestrationId)).toEqual(['paused', 'queued', 'proposed']);
+    expect(h.started).toHaveLength(1);
+    await h.transition('run-1', { kind: 'running', currentStepId: 's2' });
+    await h.finish('run-1');
+    expect(statuses(h, res.orchestrationId)).toEqual(['done', 'running', 'proposed']);
+  });
+
+  it('is not held by an item whose run is gone', async () => {
+    const h = makeHarness({ producerReply: three });
+    const first = await ask(h, { autoApprove: { maxItems: 1 } });
+    if (!first.ok) throw new Error(first.error);
+    await h.transition('run-1', { kind: 'paused', nextStepId: 's2', reason: 'needsInput' });
+    // The run is deleted out from under its item, which stays "paused".
+    h.runs.delete('run-1');
+    const second = await ask(h, { autoApprove: { maxItems: 1 } });
+    if (!second.ok) throw new Error(second.error);
+    expect(statuses(h, first.orchestrationId)[0]).toBe('paused');
+    expect(statuses(h, second.orchestrationId)[0]).toBe('running');
+  });
+
+  it('lets a worker whose work only reads go ahead beside a writer, neither waiting nor holding, and marks its runs', async () => {
+    const reader = { kind: 'worker' as const, workerId: 'w-review', workerName: 'Release Warden', onlyReads: true };
+    const writer = { kind: 'worker' as const, workerId: 'w-fix', workerName: 'Fixer' };
+    // Behind a writer: it doesn't wait.
+    const h = makeHarness({ producerReply: three });
+    await ask(h, { autoApprove: { maxItems: 1 }, origin: writer });
+    const reads = await ask(h, { autoApprove: { maxItems: 1 }, origin: reader });
+    if (!reads.ok) throw new Error(reads.error);
+    expect(statuses(h, reads.orchestrationId)[0]).toBe('running');
+    expect(h.started.map((s) => s.onlyReads)).toEqual([undefined, true]);
+    // Ahead of a writer: it doesn't hold.
+    const g = makeHarness({ producerReply: three });
+    await ask(g, { autoApprove: { maxItems: 1 }, origin: reader });
+    const writes = await ask(g, { autoApprove: { maxItems: 1 }, origin: writer });
+    if (!writes.ok) throw new Error(writes.error);
+    expect(statuses(g, writes.orchestrationId)[0]).toBe('running');
+    // Two writers still take turns.
+    const again = await ask(g, { autoApprove: { maxItems: 1 }, origin: writer });
+    if (!again.ok) throw new Error(again.error);
+    expect(statuses(g, again.orchestrationId)[0]).toBe('queued');
+  });
+
+  it('lets a run that only reads go ahead beside one that writes', async () => {
+    const h = makeHarness({ producerReply: three });
+    const writes = await ask(h, { autoApprove: { maxItems: 1 } });
+    const reads = await ask(h, { autoApprove: { maxItems: 1 }, flowId: 'generated-answer' });
+    if (!writes.ok || !reads.ok) throw new Error('park failed');
+    expect(h.started.map((s) => s.flowId)).toEqual(['fix', 'generated-answer']);
+  });
+
+  it('frees the checkout when the run holding it is stopped, rejected or its batch deleted', async () => {
+    for (const free of ['abort', 'abortItem', 'delete'] as const) {
+      const h = makeHarness({ producerReply: three });
+      const first = await ask(h, { autoApprove: { maxItems: 1 } });
+      const second = await ask(h, { autoApprove: { maxItems: 1 } });
+      if (!first.ok || !second.ok) throw new Error('park failed');
+      if (free === 'abortItem') h.engine.abortItem({ id: first.orchestrationId, candidateId: 'one' });
+      else h.engine[free]({ id: first.orchestrationId });
+      await h.flush();
+      expect(statuses(h, second.orchestrationId)[0]).toBe('running');
+    }
+  });
+});
+
+describe('stopping one item', () => {
+  it('stops that run and lets the rest of the batch carry on', async () => {
+    const h = makeHarness();
+    const res = await h.engine.startBatch({ title: 'b', projectPath: '/proj', maxConcurrent: 2, items: items(3) });
+    if (!res.ok) throw new Error(res.error);
+    const id = res.orchestrationId;
+    expect(h.engine.abortItem({ id, candidateId: 'c0' })).toEqual({ ok: true });
+    await h.flush();
+    const batch = h.engine.get(id)!;
+    expect(batch.items.map((i) => [i.status, i.note])).toEqual([
+      ['failed', 'Stopped.'],
+      ['running', undefined],
+      ['running', undefined],
+    ]);
+    expect(h.runs.get('run-1')!.state.kind).toBe('aborted');
+    expect(h.runs.get('run-2')!.state.kind).toBe('running');
+    expect(batch.completedAt).toBeUndefined();
+  });
+
+  it('cancels one that was waiting or parked, and refuses one already over', async () => {
+    const h = makeHarness();
+    const res = await h.engine.startBatch({ title: 'b', projectPath: '/proj', maxConcurrent: 1, items: items(3) });
+    if (!res.ok) throw new Error(res.error);
+    const id = res.orchestrationId;
+    expect(h.engine.abortItem({ id, candidateId: 'c1' })).toEqual({ ok: true });
+    await h.transition('run-1', { kind: 'paused', nextStepId: 's2', reason: 'needsInput' });
+    // The pause freed its slot, so the last one started; stop the parked one.
+    expect(h.engine.abortItem({ id, candidateId: 'c0' })).toEqual({ ok: true });
+    expect(h.engine.get(id)!.items.map((i) => i.status)).toEqual(['cancelled', 'cancelled', 'running']);
+    expect(h.runs.get('run-1')!.state.kind).toBe('aborted');
+    expect(h.engine.abortItem({ id, candidateId: 'c0' })).toMatchObject({ ok: false, error: expect.stringContaining('already stopped') });
+    expect(h.engine.abortItem({ id, candidateId: 'nope' })).toMatchObject({ ok: false });
+    expect(h.engine.abortItem({ id: 'nope', candidateId: 'c0' })).toMatchObject({ ok: false });
+    await h.finish('run-2');
+    expect(h.engine.get(id)!.completedAt).toBeDefined();
   });
 });

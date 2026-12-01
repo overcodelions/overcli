@@ -6,6 +6,7 @@
 
 // First, before anything can read the userData path. See devProfile.ts.
 import { effectiveScopes } from '../shared/flows/toolScope';
+import { runHoldingCheckout, worksInThreadCheckout } from '../shared/workerMentions';
 import './devProfile';
 import { randomUUID } from 'node:crypto';
 
@@ -2969,6 +2970,9 @@ export function registerIpc(): void {
   ipcMain.handle('orchestrator:abort', (_e, args) =>
     orchestrator ? orchestrator.abort(args) : ({ ok: false, error: 'Orchestrator not initialized.' } as const),
   );
+  ipcMain.handle('orchestrator:abortItem', (_e, args) =>
+    orchestrator ? orchestrator.abortItem(args) : ({ ok: false, error: 'Orchestrator not initialized.' } as const),
+  );
   ipcMain.handle('orchestrator:pause', (_e, args) =>
     orchestrator ? orchestrator.pause(args) : ({ ok: false, error: 'Orchestrator not initialized.' } as const),
   );
@@ -3232,8 +3236,17 @@ export function registerIpc(): void {
           // is still its owner asking at the desktop (`atDesk`), so its work
           // starts as it would at the desk, unless the worktree couldn't be
           // saved for Undo (`holdLaunch`). See errandLaunchRule.
+          // Checked here as well as in the window that asked: a worker run
+          // already changing that checkout holds the launch, whatever the
+          // renderer said.
           conversation
-            ? { conversation, untrusted: true, atDesk: true, ...(holdLaunch ? { holdLaunch: true } : {}), ...(place ? { place } : {}) }
+            ? {
+                conversation,
+                untrusted: true,
+                atDesk: true,
+                ...(holdLaunch || (worksInThreadCheckout(place) && !!runHoldingCheckout(flowRuntime?.listRuns() ?? [], place.worktreePath)) ? { holdLaunch: true } : {}),
+                ...(place ? { place } : {}),
+              }
             : { atDesk: true },
         )
       : ({ ok: false, error: 'Worker engine not initialized.' } as const),
@@ -3249,6 +3262,9 @@ export function registerIpc(): void {
   );
   ipcMain.handle('git:restoreWorktreeSnapshot', async (_e, { cwd, snapshot }) =>
     (await import('./worktreeSnapshot')).restoreWorktreeSnapshot(cwd, snapshot),
+  );
+  ipcMain.handle('git:dropWorktreeSnapshots', async (_e, { cwd, commits }) =>
+    (await import('./worktreeSnapshot')).dropSnapshots(cwd, Array.isArray(commits) ? commits : []),
   );
   ipcMain.handle('git:mergeBranchInto', async (_e, { cwd, branch, expectBranch }) =>
     (await import('./worktreeSnapshot')).mergeBranchInto(cwd, branch, expectBranch),
@@ -4603,9 +4619,10 @@ function buildMenu(): void {
         { role: 'zoom' },
         { type: 'separator' },
         { label: 'Overcli Main Window', accelerator: 'CmdOrCtrl+Shift+0', click: () => showMainWindow() },
-        ...(isMac
-          ? ([{ type: 'separator' }, { role: 'front' }] as Electron.MenuItemConstructorOptions[])
-          : ([{ role: 'close' }] as Electron.MenuItemConstructorOptions[])),
+        // No `close` role off the Mac: its accelerator there is Ctrl+W,
+        // which is Close Tab (File menu), and bound to both it could still
+        // shut the window. File → Close Window (Ctrl+Shift+W) closes it.
+        ...(isMac ? ([{ type: 'separator' }, { role: 'front' }] as Electron.MenuItemConstructorOptions[]) : []),
       ],
     },
     {

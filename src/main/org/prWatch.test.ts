@@ -608,6 +608,23 @@ describe('host listings', () => {
     const host = prHostFor(REPO, { env, fetchImpl: f })!;
     expect(await host.open()).toBeNull();
   });
+
+  it('says it couldn’t read the open pull requests when there are more pages than it reads, rather than handing back the first few', async () => {
+    // Limits count this list, and what's missing from it reads as closed.
+    let pages = 0;
+    const endless = (async (url: string) => {
+      const u = String(url);
+      pages++;
+      if (u.includes('/pulls?state=open')) return new Response(JSON.stringify([ghPr(pages)]), { status: 200, headers: { link: `<${u.replace(/&page=\d+/, '')}&page=${pages + 1}>; rel="next"` } });
+      if (u.includes('pullrequests?state=OPEN') || u.includes('pullrequests?page=')) return new Response(JSON.stringify({ values: [{ id: pages, title: 'a', updated_on: 't', source: { branch: { name: `b${pages}` }, commit: { hash: 'h' } } }], next: `https://api.bitbucket.org/2.0/repositories/acme/app/pullrequests?page=${pages + 1}` }), { status: 200 });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    expect(await prHostFor(GH_REPO, { env, fetchImpl: endless })!.open()).toBeNull();
+    expect(pages).toBe(20);
+    pages = 0;
+    expect(await prHostFor(REPO, { env, fetchImpl: endless })!.open()).toBeNull();
+    expect(pages).toBe(20);
+  });
 });
 
 describe('conflict checks in one look', () => {

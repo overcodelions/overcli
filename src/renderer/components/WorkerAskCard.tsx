@@ -11,12 +11,14 @@ import type { FlowRun } from '@shared/flows/schema';
 import {
   ASK_RESTORE_KEY,
   formatWorkerMention,
-  holdingWorker,
   isWritingItem,
   latestRestorePoint,
+  sharingRestorePoint,
+  snapshotsToDrop,
   worksInThreadCheckout,
   type WorkerAsk,
 } from '@shared/workerMentions';
+import { checkoutHolderNow, useCheckoutHolder } from '../checkoutHolder';
 import { Markdown } from './Markdown';
 import { openPathWithHighlight, useOpenFile } from '../openFile';
 import { WorkerAvatar } from './workers/WorkerAvatar';
@@ -229,6 +231,11 @@ export function WorkerAskCard({ conversationId, askId }: { conversationId: strin
 
 type ActionResult = { ok: true } | { ok: false; error: string };
 
+/// The thread's asks as they are this instant, for work done after an await.
+function threadAsksNow(conversationId: string): WorkerAsk[] | undefined {
+  return findConversation(useStore.getState(), conversationId)?.workerAsks;
+}
+
 /// Why a run stopped to wait, in words, when it didn't leave its own.
 const PAUSE_REASONS: Record<string, string> = {
   preStep: 'Waiting for your go-ahead before the next step.',
@@ -275,11 +282,12 @@ function ErrandSection({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   // Undo is offered on one item in the whole thread, the newest restore
-  // point, and not while another worker is still changing the worktree.
+  // point, and not while a worker is still changing the checkout. Nothing
+  // more is started there meanwhile either: Start and Retry wait for it.
   const threadAsks = useStore((s) => findConversation(s, conversationId)?.workerAsks);
-  const batches = useOrchestratorStore((s) => s.orchestrations);
   const latest = useMemo(() => latestRestorePoint(threadAsks), [threadAsks]);
-  const held = useMemo(() => !!holdingWorker(threadAsks, batches), [threadAsks, batches]);
+  const holder = useCheckoutHolder(conversationId);
+  const held = !!holder;
 
   const steps = run?.flowSnapshot.steps ?? [];
   const stepId = run?.state.kind === 'running' ? run.state.currentStepId : run?.state.kind === 'paused' ? run.state.nextStepId : null;
@@ -306,31 +314,56 @@ function ErrandSection({
   const candidateId = item.candidate.id;
   const writes = isWritingItem(item);
   const here = worksInThreadCheckout(ask.place) && writes;
+  // Working here: save the worktree as it is right now, so Undo puts back
+  // what you had when you pressed Start (or Retry, which runs it again in
+  // the same files and gets a save of its own). No save, no start: running
+  // in your checkout without a way back is the thing Undo exists to avoid.
+  // Not while another worker is still changing it either: the save would
+  // catch that work half done.
+  const saveFirst = async (): Promise<ActionResult> => {
+    if (!here || !worksInThreadCheckout(ask.place)) return { ok: true };
+    const cwd = ask.place.worktreePath;
+    if (checkoutHolderNow(threadAsksNow(conversationId), cwd)) return { ok: false, error: 'Another worker is still changing these files. Not started.' };
+    const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd });
+    if (!snap.ok) return { ok: false, error: `${snap.error} Not started.` };
+    const cur = threadAsksNow(conversationId)?.find((a) => a.id === ask.id);
+    const replaced = cur?.restorePoints?.[candidateId]?.commit;
+    useStore.getState().patchWorkerAsk(conversationId, ask.id, {
+      restorePoints: { ...(cur?.restorePoints ?? {}), [candidateId]: snap.snapshot },
+      undone: (cur?.undone ?? []).filter((id) => id !== candidateId),
+    });
+    // The save this one replaced, if nothing else still needs it.
+    const spare = replaced ? snapshotsToDrop(threadAsksNow(conversationId), [replaced]) : [];
+    if (spare.length) void window.overcli.invoke('git:dropWorktreeSnapshots', { cwd, commits: spare }).catch(() => undefined);
+    return { ok: true };
+  };
   const start = () =>
     act(async () => {
-      // Working here: save the worktree as it is right now, so Undo puts back
-      // what you had when you pressed Start. No save, no start: running in
-      // your checkout without a way back is the thing Undo exists to avoid.
-      if (here && worksInThreadCheckout(ask.place)) {
-        const snap = await window.overcli.invoke('git:snapshotWorktree', { cwd: ask.place.worktreePath });
-        if (!snap.ok) return { ok: false as const, error: `${snap.error} Not started.` };
-        const cur = findConversation(useStore.getState(), conversationId)?.workerAsks?.find((a) => a.id === ask.id);
-        useStore.getState().patchWorkerAsk(conversationId, ask.id, {
-          restorePoints: { ...(cur?.restorePoints ?? {}), [candidateId]: snap.snapshot },
-        });
-      }
+      const saved = await saveFirst();
+      if (!saved.ok) return saved;
       return window.overcli.invoke('orchestrator:approveBatch', { id: batch.id, approve: [{ candidateId }], keepUnpicked: true });
     });
   const decline = () => act(() => window.overcli.invoke('orchestrator:rejectItem', { id: batch.id, candidateId }));
-  const stop = () => act(() => window.overcli.invoke('orchestrator:abort', { id: batch.id }));
-  const retry = () => act(() => window.overcli.invoke('orchestrator:retry', { id: batch.id, candidateId }));
+  // This piece only: the rest of what the worker took on carries on.
+  const stop = () => act(() => window.overcli.invoke('orchestrator:abortItem', { id: batch.id, candidateId }));
+  const retry = () =>
+    act(async () => {
+      const saved = await saveFirst();
+      if (!saved.ok) return saved;
+      return window.overcli.invoke('orchestrator:retry', { id: batch.id, candidateId });
+    });
   const undo = () => {
     const snapshot = ask.restorePoints?.[candidateId];
     if (!worksInThreadCheckout(ask.place) || !snapshot) return;
     const cwd = ask.place.worktreePath;
+    // Pieces that started on their own with the ask share one save, taken
+    // before any of them: putting it back undoes them together.
+    const sharing = sharingRestorePoint(threadAsks, snapshot.commit);
+    const others = batch.items.filter((i) => i.candidate.id !== candidateId && sharing.some((s) => s.candidateIds.includes(i.candidate.id)));
     if (
       !window.confirm(
         `Put this worktree back the way it was before ${ask.workerName} started "${item.candidate.title}"? ` +
+          (others.length ? `That also undoes ${others.map((i) => `"${i.candidate.title}"`).join(', ')}, started at the same time. ` : '') +
           'Everything changed since is discarded, including your own edits and any commits on top. Ignored files are left as they are.',
       )
     )
@@ -338,8 +371,11 @@ function ErrandSection({
     void act(async () => {
       const res = await window.overcli.invoke('git:restoreWorktreeSnapshot', { cwd, snapshot });
       if (res.ok) {
-        const cur = findConversation(useStore.getState(), conversationId)?.workerAsks?.find((a) => a.id === ask.id);
-        useStore.getState().patchWorkerAsk(conversationId, ask.id, { undone: [...(cur?.undone ?? []), candidateId] });
+        // Every piece on that save is undone with it: none offers it again.
+        for (const { askId, candidateIds } of sharingRestorePoint(threadAsksNow(conversationId), snapshot.commit)) {
+          const cur = threadAsksNow(conversationId)?.find((a) => a.id === askId);
+          useStore.getState().patchWorkerAsk(conversationId, askId, { undone: [...new Set([...(cur?.undone ?? []), ...candidateIds])] });
+        }
         setNotice('Put back.');
       }
       return res;
@@ -454,7 +490,8 @@ function ErrandSection({
             <LinkButton onClick={decline} disabled={busy}>
               Not now
             </LinkButton>
-            <ActionButton primary onClick={start} disabled={busy}>
+            {here && held && <span className="text-xs text-ink-faint">Waits until {holder} is done here</span>}
+            <ActionButton primary onClick={start} disabled={busy || (here && held)}>
               Start
             </ActionButton>
           </>
@@ -508,7 +545,7 @@ function ErrandSection({
               </LinkButton>
             )}
             {item.runId && <LinkButton onClick={openRun}>See what happened</LinkButton>}
-            <ActionButton primary onClick={retry} disabled={busy}>
+            <ActionButton primary onClick={retry} disabled={busy || (here && held)}>
               Retry
             </ActionButton>
           </>

@@ -76,8 +76,8 @@ import { CiWatcher, continueBranchOf, readFailure, type CiWatch } from '../main/
 import { buildStatus, runReach } from '../main/org/buildStatus';
 import { editPullRequest } from '../main/org/prEdit';
 import { continueBranchFor } from '../main/org/continueBranch';
-import { findOpenPullRequest, openPullRequest, raiseToHighRisk } from '../main/org/prOpen';
-import { PrGate, coverageTooLow, riskLabel, riskNote, riskOf, type PrOwners } from '../main/org/prGate';
+import { findOpenPullRequest, openGatedPullRequest, raiseIfNowHighRisk, raiseOnce, serial } from '../main/org/prOpen';
+import { PrGate, coverageTooLow, type PrOwners } from '../main/org/prGate';
 import { gitHostOf, prTargetOf, prTargetsOf, repliesCallAllowed, repliesFlowId, repliesFlowYaml, repliesPrompt } from '../main/org/prReplies';
 import type { PrTarget } from '../shared/flows/orchestration';
 import { PrWatcher, prHostFor, type PrWatchState } from '../main/org/prWatch';
@@ -674,8 +674,8 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   let handOffFromRun: ((req: { conversationId: string; task: string; kind?: string }) => { ok: true; message: string } | { ok: false; error: string }) | null = null;
   // The repos a run can read builds on, for the gateway's build_status, set once the org is up.
   let buildReposFor: ((conversationId: string) => ConnectedRepo[]) | null = null;
-  // Whether the server pushed a branch, for the gateway's update_pull_request; set once prGate is up.
-  let serverPushed: ((repo: ConnectedRepo, branch: string) => boolean) | null = null;
+  // Whose a branch is to the run asking, for the gateway's update_pull_request; set once prGate is up.
+  let branchOwner: ((repo: ConnectedRepo, branch: string, conversationId: string) => 'mine' | 'another' | 'none') | null = null;
   // Whose run the overdb tool is serving, for its query log (overdbBinding.ts):
   // a flow run's worker, or the worker someone is chatting with directly.
   useOverdbWorkerLookup(workerFor);
@@ -727,11 +727,11 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
           buildReposFor
             ? buildStatus(buildReposFor(req.conversationId), req, { env: (n) => process.env[n] })
             : Promise.resolve({ ok: false as const, error: 'The server is still starting. Try again in a minute.' }),
-        // A pull request the server pushed, in a repo the run can reach (prEdit.ts).
+        // A pull request the server pushed for this worker, in a repo the run can reach (prEdit.ts).
         updatePullRequest: (req) => {
-          const pushed = serverPushed;
-          return buildReposFor && pushed
-            ? editPullRequest(buildReposFor(req.conversationId), req, { env: (n) => process.env[n], pushed })
+          const whose = branchOwner;
+          return buildReposFor && whose
+            ? editPullRequest(buildReposFor(req.conversationId), req, { env: (n) => process.env[n], whose: (repo, branch) => whose(repo, branch, req.conversationId) })
             : Promise.resolve({ ok: false as const, error: 'The server is still starting. Try again in a minute.' });
         },
       },
@@ -877,7 +877,11 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     branchPrefix: () => Store.load().settings.agentBranchPrefix || 'agent/',
     log: (message) => log('info', 'org.prs', message),
   });
-  serverPushed = (repo, branch) => prGate.pushed(repo, branch);
+  branchOwner = (repo, branch, conversationId) => {
+    const runId = flowRuntime.runIdForConversation(conversationId);
+    const run = runId ? flowRuntime.getRun(runId) : undefined;
+    return prGate.whose(repo, branch, { ...(run?.workerId ? { workerId: run.workerId } : {}), ...(run?.continues ? { continues: run.continues } : {}) });
+  };
   const ci = new CiWatcher({
     store: jsonOrgStore<{ watches: CiWatch[] }>('ci-watches.json', () => ({ watches: [] })),
     repo: (name) => connectedRepos().find((r) => r.name === name),
@@ -892,11 +896,12 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     settled: (w, verdict) => {
       const why = w.prUrl ? coverageTooLow(verdict.checks, org.coverageRule()) : null;
       const repo = connectedRepos().find((r) => r.name === w.repo);
-      if (!why || !repo || !w.prUrl || !prGate.markRaised(w.prUrl)) return;
-      const prUrl = w.prUrl;
-      void raiseToHighRisk(repo, prUrl, why, { env: (n) => process.env[n] }).then((res) => {
-        log('info', 'org.prs', res.ok ? `Raised ${prUrl} to high risk: ${why}.` : `Couldn't raise ${prUrl} to high risk: ${res.error}`);
-      });
+      if (!why || !repo || !w.prUrl) return;
+      // Marked first and unmarked if the host won't take it, so a later
+      // build tries again; never left to reject unhandled (prOpen.ts).
+      void raiseOnce(repo, w.prUrl, why, { gate: prGate, env: (n) => process.env[n], log: (level, message) => log(level, 'org.prs', message) }).catch((err: unknown) =>
+        log('warn', 'org.prs', `Couldn't raise ${w.prUrl} to high risk: ${String(err)}`),
+      );
     },
     log: (message) => log('info', 'org.ci', message),
   });
@@ -950,6 +955,9 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     const res = await workerEngine.followUp(workerId, { title: `${flowRunTitle(run)}: reply on the pull request`, prompt: repliesPrompt(run, withCommits), flowId: flow.id, kind: 'replies', prTargets: targets, prLinks: prLinksOf(withCommits) });
     if (!res.ok) log('warn', 'org.repos', `Couldn't start the pull request replies: ${res.error}`);
   };
+  // Pull requests are opened one at a time, so two runs landing together
+  // can't both count the open ones before either opens (prOpen.ts `serial`).
+  const prTurn = serial();
   const lander = new BranchLander({
     test: (command, cwd) => runRepoTests(command, cwd),
     git: serverGit,
@@ -960,28 +968,29 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     // The pull request itself, as a draft unless the Repos page says otherwise.
     // Held back when a worker or repo is at its open pull request limit, unless
     // this branch's is already open. Labelled with its risk tier when risk paths are set.
-    openPr: async (repo, branch, title, body, ctx) => {
-      const mode = org.prMode();
-      if (mode === 'link') return null;
-      const env = (n: string) => process.env[n];
-      const held = await prGate.held(repo, ctx?.workerId);
-      if (held) {
-        const already = await findOpenPullRequest(repo, branch, { env });
-        if (already) return { url: already, draft: mode === 'draft', existed: true as const };
-        return { held };
-      }
-      const risk = riskOf(ctx?.files, org.riskRules());
-      const opened = await openPullRequest(
-        repo,
-        { branch, title, body: risk ? `${body}${body ? '\n\n' : ''}${riskNote(risk)}` : body, draft: mode === 'draft', ...(risk ? { labels: [riskLabel(risk.tier)] } : {}) },
-        { env },
+    openPr: (repo, branch, title, body, ctx) =>
+      prTurn(() =>
+        openGatedPullRequest(
+          repo,
+          { branch, title, body, ...(ctx?.workerId ? { workerId: ctx.workerId } : {}), ...(ctx?.files ? { files: ctx.files } : {}) },
+          { mode: () => org.prMode(), riskRules: () => org.riskRules(), gate: prGate, env: (n) => process.env[n], warn: (message) => log('warn', 'org.prs', message) },
+        ),
+      ),
+    // New commits on a pull request already open: raised to high risk if what it changes now is.
+    // Not waited for: the push has landed, and a host slow to take the label mustn't hold its note.
+    reassessPr: async (repo, branch, files) => {
+      void raiseIfNowHighRisk(repo, branch, files, { riskRules: () => org.riskRules(), gate: prGate, env: (n) => process.env[n], log: (level, message) => log(level, 'org.prs', message) }).catch((err: unknown) =>
+        log('warn', 'org.prs', `Couldn't look again at the risk of ${repo.name} ${branch}: ${String(err)}`),
       );
-      if (opened.ok && !opened.existed) prGate.record(repo, branch, ctx?.workerId);
-      return opened.ok ? { url: opened.url, draft: mode === 'draft', ...(opened.existed ? { existed: true as const } : {}) } : { error: opened.error };
     },
     onNothing: (run, landed) => void watchCi(run, landed).catch((err: unknown) => log('warn', 'org.ci', `Couldn't check the CI fix: ${String(err)}`)),
     // Pushed: the ticket it was for gets the link, from its worker's tracker.
     onLanded: (run, landed) => {
+      // Whose runs pushed which branch: who may edit its pull request later (prGate.ts `whose`).
+      for (const l of landed) {
+        const repo = l.branch && !l.skipped && !l.error ? connectedRepos().find((r) => r.name === l.repo) : undefined;
+        if (repo && l.branch) prGate.recordPush(repo, l.branch, run.workerId);
+      }
       void watchCi(run, landed).catch((err: unknown) => log('warn', 'org.ci', `Couldn't start watching CI: ${String(err)}`));
       const w = run.workerId ? workerEngine.get(run.workerId) : undefined;
       // Fixes added to the team's open pull request: its comments hear what was fixed.
