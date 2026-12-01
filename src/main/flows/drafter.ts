@@ -57,6 +57,7 @@ import {
 import { healthyBackends } from '../health';
 import { flowHasCodeWritingStep, isGatingReviewerRole } from './runtime';
 import type { OneShotResult, RunnerManager } from '../runner';
+import type { TurnCostTag } from './turnCostLog';
 import { SERVER_TOOL } from '../../shared/org/roleTools';
 
 export interface DraftDeps {
@@ -656,7 +657,7 @@ export async function oneShotDraftText(
     !(args.attachments && args.attachments.length > 0);
   const text = useClaudeSdk
     ? await draftViaClaudeSdk(args.userMessage, model, sys, deps.settings.backendPaths.claude)
-    : await draftViaRunner(deps.runner, backend, model, sys, args.userMessage, args.attachments, args.onProgress, args.cancelKey, args.timeouts, args.permissionMode);
+    : await draftViaRunner(deps.runner, backend, model, sys, args.userMessage, args.attachments, args.onProgress, args.cancelKey, args.timeouts, args.permissionMode, args.costTag);
   if (!text.ok) return text;
   return { ok: true, text: text.text, label, backend };
 }
@@ -729,12 +730,14 @@ async function draftViaRunner(
   cancelKey?: string,
   timeouts?: { timeoutMs: number; idleTimeoutMs: number },
   permissionMode?: PermissionMode,
+  costTag?: TurnCostTag,
 ): Promise<OneShotResult> {
   const prompt = `${systemPromptText}\n\n---\n\n${userMessage}`;
   return runner.oneShot({
     backend,
     model,
     prompt,
+    ...(costTag ? { costTag } : {}),
     attachments,
     // Drafting is pure text generation — the SDK sibling of this function
     // disables tools outright. Booting the user's MCP servers first buys

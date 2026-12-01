@@ -109,6 +109,7 @@ import {
   workerRejectedTitles,
 } from './workerJournal';
 import { loadRunSummaries, workerSpendByWorkerSince, workerSpendSince } from './runSummaryLog';
+import { workerTurnCostsBetween } from './turnCostLog';
 import { loadPrunedBatches } from './orchestrationsStore';
 import {
   archiveWorkerFiles,
@@ -311,6 +312,9 @@ export interface WorkerEngineDeps {
   /// Every terminal run's cost/token/time record. Injected so the report is
   /// testable without the on-disk summary log.
   runFacts?: () => WorkerRunFact[];
+  /// Workers' own turn costs since then (turnCostLog.ts). Tests inject; the
+  /// default reads the log.
+  turnCosts?: (sinceMs: number) => ReadonlyArray<{ workerId?: string; at: number; costUSD: number }>;
   /// Worker batches the store has pruned (`loadPrunedBatches`). Tests stub it.
   prunedBatches?: () => PrunedWorkerBatch[];
   treasuryStore?: {
@@ -818,6 +822,7 @@ export class WorkerEngine {
       orchestrations: this.deps.parker.list(),
       pruned: (this.deps.prunedBatches ?? loadPrunedBatches)(),
       runs: (this.deps.runFacts ?? loadRunSummaries)(),
+      turnCosts: (this.deps.turnCosts ?? workerTurnCostsBetween)(Math.max(0, sinceMs)),
       sinceMs: Math.max(0, sinceMs),
       generatedAt: this.now(),
     });

@@ -451,6 +451,7 @@ export class OrchestratorImpl {
       backend,
       model,
       prompt,
+      costTag: { kind: 'planning', ...(args.progressWorkerId ? { workerId: args.progressWorkerId } : {}) },
       attachments: args.attachments,
       cwd,
       mcpAllowlist: args.mcpAllowlist,

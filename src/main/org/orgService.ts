@@ -953,6 +953,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
   };
   /// The all-time run log (`runSummaryLog`): what an evicted run opened,
   /// for the pull requests on the Reports page. Absent: live runs only.
+  /// Workers' own turns outside any run since then: planning, desk answers,
+  /// supervisor replies (turnCostLog.ts). For Setup → Tuning's cost fixes.
+  turnCosts?(sinceMs: number): ReadonlyArray<{ workerId?: string; kind: string; costUSD: number; at: number }>;
   runSummaries?(): ReadonlyArray<{ id: string; workerId?: string; createdAt?: number; terminalAt: number; wallClockMs: number; pullRequestsOpened?: number }>;
   rejectRun(runId: UUID): { ok: true } | { ok: false; error: string };
   /// Stop a worker's run that is going: its batch, so nothing queued behind

@@ -18,6 +18,7 @@ import { host } from '../host';
 import { log } from '../diagnostics';
 import { flowRunOwnerPath, type FlowRun } from '../../shared/flows/schema';
 import { LANDED_ARTIFACT, pullRequestsOpened } from '../org/landBranches';
+import { workerTurnCostsBetween } from './turnCostLog';
 
 export interface RunSummary {
   id: string;
@@ -171,6 +172,7 @@ export function workerSpendSince(workerId: string, sinceMs: number): number {
   for (const s of loadRunSummaries()) {
     if (s.workerId === workerId && s.terminalAt >= sinceMs) total += s.costUSD;
   }
+  for (const t of workerTurnCostsBetween(sinceMs)) if (t.workerId === workerId) total += t.costUSD;
   return total;
 }
 
@@ -185,6 +187,8 @@ export function workerSpendByWorkerSince(sinceMs: number): Map<string, number> {
     if (!s.workerId || s.terminalAt < sinceMs) continue;
     out.set(s.workerId, (out.get(s.workerId) ?? 0) + s.costUSD);
   }
+  // Its planning and desk turns too (turnCostLog.ts).
+  for (const t of workerTurnCostsBetween(sinceMs)) out.set(t.workerId!, (out.get(t.workerId!) ?? 0) + t.costUSD);
   return out;
 }
 
@@ -192,7 +196,7 @@ export function workerSpendByWorkerSince(sinceMs: number): Map<string, number> {
 export function workerRunCostsSince(sinceMs: number): Array<{ id: string; workerId: string; costUSD: number; parentOrchestrationId?: string }> {
   return loadRunSummaries().flatMap((s) =>
     s.workerId && s.terminalAt >= sinceMs ? [{ id: s.id, workerId: s.workerId, costUSD: s.costUSD, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) }] : [],
-  );
+  ).concat(workerTurnCostsBetween(sinceMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, costUSD: t.costUSD })));
 }
 
 /// Each worker run's cost and when it finished, for runs that ended in
@@ -200,7 +204,7 @@ export function workerRunCostsSince(sinceMs: number): Array<{ id: string; worker
 export function workerRunCostsBetween(fromMs: number, toMs: number): Array<{ id: string; workerId: string; costUSD: number; at: number; parentOrchestrationId?: string }> {
   return loadRunSummaries().flatMap((s) =>
     s.workerId && s.terminalAt >= fromMs && s.terminalAt < toMs ? [{ id: s.id, workerId: s.workerId, costUSD: s.costUSD, at: s.terminalAt, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) }] : [],
-  );
+  ).concat(workerTurnCostsBetween(fromMs, toMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, costUSD: t.costUSD, at: t.at })));
 }
 
 function loadRunSummariesRaw(): RunSummary[] {

@@ -16782,7 +16782,7 @@ export const CONSOLE_JS = String.raw`
               h('td', { text: 'All workers' }), trendDays > 1 ? h('td') : null, h('td', { class: 'r', text: String(t.itemsDone) }), h('td', { class: 'r', text: tsr == null ? '—' : Math.round(tsr * 100) + '%' }), h('td', { class: 'r', text: t.pullRequests ? String(t.pullRequests) : '—' }), h('td', { class: 'r', text: String(t.shifts) }),
               h('td', { class: 'r', text: workedTime(t.workedMs) }), h('td', { class: 'r', text: tokens(t.inputTokens + t.outputTokens) }), h('td', { class: 'r', text: cents(t.costUSD) }),
               h('td', { class: 'r', text: t.itemsDone ? cents(t.costUSD / t.itemsDone) : '—' }), h('td', { class: 'r', text: t.pullRequests ? cents(t.costUSD / t.pullRequests) : '—' }), h('td')))))),
-        h('p', { class: 'faint', text: 'Spend is each run’s model cost as its backend reports it; backends that don’t report a price count as $0, and planning and chat turns aren’t included. Only workers you can see are counted.' + (prior ? ' “vs prior” compares with the ' + plural(days, 'day', 'days') + ' before.' : '') })];
+        h('p', { class: 'faint', text: 'Spend is each run’s model cost as its backend reports it; backends that don’t report a price count as $0. A worker’s own planning, desk and team turns count from when this version was installed. Only workers you can see are counted.' + (prior ? ' “vs prior” compares with the ' + plural(days, 'day', 'days') + ' before.' : '') })];
     });
   }
 

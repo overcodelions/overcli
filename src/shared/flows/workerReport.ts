@@ -115,6 +115,9 @@ export interface WorkerReportInput {
   /// jobs count shrinks every time the store prunes.
   pruned?: PrunedWorkerBatch[];
   runs: WorkerRunFact[];
+  /// What its own turns cost outside any run (planning, desk answers):
+  /// spend only, never a run or a job.
+  turnCosts?: ReadonlyArray<{ workerId?: string; at: number; costUSD: number }>;
   sinceMs: number;
   generatedAt: number;
 }
@@ -304,6 +307,12 @@ export function buildWorkerReport(input: WorkerReportInput): WorkerReport {
         tokens: r.inputTokens + r.outputTokens,
       });
       mark(r.terminalAt);
+    }
+    for (const t of input.turnCosts ?? []) {
+      if (t.workerId !== w.id || t.at < sinceMs) continue;
+      row.costUSD += t.costUSD;
+      tally(ledger, t.at, { costUSD: t.costUSD });
+      mark(t.at);
     }
     row.savedMinutes = (row.workedMs / 60_000) * WORKER_HUMAN_TIME_SAVED_MULTIPLIER;
     return row;
