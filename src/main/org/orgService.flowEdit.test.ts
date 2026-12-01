@@ -230,7 +230,49 @@ describe('clearing a worker setting', () => {
   });
 });
 
+describe('planning model, by hand', () => {
+  it('shows its model and its backend\u2019s choices, lets its manager pick one, and refuses one its backend lacks', () => {
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const before = h.svc.update(pat, 'triage', {});
+    expect(before.ok && before.worker.planning).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-5', choices: expect.arrayContaining([{ id: 'claude-opus-5-5', tier: 'thinking' }]) });
+    const res = h.svc.update(pat, 'triage', { heartbeatModel: 'claude-opus-5-5' });
+    expect(res.ok && res.worker.planning?.model).toBe('claude-opus-5-5');
+    expect(h.svc.update(pat, 'triage', { heartbeatModel: 'gpt-6.2-sol' })).toMatchObject({ ok: false, error: expect.stringContaining('isn\u2019t a claude model') });
+    const hist = h.svc.workerHistory(pat, 'Triage');
+    if (!hist.ok) throw new Error(hist.error);
+    expect(hist.versions[0].changed).toEqual(['its conversation model']);
+  });
+
+  it('keeps lifting it above the ceiling on its History, and says both in words in the decision log', () => {
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const said: string[] = [];
+    (h.svc as unknown as { deps: Record<string, unknown> }).deps.audit = { append: (e: { what: string }) => said.push(e.what), list: () => [] };
+    expect(h.svc.update(admin, 'triage', { aboveModelCeiling: true, heartbeatModel: 'claude-opus-5-5' }).ok).toBe(true);
+    const hist = h.svc.workerHistory(admin, 'Triage');
+    if (!hist.ok) throw new Error(hist.error);
+    expect(hist.versions[0].changed).toEqual(expect.arrayContaining(['its conversation model', 'the model limit']));
+    expect(said.some((x) => x.includes('its conversation model to claude-opus-5-5') && x.includes('let it use any model'))).toBe(true);
+  });
+});
+
 describe('org tuning, applied', () => {
+  it('moves a worker planning on Opus to the fast model, says how to undo it, and Restore puts it back', () => {
+    const h = harness([worker('triage', { heartbeatModel: 'claude-opus-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const turns = [1, 2, 3, 4].map((i) => ({ workerId: 'triage', kind: 'planning', costUSD: 1, at: Date.now() - i * 60_000 }));
+    (h.svc as unknown as { deps: Record<string, unknown> }).deps.turnCosts = () => turns;
+    const t = h.svc.orgTuning(admin);
+    if (!t.ok) throw new Error(t.error);
+    const s = t.suggestions.find((x) => x.action.kind === 'planningModel')!;
+    const done = h.svc.applyOrgTuning(admin, s.id);
+    expect(done).toMatchObject({ ok: true, undo: expect.stringContaining('Triage\u2019s History') });
+    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-sonnet-5-5');
+    const hist = h.svc.workerHistory(admin, 'Triage');
+    if (!hist.ok) throw new Error(hist.error);
+    expect(hist.versions[0].changed).toEqual(['its conversation model']);
+    expect(h.svc.restoreWorker(admin, 'Triage', hist.versions[1].id).ok).toBe(true);
+    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-opus-5-5');
+  });
+
   const refusedRun = (workerId: string) =>
     ({ id: `r-${workerId}`, workerId, flowId: 'fix', createdAt: 0, attempts: [], refusedTools: ['mcp__test-systems__open_system'], flowSnapshot: fix, state: { kind: 'done', success: true } }) as unknown as Flow;
 

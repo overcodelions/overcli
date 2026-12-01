@@ -368,7 +368,7 @@ People can save a team's files into their own Google Drive, as themselves. There
 
 ## Setup → Rules, spending and sign-in
 
-The org's rules, kept in `org.json` on the volume (or set by Claude with `set_org_rules`). Every change is checked and logged. They're spread across Setup's pages: the org's name, address and time zone on **General**; teams on **Groups**; who may hire, approvals, visibility and web pages on **Hiring**; roles on **Role catalog**; the org budget on **Spending**; what workers may do on **Permissions**; credentials kept out of answers, and tools that may return customer data, on **Data protection**; Bedrock and Vertex model ids on **Model ids**; how long records are kept on **Records**; company sign-in on **Sign-in**.
+The org's rules, kept in `org.json` on the volume (or set by Claude with `set_org_rules`). Every change is checked and logged. They're spread across Setup's pages: the org's name, address and time zone on **General**; teams on **Groups**; who may hire, approvals, visibility and web pages on **Hiring**; roles on **Role catalog**; the org budget on **Spending**; what workers may do on **Permissions**; credentials kept out of answers, and tools that may return customer data, on **Data protection**; which model each tier means, the model limit, and Bedrock and Vertex model ids on **Models**; how long records are kept on **Records**; company sign-in on **Sign-in**.
 
 - **Who may hire:** anyone in your Slack workspace, or a list of people.
 - **Allowances:** what one person's workers may cost a month before a hire needs an approver; per-person overrides; who the approvers are.

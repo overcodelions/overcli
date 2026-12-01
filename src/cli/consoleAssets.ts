@@ -7800,6 +7800,8 @@ export const CONSOLE_JS = String.raw`
         h('div', { class: 'stack', style: 'gap:4px' }, opts.numbered ? h('span', { class: 'label', text: 'Step ' + (i + 1) + ' of ' + pages.length }) : null,
           h('h2', { class: 'wz-title', text: p.title }), p.intro ? h('p', { class: 'faint', style: 'margin:0', text: p.intro }) : null)]
         .concat(p.body.filter(Boolean), foot ? [foot] : []));
+      // Anything on the page that reads live (its History) reads again.
+      [].forEach.call(main.querySelectorAll('.wk-history'), function (el) { if (el._reload) el._reload(); });
       // A page starts at its top, under the pinned head.
       if (scroll) {
         var head = document.querySelector('.wk-sticky');
@@ -8511,7 +8513,7 @@ export const CONSOLE_JS = String.raw`
         var nTrig = (d.triggers || []).length;
         var steps = [
           ['basics', 'Basics', 'Its name, its face, and the line people see under its name.', w.name + (w.tagline ? ' · ' + w.tagline : ''), [g.picture, g.name, g.tagline]],
-          ['where', 'Where it works', 'What it can read and change, how its work runs, and the tools it uses.', placeShort(w.place) + ' · ' + plural((w.tools || []).length, 'tool', 'tools'), [g.where, g.flow, a.writes, a.role, a.tools, a.cloud]],
+          ['where', 'Where it works', 'What it can read and change, how its work runs, and the tools it uses.', placeShort(w.place) + ' · ' + plural((w.tools || []).length, 'tool', 'tools'), [g.where, g.flow, a.writes, a.planning, a.ceiling, a.role, a.tools, a.cloud]],
           ['who', 'Who it works with', 'Who it answers to, who may ask it, whose asks start straight away, and where it listens in Slack.', 'Answers to ' + (w.manager || 'nobody yet') + ' · ' + askers(w) + ' can ask' + ((w.slackHomeChannels || []).length ? ' · ' + plural(w.slackHomeChannels.length, 'Slack channel', 'Slack channels') : ''),
             [g.boss, g.who, settings ? null : a.others, homeChannelsPanel(w), g.slack, a.handOn]],
           ['when', 'When it works', 'Its schedule and the things that set it off, in one place, with a budget that caps both.', (w.cadence ? w.schedule : 'When asked') + ' · ' + plural(nTrig, 'trigger', 'triggers') + ' · ' + money(w.budgetUSDPerMonth) + ' a month', [g.when, trig, g.budget]],
@@ -21319,7 +21321,12 @@ export const CONSOLE_JS = String.raw`
 
   // A worker's setup over time, newest first, with Restore.
   function workerHistory(w) {
-    var box = h('div', { class: 'stack', style: 'gap:6px' }, h('p', { class: 'faint', text: 'Loading…' }));
+    var box = h('div', { class: 'stack wk-history', style: 'gap:6px' }, h('p', { class: 'faint', text: 'Loading…' }));
+    // Read again each time its page opens: a change made on another step of
+    // Setup since it was drawn belongs on it.
+    var loadedAt = 0;
+    var load = function () {
+    loadedAt = Date.now();
     api('GET', '/api/workers/' + encodeURIComponent(w.id) + '/history').then(function (r) {
       box.textContent = '';
       var vs = r && r.ok !== false ? r.versions || [] : [];
@@ -21340,6 +21347,9 @@ export const CONSOLE_JS = String.raw`
           } }) : null, out));
       });
     });
+    };
+    load();
+    box._reload = function () { if (Date.now() - loadedAt > 1000) load(); };
     return box;
   }
 

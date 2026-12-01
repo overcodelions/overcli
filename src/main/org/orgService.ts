@@ -612,6 +612,8 @@ export interface ModelUpgradePlan {
     id: string;
     name: string;
     changes: Array<{ backend: Backend; from: string; to: string; where: string[]; change: string }>;
+    /// Each step and the model it runs on, as the flow says.
+    steps: Array<{ id: string; label: string; model: string }>;
     /// Other workers that run it: an upgrade moves them too.
     sharedWith: string[];
     /// Models that run on another backend here, theirs not signed in.
@@ -7091,6 +7093,7 @@ export class OrgService {
         name: f.name,
         changes,
         sharedWith: roster.filter((x) => x.id !== w.id && (x.flowIds.includes(f.id) || x.wrapUpFlowId === f.id)).map((x) => x.name),
+        steps: f.steps.map((s) => ({ id: s.id, label: stepLabel(s), model: resolveStepModel(f, s).model })),
         runsHere: [...new Set(moved.map((m) => `${m.from} runs as ${m.to}`))],
         // Which backends those steps were written for, to name what to sign in.
         missing: [...new Set([...f.participants.map((p) => p.backend), ...f.steps.flatMap((s) => (s.model ? [s.model.backend] : []))].filter((b) => !healthy.includes(b)))],

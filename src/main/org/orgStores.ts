@@ -513,6 +513,11 @@ export interface WorkerConfig {
   prAuthors?: string[];
   prCommentAuthors?: string[];
   alwaysAllow?: string[];
+  /// The model it plans on. Absent in versions kept before it was, which
+  /// leave the current one alone when restored.
+  heartbeatModel?: string;
+  /// An admin lifted it above the org's model ceiling.
+  aboveModelCeiling?: boolean;
 }
 
 export interface WorkerVersion {
