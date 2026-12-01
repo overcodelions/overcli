@@ -82,6 +82,7 @@ import { PrGate, coverageTooLow, type PrOwners } from '../main/org/prGate';
 import { gitHostOf, prTargetOf, prTargetsOf, repliesCallAllowed, repliesFlowId, repliesFlowYaml, repliesPrompt } from '../main/org/prReplies';
 import type { PrTarget } from '../shared/flows/orchestration';
 import { PrWatcher, prHostFor, type PrWatchState } from '../main/org/prWatch';
+import { TicketWatcher, githubHostFor, jiraHostFor, linearHostFor, ticketAsker, ticketConversation, ticketReplyText, ticketWatchersOf, type TicketHost, type TicketWatchState, type Tracker } from '../main/org/ticketWatch';
 import { openIm, postMessage } from '../main/slack/slackApi';
 import { guardCredentials } from '../main/org/credentialGuard';
 import { BedrockProxy, type BedrockSigner } from '../main/org/bedrockProxy';
@@ -930,6 +931,37 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     log: (message) => log('info', 'org.prs', message),
   });
   prWatch.start();
+  // The tickets workers worked on, listened on for comments (ticketWatch.ts):
+  // a reply there from someone who may ask the worker wakes it, in that
+  // ticket's own conversation, and its answer goes back on the ticket.
+  const ticketWatch = new TicketWatcher({
+    store: jsonOrgStore<TicketWatchState>('ticket-watch.json', () => ({ tickets: {} })),
+    watchers: () =>
+      ticketWatchersOf(
+        workerEngine.roster(),
+        flowRuntime.listRuns().map((r) => ({ workerId: r.workerId, trial: r.trial, createdAt: r.createdAt, title: flowRunTitle(r), userPrompt: r.userPrompt })),
+        Date.now(),
+      ),
+    hosts: () => {
+      const env = (n: string) => process.env[n];
+      const out: Partial<Record<Tracker, TicketHost>> = {};
+      const jira = jiraHostFor(env), linear = linearHostFor(env), github = githubHostFor(env);
+      if (jira) out.jira = jira;
+      if (linear) out.linear = linear;
+      if (github) out.github = github;
+      return out;
+    },
+    asker: (workerId, author, tracker) => ticketAsker({ policy: loadOrgPolicy().policy, roster: workerEngine.roster(), workerId, author, tracker }),
+    busy: (workerId) => !!workerEngine.planning(workerId) || flowRuntime.listRuns().some((r) => r.workerId === workerId && r.state.kind === 'running'),
+    wake: async (workerId, ticket, text, from) => {
+      const res = await workerEngine.runErrand(workerId, text, undefined, { conversation: ticketConversation(ticket), ...(from.manages ? {} : { untrusted: true }) });
+      if (res.ok) return ticketReplyText(res.result);
+      log('info', 'org.tickets', `Worker ${workerId} didn't take the comments on ${ticket.key}: ${res.error}`);
+      return null;
+    },
+    log: (message) => log('info', 'org.tickets', message),
+  });
+  ticketWatch.start();
   const watchCi = async (run: FlowRun, landed: Landed[]) => {
     const w = run.workerId ? workerEngine.get(run.workerId) : undefined;
     if (!w || run.flowId.startsWith('org-ticket-')) return;

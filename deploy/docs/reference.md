@@ -58,6 +58,7 @@ Set these in `deploy/.env`, the task definition, or the shell. Secrets can also 
 | `GH_TOKEN` | GitHub. |
 | `BITBUCKET_TOKEN`, `BITBUCKET_USER` | Bitbucket Cloud. The user defaults to `x-token-auth`, as access tokens use. |
 | `GIT_TOKEN`, `GIT_USER` | Any other host over https. The user defaults to `oauth2`. |
+| `LINEAR_API_KEY` | Lets the server read and answer comments on Linear issues its workers worked on. Jira uses the Jira tool's own `JIRA_URL`, `JIRA_USERNAME` and `JIRA_API_TOKEN`, and GitHub issues use `GH_TOKEN`. |
 | `OVERCLI_ALLOW_LOCAL_REPOS` | `1` to connect `file://` repos on the server's own disk. For trying Repos on a laptop; leave it off on a real server. |
 
 ### Publishing from a laptop
