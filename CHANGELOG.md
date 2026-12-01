@@ -13,9 +13,13 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ### Changed
 - **⌘W closes the tab you're on, not the window.** It closes the open sheet, the file tab when the editor has focus, or the conversation tab. ⇧⌘W closes the window, and the Window menu or a Dock click brings the main window back.
+- **Every portrait sits on a colour of its own.** A muted blue, indigo, slate or grey, picked to stand clear of the portrait's clothes, light behind dark hair and deeper behind light hair. The same in the app, the console and both picture pickers. The colours are generated from the portraits (`npm run portraits:tints`).
 
 ### Fixed
 - **Notes for the agent stay out of your message.** A worker's reply or a workspace update sent along with your message shows as a short "Sent with …" line, not the whole note.
+- **The console's picture picker no longer shows every face on one colour.** Each choice shows on its own colour, as it will look once picked.
+- **A worker keeps its colour in the console when it's renamed.** Workers with initials or their own picture took their colour from their name as well as their id.
+- **Portraits in Slack fill their icon.** A worker posts with its portrait cropped to the face and on its colour, instead of a small cut-out on a white square.
 
 ## [0.28.1] - 2026-11-29
 
