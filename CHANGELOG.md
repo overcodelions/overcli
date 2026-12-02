@@ -4,6 +4,26 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.3] - 2026-12-01
+
+### Added
+- **Choose the model behind each tier, and set a model limit (org server).** Setup > Models sets which model each tier means (`modelDefaults`), and a limit for workers that don't write code (`workerModelCeiling`), with a per-worker exemption and a count of the workers a limit would move. Both are off until an admin sets them. (#1377)
+- **Cost fixes on Setup > Tuning.** It suggests a model limit, a cheaper conversation model or a cheaper step, each with its undo on the worker's History. Nothing changes until an admin applies one. (#1377)
+- **Pick a worker's conversation model.** What was the planning model is now the conversation model, with a picker. Changes to it are kept on the worker's History, which now refreshes. (#1377)
+- **This month in Reports**, against last month to date. (#1377)
+- **Workers answer comments on their tickets (org server).** On a Jira, Linear or GitHub issue a worker worked on, a comment addressed to it, from someone who may ask it, wakes it. Tickets are polled without a model: the 10 newest every 3 minutes, up to 50 every 3 hours. GitHub uses `GH_TOKEN`, which needs permission to comment on issues; Linear needs a `LINEAR_API_KEY` secret; a tracker without its sign-in is skipped. (#1377)
+
+### Changed
+- **Cheap turns run on cheap models.** A worker's own turns default to the fast tier. Drafted turns ask for a tier, resolved on the backend that runs them, and never step up to the flagship. The server's pull request step runs on a fast model. (#1377)
+- **Every turn's cost counts.** Each priced one-off turn is recorded and counted in budgets, the spend page and Reports, so a worker near its monthly budget reaches it sooner. (#1377)
+- **Workers keep instructions for later only when told to.** Explicit words save one; otherwise the worker asks. A kept note is shown with Forget that, and "forget that", "yes, keep doing this" and "no, just this once" are answered without a model turn. (#1377)
+
+### Fixed
+- **A new task shows at once.** After New task, the worker's conversation picks and shows it straight away, instead of waiting for the next refresh and flickering to another thread first. Busy buttons keep their width while their label changes. (#1380)
+
+### Security
+- **cross-spawn 7.1.2.** The MCP SDK's `cross-spawn` moves from 7.0.6 to 7.1.2, for a command injection when spawning batch files on Windows ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)).
+
 ## [0.28.2] - 2026-11-30
 
 ### Added
@@ -1637,7 +1657,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.2...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.3...HEAD
+[0.28.3]: https://github.com/overcodelions/overcli/compare/v0.28.2...v0.28.3
 [0.28.2]: https://github.com/overcodelions/overcli/compare/v0.28.1...v0.28.2
 [0.28.1]: https://github.com/overcodelions/overcli/compare/v0.28.0...v0.28.1
 [0.28.0]: https://github.com/overcodelions/overcli/compare/v0.27.5...v0.28.0
