@@ -3459,8 +3459,11 @@ export const CONSOLE_JS = String.raw`
   }
   function thinking(text) { return h('div', { class: 'thinking', role: 'status' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), text); }
   function busy(button, label) {
+    // Held at its width, so "Start it" to "Starting…" doesn't nudge the row.
+    var minW = button.style.minWidth;
+    button.style.minWidth = button.offsetWidth + 'px';
     button.disabled = true; var was = button.textContent; button.textContent = label;
-    return function () { button.disabled = false; button.textContent = was; };
+    return function () { button.disabled = false; button.textContent = was; button.style.minWidth = minW; };
   }
   function head(title, sub, action, eyebrow) {
     return h('header', { class: 'page-head' },
@@ -5766,6 +5769,10 @@ export const CONSOLE_JS = String.raw`
   function livePoke(workerId, delay) {
     var l = liveFor(workerId);
     clearTimeout(l.timer);
+    // A poll already on its way left before whatever this is about (a task
+    // just started): its answer is out of date, and drawn it moved the page
+    // back before the fresh one moved it on.
+    l.seq = (l.seq || 0) + 1;
     l.timer = setTimeout(function () { liveFetch(workerId); }, delay || 0);
   }
   function liveFetch(workerId) {
@@ -6859,6 +6866,17 @@ export const CONSOLE_JS = String.raw`
   /// now. What's typed is kept if it's closed unsent. Started, the new
   /// thread is the one shown on the Conversation tab.
   var taskStarted = {};
+  /// A task just started, by worker, until the server's list has it: drawn
+  /// at once as the deciding thread it will be (same id), so the list and
+  /// the right-hand side switch to it as the dialog closes, rather than
+  /// waiting a poll, or falling back to another thread meanwhile.
+  var pendingTask = {};
+  function withPendingTask(workerId, x) {
+    var p = pendingTask[workerId];
+    if (!p || !x || !x.threads) return x;
+    if (Date.now() > p.until || x.threads.some(function (t) { return t.id === p.thread.id; })) { delete pendingTask[workerId]; return x; }
+    return Object.assign({}, x, { threads: [p.thread].concat(x.threads) });
+  }
   /// Per worker, set by its open conversation: opens a thread on the right,
   /// for the bar above the tabs' "Show me".
   var threadOpener = {};
@@ -6883,6 +6901,12 @@ export const CONSOLE_JS = String.raw`
           // flashed the button for a frame before it closed.
           if (r.ok === false) { restore(); said.textContent = ''; said.appendChild(msg(r)); return; }
           delete newTaskDrafts[w.id];
+          var now = Date.now();
+          pendingTask[w.id] = { until: now + 60000, thread: {
+            id: 'ask:' + r.askId, at: now, updatedAt: now, lastAt: now, source: 'ask', prompt: text, by: state.me && state.me.name,
+            stage: 'deciding', headline: w.name + ' is working out how to answer this.',
+            progress: [{ label: w.name + ' decides', state: 'now' }], runs: [], followUps: [], costUSD: 0,
+          } };
           close();
           var here = taskStarted[w.id];
           if (here && here.alive()) { here.pick(r.askId); return; }
@@ -6953,7 +6977,12 @@ export const CONSOLE_JS = String.raw`
       }, function () { restore(); });
     };
     // New task (beside Run now in the header) starts one; shown here when it does.
-    taskStarted[w.id] = { alive: function () { return list.isConnected; }, pick: function (askId) { sel = 'ask:' + askId; state.wlSel = state.wlSel || {}; state.wlSel[w.id] = sel; livePoke(w.id, 150); } };
+    taskStarted[w.id] = { alive: function () { return list.isConnected; }, pick: function (askId) {
+      sel = 'ask:' + askId; state.wlSel = state.wlSel || {}; state.wlSel[w.id] = sel;
+      // Shown now, as it will be; the poll fills in the rest in place.
+      if (data) { data = withPendingTask(w.id, data); drawList(); drawDetail(true); }
+      livePoke(w.id, 0);
+    } };
     var cb = composeBox({ label: 'Message for ' + w.name, files: true, out: out, onSend: submit });
     var input = cb.input;
     var to = h('div', { class: 'wl-to', 'aria-live': 'polite' });
@@ -7613,7 +7642,7 @@ export const CONSOLE_JS = String.raw`
       detail.replaceChildren(h('div', { class: 'wl-empty muted', text: 'Loading ' + w.name + '’s work…' }));
     }
     liveSubscribe(w.id, Object.assign(function (x) {
-      data = x;
+      data = withPendingTask(w.id, x);
       if (moreDone) { moreDone(); moreDone = null; }
       // Opened from a row on the Runs tab: the thread that run belongs to.
       if (state.wlFindRun && state.wlFindRun.worker === w.id) {
