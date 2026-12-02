@@ -4,6 +4,9 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **29 more portraits.** Workers have 59 faces to choose from: 23 more people, 3 cyberpunk and 3 aliens, each with its own colour and Slack icon. New hires, "Pick one for me" and both pickers offer them.
+
 ## [0.28.4] - 2026-12-01
 
 ### Changed
