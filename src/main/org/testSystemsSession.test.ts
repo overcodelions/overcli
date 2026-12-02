@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { credentialEnv, extraEnv, type TestSystem } from '../../shared/testSystems';
-import { BLANK_RETRY_MS, blockedAddress, LIKELY_BLANK_BYTES, MAX_INLINE_IMAGE_BYTES, MAX_SIGN_INS_AGAIN, TestSystemsSession, jsLiteral, pageUrlOf, MAX_VIDEO_BYTES, parseSetCookies, resultValue, screenshotName, videoName, type BrowserChild, type ToolResult } from './testSystemsSession';
+import { BLANK_KEYFRAME_BYTES, BLANK_RETRY_MS, blockedAddress, judgeVideo, webmFrames, LIKELY_BLANK_BYTES, MAX_INLINE_IMAGE_BYTES, MAX_SIGN_INS_AGAIN, TestSystemsSession, jsLiteral, pageUrlOf, MAX_VIDEO_BYTES, parseSetCookies, resultValue, screenshotName, videoName, type BrowserChild, type ToolResult } from './testSystemsSession';
 
 const billing: TestSystem = {
   id: 'billing',
@@ -389,7 +389,7 @@ describe('screenshots', () => {
 
 describe('videos', () => {
   /// A browser that records: start remembers the file, stop writes it.
-  function recorder(opts: { bytes?: number; startError?: string } = {}) {
+  function recorder(opts: { bytes?: number; startError?: string; content?: Buffer } = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-video-'));
     const files = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-evidence-'));
     let recording: string | null = null;
@@ -404,7 +404,7 @@ describe('videos', () => {
         if (opts.bytes && opts.bytes > 1_000_000) {
           fs.writeFileSync(recording, '');
           fs.truncateSync(recording, opts.bytes);
-        } else fs.writeFileSync(recording, Buffer.alloc(opts.bytes ?? 40_000, 7));
+        } else fs.writeFileSync(recording, opts.content ?? Buffer.alloc(opts.bytes ?? 40_000, 7));
         const was = recording;
         recording = null;
         return { content: [{ type: 'text', text: `### Result\n- [Video](${was})` }] };
@@ -476,6 +476,58 @@ describe('videos', () => {
     expect(failed.isError).toBe(true);
     expect(said(failed)).toContain('can’t record video');
     noFfmpeg.done();
+  });
+
+  /// A WebM as Playwright's ffmpeg writes it: a segment of unknown size,
+  /// clusters of simple blocks, the first frame a keyframe of `key` bytes.
+  function webm(key: number, others: number[]): Buffer {
+    const el = (id: number[], body: Buffer, unknown = false) => {
+      const size = unknown ? Buffer.from([0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff]) : Buffer.from([0x10 | (body.length >>> 24), (body.length >>> 16) & 0xff, (body.length >>> 8) & 0xff, body.length & 0xff]);
+      return Buffer.concat([Buffer.from(id), size, body]);
+    };
+    const block = (bytes: number, isKey: boolean) => el([0xa3], Buffer.concat([Buffer.from([0x81, 0, 0, isKey ? 0x80 : 0]), Buffer.alloc(bytes, 3)]));
+    const header = el([0x1a, 0x45, 0xdf, 0xa3], Buffer.from([0x42, 0x82, 0x84, 0x77, 0x65, 0x62, 0x6d]));
+    const info = el([0x15, 0x49, 0xa9, 0x66], Buffer.from([0x2a, 0xd7, 0xb1, 0x83, 0x0f, 0x42, 0x40]));
+    const cluster = el([0x1f, 0x43, 0xb6, 0x75], Buffer.concat([el([0xe7], Buffer.from([0])), block(key, true), ...others.map((b) => block(b, false))]));
+    return Buffer.concat([header, el([0x18, 0x53, 0x80, 0x67], Buffer.concat([info, cluster]), true)]);
+  }
+
+  it('read a recording’s frames: blank, still or moving', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-webm-'));
+    const write = (name: string, buf: Buffer) => {
+      fs.writeFileSync(path.join(dir, name), buf);
+      return path.join(dir, name);
+    };
+    expect(webmFrames(webm(5000, [40, 900, 30]))).toEqual({ keyframes: [5000], frames: 4, changed: 1 });
+    // No picture from the browser: one small white keyframe, then repeats.
+    expect(judgeVideo(write('white.webm', webm(BLANK_KEYFRAME_BYTES - 800, Array(89).fill(12))))).toBe('blank');
+    // A real page that never changed.
+    expect(judgeVideo(write('still.webm', webm(50_000, Array(89).fill(12))))).toBe('still');
+    // Too short to say, and moving.
+    expect(judgeVideo(write('short.webm', webm(50_000, [12, 12])))).toBe('ok');
+    expect(judgeVideo(write('moving.webm', webm(50_000, [12, 4000, 12])))).toBe('ok');
+    // Not WebM at all: no judgement.
+    expect(judgeVideo(write('junk.webm', Buffer.alloc(4000, 7)))).toBe('ok');
+    expect(webmFrames(Buffer.alloc(0))).toBeNull();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('don’t keep one the browser sent no picture for, and say so', async () => {
+    const r = recorder({ content: webm(600, Array(89).fill(12)) });
+    await r.s.call('start_video', { name: 'BILL-7' });
+    const res = await r.s.call('stop_video', {});
+    expect(res.isError).toBe(true);
+    expect(said(res)).toContain('recorded nothing');
+    expect(fs.readdirSync(r.files)).toEqual([]);
+    expect(fs.existsSync(path.join(r.tmp, 'BILL-7.webm'))).toBe(false);
+    r.done();
+    const still = recorder({ content: webm(50_000, Array(89).fill(12)) });
+    await still.s.call('start_video', { name: 'BILL-8' });
+    const kept = await still.s.call('stop_video', {});
+    expect(kept.isError).toBeFalsy();
+    expect(said(kept)).toContain('never changes');
+    expect(fs.existsSync(path.join(still.files, 'BILL-8.webm'))).toBe(true);
+    still.done();
   });
 
   it('keeps a video still recording when the run ends', async () => {
