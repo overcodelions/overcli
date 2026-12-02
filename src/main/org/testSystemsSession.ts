@@ -113,6 +113,88 @@ export const MAX_VIDEO_BYTES = 150_000_000;
 export const VIDEO_SIZE = { width: 1280, height: 720 };
 const VIDEO_FPS = 15;
 
+/// A frame between keyframes this small repeats the one before it: the
+/// picture didn't change. A frame with anything new in it is larger.
+export const UNCHANGED_FRAME_BYTES = 200;
+/// A keyframe this small is one flat colour: the white frame Playwright
+/// writes when the browser sent it no picture at all, or a blank page.
+/// A real page's keyframe is several KB.
+export const BLANK_KEYFRAME_BYTES = 1500;
+/// Fewer frames than this (about two seconds) is too short to call still.
+const MIN_FRAMES_TO_JUDGE = 30;
+
+/// What a recording's frames say about it, read from the WebM itself: the
+/// keyframes' sizes and how many other frames changed the picture. Null when
+/// the file can't be read as WebM.
+export function webmFrames(buf: Buffer): { keyframes: number[]; frames: number; changed: number } | null {
+  const vint = (at: number, keepMarker: boolean): { value: number; len: number; unknown: boolean } | null => {
+    const first = buf[at];
+    if (first === undefined || first === 0) return null;
+    let len = 1;
+    while (!(first & (0x80 >> (len - 1)))) len++;
+    if (at + len > buf.length) return null;
+    let value = keepMarker ? first : first & (0xff >> len);
+    let ones = value === 0xff >> len;
+    for (let i = 1; i < len; i++) {
+      value = value * 256 + buf[at + i];
+      if (buf[at + i] !== 0xff) ones = false;
+    }
+    return { value, len, unknown: !keepMarker && ones };
+  };
+  const SEGMENT = 0x18538067;
+  const CLUSTER = 0x1f43b675;
+  const BLOCK_GROUP = 0xa0;
+  const SIMPLE_BLOCK = 0xa3;
+  const BLOCK = 0xa1;
+  const keyframes: number[] = [];
+  let frames = 0;
+  let changed = 0;
+  let seenSegment = false;
+  let pos = 0;
+  while (pos < buf.length) {
+    const id = vint(pos, true);
+    if (!id) break;
+    const size = vint(pos + id.len, false);
+    if (!size) break;
+    const body = pos + id.len + size.len;
+    // Containers are stepped into, so a size left unknown by a writer cut
+    // off midway still reads; everything else is skipped by its size.
+    if (id.value === SEGMENT || id.value === CLUSTER || id.value === BLOCK_GROUP) {
+      if (id.value === SEGMENT) seenSegment = true;
+      pos = body;
+      continue;
+    }
+    if (size.unknown) break;
+    if (id.value === SIMPLE_BLOCK || id.value === BLOCK) {
+      const track = vint(body, false);
+      if (!track) break;
+      const bytes = size.value - track.len - 3;
+      const key = id.value === SIMPLE_BLOCK && (buf[body + track.len + 2] & 0x80) !== 0;
+      if (key) keyframes.push(bytes);
+      else {
+        frames++;
+        if (bytes > UNCHANGED_FRAME_BYTES) changed++;
+      }
+    }
+    pos = body + size.value;
+  }
+  return seenSegment && keyframes.length ? { keyframes, frames: frames + keyframes.length, changed } : null;
+}
+
+/// Whether a finished recording shows anything: `blank` is one flat colour
+/// throughout (nothing to keep), `still` one picture that never changed.
+export function judgeVideo(file: string): 'blank' | 'still' | 'ok' {
+  let seen: ReturnType<typeof webmFrames>;
+  try {
+    seen = webmFrames(fs.readFileSync(file));
+  } catch {
+    return 'ok';
+  }
+  if (!seen || seen.changed > 0) return 'ok';
+  if (seen.keyframes.every((b) => b <= BLANK_KEYFRAME_BYTES)) return 'blank';
+  return seen.frames >= MIN_FRAMES_TO_JUDGE ? 'still' : 'ok';
+}
+
 /// Browsing the worker may do itself. Nothing here reads cookies or storage,
 /// runs code in the page, sets routes, uploads the server's files or shows a
 /// request's headers.
@@ -724,7 +806,17 @@ export class TestSystemsSession {
     const res = await this.callBrowser('browser_stop_video', {}).catch((err: unknown) => text(err instanceof Error ? err.message : String(err), true));
     const made = this.videoFiles(rec, res);
     if (!made.length) rec.problems.push(res.isError ? `Part ${rec.part} couldn’t be saved: ${this.scrub(res.content.map((c) => c.text ?? '').join(' '))}` : `Part ${rec.part} came out with nothing in it.`);
+    const secs = Math.max(1, Math.round((this.now() - rec.since) / 1000));
     for (const file of made) {
+      // The browser sent no picture (a hung or closed page), so all there is
+      // is a white frame: not worth keeping, and misleading if it were.
+      const seen = judgeVideo(file);
+      if (seen === 'blank') {
+        fs.rmSync(file, { force: true });
+        rec.problems.push(`Part ${rec.part} (${secs} s) recorded nothing: the browser sent no picture, so it would only have played as a white screen and wasn’t kept. The page may have hung; take screenshots as evidence instead.`);
+        continue;
+      }
+      if (seen === 'still') rec.problems.push(`Part ${rec.part} (${secs} s) shows one picture that never changes: the page may have hung while it recorded. Don’t rely on it as evidence of the steps; take screenshots too.`);
       const kept = this.keepVideo(file);
       if (typeof kept === 'string') rec.problems.push(kept);
       else rec.kept.push(kept);
