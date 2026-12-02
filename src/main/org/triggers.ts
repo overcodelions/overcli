@@ -567,6 +567,10 @@ export class TriggerService {
       let ts: string | undefined;
       let threadTs: string | undefined;
       let text = '';
+      // In a thread it already answered in, it's part of the conversation:
+      // a follow-up there is for it whatever words it uses, so `contains`
+      // (which picks which new messages to take) doesn't apply.
+      let joined = false;
       if (s.on === 'reaction') {
         if (ev.type !== 'reaction_added' || ev.reaction !== s.reaction || ev.item?.channel !== s.channel || !ev.item.ts) continue;
         channel = ev.item.channel;
@@ -584,7 +588,8 @@ export class TriggerService {
         if (ev.type !== 'message' || ev.channel !== s.channel || !ev.ts) continue;
         // A picture with no words: there's nothing here it can read yet.
         if (!(ev.text ?? '').trim()) continue;
-        if (ev.thread_ts && !(s.on === 'listen' && ((t.threads ?? []).includes(`${ev.channel}:${ev.thread_ts}`) || namesWorker(this.deps.worker(t.workerId)?.name, ev.text ?? '')))) continue;
+        joined = !!ev.thread_ts && s.on === 'listen' && (t.threads ?? []).includes(`${ev.channel}:${ev.thread_ts}`);
+        if (ev.thread_ts && !(joined || (s.on === 'listen' && namesWorker(this.deps.worker(t.workerId)?.name, ev.text ?? '')))) continue;
         const bot = this.deps.slack?.botUserId?.();
         if (bot && (ev.text ?? '').includes(`<@${bot}>`)) continue;
         channel = ev.channel;
@@ -596,12 +601,12 @@ export class TriggerService {
       // once they pause. A burst under way takes the rest whatever they say.
       if ((s.on === 'message' || s.on === 'listen') && this.deps.quietMs) {
         const k = `${t.id}:${channel}:${threadTs ?? ''}:${ev.user ?? ''}`;
-        if (!this.quiet.has(k) && s.contains && !text.toLowerCase().includes(s.contains.toLowerCase())) continue;
+        if (!joined && !this.quiet.has(k) && s.contains && !text.toLowerCase().includes(s.contains.toLowerCase())) continue;
         took = true;
         this.gather(k, t, channel!, ts!, ev.user, text, threadTs);
         continue;
       }
-      if (s.contains && !text.toLowerCase().includes(s.contains.toLowerCase())) continue;
+      if (!joined && s.contains && !text.toLowerCase().includes(s.contains.toLowerCase())) continue;
       took = true;
       const id = `${channel}:${ts}`;
       if ((t.seen ?? []).includes(id)) continue;
