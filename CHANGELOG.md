@@ -4,6 +4,14 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.4] - 2026-12-01
+
+### Changed
+- **Blank test videos aren't kept, and frozen ones are flagged (org server).** When a worker stops a test-system video, the server reads its frames. A recording the browser sent no picture for, which would only play as a white screen, is deleted, and the run is told to take screenshots instead. One picture that never changes is kept, with a warning that the page may have hung and isn't evidence of the steps. (#1384)
+
+### Fixed
+- **A Slack listen trigger hears follow-ups in its own thread.** A reply in a thread the trigger already answered in reaches the worker even without the trigger's `contains` word. New messages, and threads it never answered in, still need the word or the worker's name. (#1382)
+
 ## [0.28.3] - 2026-12-01
 
 ### Added
@@ -1657,7 +1665,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.3...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.4...HEAD
+[0.28.4]: https://github.com/overcodelions/overcli/compare/v0.28.3...v0.28.4
 [0.28.3]: https://github.com/overcodelions/overcli/compare/v0.28.2...v0.28.3
 [0.28.2]: https://github.com/overcodelions/overcli/compare/v0.28.1...v0.28.2
 [0.28.1]: https://github.com/overcodelions/overcli/compare/v0.28.0...v0.28.1
