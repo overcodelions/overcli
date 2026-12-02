@@ -35,7 +35,7 @@ export function avatarLink(style: string, seed: string): string {
 // worker's own colour behind it.
 /// New links use the newest tag. Links saved under an older one keep working:
 /// a tag never changes, and `portraitOf` and the desktop accept any `@vN`.
-const PORTRAIT_BASE = 'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v2/dist';
+const PORTRAIT_BASE = 'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v5/dist';
 
 export const PORTRAIT_GROUPS = [
   { id: 'people', label: 'People' },
@@ -76,11 +76,43 @@ export const PORTRAITS: ReadonlyArray<{ id: string; label: string; group: Portra
     ['rust-sweater', 'people', 'man, 30s, side-parted black hair, rust sweater'],
     ['sandy-undercut', 'people', 'androgynous person, 30s, sandy undercut, round glasses, slate shirt; suits a name that could be anyone'],
     ['blue-blazer', 'people', 'woman, 30s, voluminous curls, blue blazer'],
+    // Added in v5.
+    ['cobalt-top', 'people', 'person, 20s, short curly hair, cobalt top'],
+    ['coral-cardigan', 'people', 'woman, 60s, short silver hair, pearl earrings, coral cardigan'],
+    ['pine-sweater', 'people', 'woman, 30s, black bob, small hoops, dark green sweater'],
+    ['mustard-shirt', 'people', 'man, 50s, salt-and-pepper hair, glasses, grey beard, mustard shirt'],
+    ['ginger-hoodie', 'people', 'man, 30s, ginger hair and beard, charcoal hoodie'],
+    ['chambray-shirt', 'people', 'man, 20s, dark curly hair, trimmed beard, chambray shirt'],
+    ['marigold-blouse', 'people', 'woman, 30s, braided updo, gold earrings, marigold blouse'],
+    ['terracotta-tee', 'people', 'man, 30s, long dark hair tied back, terracotta tee'],
+    ['lilac-sweatshirt', 'people', 'person, 30s, short platinum hair, round glasses, lilac sweatshirt; suits a name that could be anyone'],
+    ['auburn-curls', 'people', 'woman, 30s, big auburn curls, denim shirt'],
+    ['olive-shirt-glasses', 'people', 'man, 20s, short black hair, glasses, olive shirt'],
+    ['burgundy-sweater', 'people', 'man, 60s, bald, white beard, burgundy sweater'],
+    ['teal-crewneck', 'people', 'woman, 40s, shoulder-length dark hair, teal sweater'],
+    ['grey-crop', 'people', 'woman, 50s, short grey hair, glasses, green sweater'],
+    ['royal-blue-sweater', 'people', 'man, 20s, short fade, trimmed beard, royal-blue sweater'],
+    ['plum-shirt', 'people', 'woman, 50s, blonde waves, glasses, plum shirt'],
+    ['silver-topknot', 'people', 'man, 60s, grey hair in a topknot, glasses, beard, chambray shirt'],
+    ['maroon-blazer', 'people', 'man, 30s, blonde undercut, stubble, maroon blazer'],
+    ['blue-streak', 'people', 'woman, 20s, black shaggy hair with a blue streak, leather jacket'],
+    ['emerald-blouse', 'people', 'woman, 50s, silver waves, emerald blouse'],
+    ['charcoal-overshirt', 'people', 'man, 40s, grey curls, goatee, charcoal overshirt'],
+    ['paint-flecked-jacket', 'people', 'woman, 20s, big curly hair, hoop earrings, paint-flecked ochre jacket'],
+    ['teal-work-jacket', 'people', 'person, 20s, dark hair with a violet streak, glasses, teal work jacket; suits a name that could be anyone'],
     ['blue-accents', 'cyberpunk', 'man, cyberpunk, messy black hair, earpiece, black jacket with blue trim'],
     ['magenta-streak', 'cyberpunk', 'woman, cyberpunk, dark undercut with a magenta streak'],
     ['silver-violet', 'cyberpunk', 'woman, cyberpunk, silver-violet bob'],
+    // Added in v5.
+    ['violet-bodysuit', 'cyberpunk', 'woman, cyberpunk, short twists with violet tips, violet suit with teal trim'],
+    ['clear-frames', 'cyberpunk', 'man, cyberpunk, silver hair, clear glasses, black jacket with teal trim'],
+    ['pink-streak-jacket', 'cyberpunk', 'woman, cyberpunk, dark hair with a pink streak, black tech jacket'],
     ['lavender-alien', 'aliens', 'friendly lavender alien with fin ears, no gender'],
     ['mint-alien', 'aliens', 'friendly mint-green alien with antennae, no gender'],
+    // Added in v5.
+    ['teal-glow-alien', 'aliens', 'friendly teal alien with glowing tendrils, no gender'],
+    ['amber-horned-alien', 'aliens', 'friendly amber alien with small horns, no gender'],
+    ['violet-antenna-alien', 'aliens', 'friendly lavender alien with antennae, no gender'],
   ] as const
 ).map(([id, group, look]) => ({ id, label: id.charAt(0).toUpperCase() + id.slice(1).replace(/-/g, ' '), group, look }));
 
@@ -149,7 +181,7 @@ export const SLACK_ICON_BACKGROUND = '1f2430';
 /// an icon small, and on its colour, since Slack can't draw one behind a
 /// see-through picture. Made by scripts/portrait-tints.py (`--slack`) into the
 /// avatars repo's dist/slack, and served from the tag that first has them.
-const SLACK_PORTRAIT_BASE = 'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v4/dist/slack';
+const SLACK_PORTRAIT_BASE = 'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v5/dist/slack';
 
 /// A picture as Slack should fetch it: Slack shows a see-through picture on
 /// white, so a portrait goes as its Slack copy and a DiceBear one is asked

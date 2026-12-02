@@ -19,7 +19,7 @@ describe('portrait colours', () => {
 
   it('sends a portrait to Slack as its face-cropped copy on its colour, and nothing else changes', () => {
     expect(slackIcon(portraitLink('white-beard'))).toBe(
-      'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v4/dist/slack/white-beard.png',
+      'https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v5/dist/slack/white-beard.png',
     );
     expect(slackIcon('https://img.acme.example/me.png')).toBe('https://img.acme.example/me.png');
   });
