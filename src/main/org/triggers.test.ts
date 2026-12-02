@@ -468,6 +468,24 @@ describe('slack triggers', () => {
       expect(h.asked).toHaveLength(2);
     });
 
+    it('hears a follow-up in a thread it answered in even when the follow-up lacks its `contains` word', async () => {
+      const h = harness({ reply: 'Self-service setup is in test.' });
+      const made = h.svc.create({ ...listen(), slack: { channel: 'C0ACMESUP', on: 'listen', contains: 'Triage' } });
+      if (!made.ok) throw new Error(made.error);
+      // A new message without the word is still not its to take.
+      expect(await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U1', ts: '7.0', text: 'where does single sign-on stand?' })).toBe(false);
+      await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U1', ts: '7.1', text: 'Triage, where does single sign-on stand?' });
+      await tick();
+      expect(h.triggers()[0].threads).toEqual(['C0ACMESUP:7.1']);
+      expect(await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U1', ts: '7.3', thread_ts: '7.1', text: 'any open PRs for it?' })).toBe(true);
+      await tick();
+      expect(h.asked).toHaveLength(2);
+      expect(h.asked[1]).toContain('any open PRs for it?');
+      // A thread it never answered in still needs the word, or its name.
+      await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U2', ts: '7.5', text: 'lunch is here' });
+      expect(await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U2', ts: '7.6', thread_ts: '7.5', text: 'thanks!' })).toBe(false);
+    });
+
     it('posts the finished work in the thread too, when its first answer only said it was looking', async () => {
       const h = harness({ reply: "I'm sending one read-only code run to find where the templates live.", launched: 1 });
       const made = h.svc.create(listen());
