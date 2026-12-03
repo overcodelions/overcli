@@ -310,9 +310,11 @@ describe('the front door', () => {
     expect(h.asks).toHaveLength(1);
     expect(h.asks[0]).toMatchObject({ workerId: 'w-triage' });
     expect(h.asks[0].text).toContain('add an export button to the reports page');
-    // The card it put up while working comes down for the answer.
-    expect(h.posts).toEqual([`D0ACME@1.0: [as Triage] ${openerFor('D0ACME:1.0')}`, 'D0ACME@1.0: [as Triage] Done — the button is in.']);
-    expect(h.removed).toEqual(['status.1']);
+    // The card it put up while working becomes the answer: edited, not taken
+    // down and posted below, which made the thread jump.
+    expect(h.posts).toEqual([`D0ACME@1.0: [as Triage] ${openerFor('D0ACME:1.0')}`]);
+    expect(h.edits.at(-1)).toEqual({ ts: 'status.1', text: 'Done — the button is in.' });
+    expect(h.removed).toEqual([]);
     expect(h.routed()).toBe(0);
   });
 
@@ -701,7 +703,9 @@ describe('the front door', () => {
     const h = harness({ workers: [{ ...TRIAGE, avatarUrl: 'https://api.dicebear.com/9.x/thumbs/png?seed=abc' }, VANTAGE], reply: 'Done.' });
     await h.door.onMessage({ channel: 'D0ACME', ts: '12.0', user: 'U1', text: 'Triage fix the export', dm: true });
     await tick();
-    expect(h.posts.at(-1)).toBe('D0ACME@12.0: [as Triage https://api.dicebear.com/9.x/thumbs/png?seed=abc] Done.');
+    // The answer is the card, posted under its picture, edited.
+    expect(h.icons).toEqual(['https://api.dicebear.com/9.x/thumbs/png?seed=abc']);
+    expect(h.edits.at(-1)).toEqual({ ts: 'status.1', text: 'Done.' });
   });
 
   it("shows a handoff in the thread it came from: asked in the sender's voice after its answer, answered in the colleague's", async () => {
@@ -719,10 +723,10 @@ describe('the front door', () => {
     expect(h.posts.some((p) => p.includes('can you take this?'))).toBe(false);
     h.release();
     for (let i = 0; i < 4; i++) await tick();
-    const answer = h.posts.findIndex((p) => p.includes('Found it'));
+    // The answer is edited into the card posted first; the ask follows it.
     const asked = h.posts.findIndex((p) => p.includes('can you take this?'));
-    expect(answer).toBeGreaterThanOrEqual(0);
-    expect(asked).toBeGreaterThan(answer);
+    expect(h.edits.some((e) => e.text.includes('Found it'))).toBe(true);
+    expect(asked).toBeGreaterThan(0);
     expect(h.posts[asked]).toBe('C0ACME@14.0: [as Triage https://acme.example/triage.png] *Vantage*, can you take this?\n>Make a ticket for the CSV header bug.');
     // The colleague's answer, under its own name, and the work it started followed here.
     await h.door.referred({ ...ref, phase: 'done', reply: 'Filed ACME-77.', orchestrationId: 'orch-v', launched: true });
@@ -849,13 +853,13 @@ describe('the front door', () => {
     const whole = harness({ reply: 'x'.repeat(5000) });
     await whole.door.onMessage({ channel: 'D0ACME', ts: '7.0', user: 'U1', text: 'Vantage: compare pricing for company A', dm: true });
     await tick();
-    expect(whole.posts[1]).toContain('x'.repeat(5000));
+    expect(whole.edits.at(-1)!.text).toContain('x'.repeat(5000));
     expect(whole.uploads).toEqual([]);
     const h = harness({ reply: 'x'.repeat(12000) });
     await h.door.onMessage({ channel: 'D0ACME', ts: '7.0', user: 'U1', text: 'Vantage: compare pricing for company A', dm: true });
     await tick();
-    expect(h.posts[1].length).toBeLessThan(1400);
-    expect(h.posts[1]).toContain('The full answer is attached.');
+    expect(h.edits.at(-1)!.text.length).toBeLessThan(1400);
+    expect(h.edits.at(-1)!.text).toContain('The full answer is attached.');
     expect(h.uploads).toEqual(['compare-pricing-for-company-a.md']);
   });
 });
@@ -949,7 +953,7 @@ describe('a conversation in a thread', () => {
     });
     await h.door.onMessage({ channel: 'D0ACME', ts: '6.0', user: 'U0ACMEPAT', text: 'Vantage, make it an html report', dm: true });
     await tick();
-    expect(h.posts.at(-1)).toBe('D0ACME@6.0: [as Vantage] Built it: acme-summary.html (attached)\n*Caveat:* vendor-sourced.');
+    expect(h.edits.at(-1)!.text).toBe('Built it: acme-summary.html (attached)\n*Caveat:* vendor-sourced.');
     expect(h.uploads).toEqual(['acme-summary.html']);
   });
 
@@ -957,8 +961,18 @@ describe('a conversation in a thread', () => {
     const h = harness({ reply: 'See /etc/hosts.txt and /data/other/x.html', workerFile: () => null });
     await h.door.onMessage({ channel: 'D0ACME', ts: '7.0', user: 'U0ACMEPAT', text: 'Vantage, anything', dm: true });
     await tick();
-    expect(h.posts.at(-1)).toContain('/etc/hosts.txt');
+    expect(h.edits.at(-1)!.text).toContain('/etc/hosts.txt');
     expect(h.uploads).toEqual([]);
+  });
+
+  it('posts the answer below when the card can’t be edited into it', async () => {
+    const h = harness({ reply: 'Done.' });
+    const slack = (h.door as unknown as { deps: { slack: { update: unknown } } }).deps.slack;
+    slack.update = async () => false;
+    await h.door.onMessage({ channel: 'D0ACME', ts: '8.0', user: 'U0ACMEPAT', text: 'Vantage, anything', dm: true });
+    await tick();
+    expect(h.removed).toEqual(['status.1']);
+    expect(h.posts.at(-1)).toBe('D0ACME@8.0: [as Vantage] Done.');
   });
 });
 

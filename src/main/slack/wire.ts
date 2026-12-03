@@ -525,7 +525,9 @@ export function createOrgControl(
       update: async (channel, ts, text, blocks) => {
         const bot = configuredSlackToken('bot');
         if (!bot) return false;
-        const res = await updateMessage(bot, { channel, ts, text, blocks: blocks?.length ? blocks : [{ type: 'section', text: { type: 'mrkdwn', text } }] });
+        // A section collapses behind "Show more" unless it says to expand: the
+        // text alone, as a post sends it, never does.
+        const res = await updateMessage(bot, { channel, ts, text, blocks: blocks?.length ? blocks : [{ type: 'section', text: { type: 'mrkdwn', text }, expand: true }] });
         return res.ok;
       },
       remove: async (channel, ts) => {
@@ -927,7 +929,7 @@ export function createOrgControl(
       update: async (channel, ts, text, blocks) => {
         const token = bot();
         if (!token) return false;
-        const res = await updateMessage(token, { channel, ts, text, blocks: blocks ?? [{ type: 'section', text: { type: 'mrkdwn', text } }] });
+        const res = await updateMessage(token, { channel, ts, text, blocks: blocks ?? [{ type: 'section', text: { type: 'mrkdwn', text }, expand: true }] });
         return res.ok;
       },
       remove: async (channel, ts) => {
