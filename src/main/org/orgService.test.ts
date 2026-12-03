@@ -694,12 +694,20 @@ describe('OrgService manage', () => {
     expect(svc.restoreWorker(pat, 'mine', first.id)).toMatchObject({ ok: false });
   });
 
-  it('says whether a worker writes code, from its flows unless set', () => {
+  it('says whether a worker writes code, from its flows unless an admin sets it', () => {
+    const robin: OrgCaller = { slackUserId: 'U0ADMIN', name: 'Robin', admin: true };
     const { svc } = harness({ roster: [worker('mine', { manager: { name: 'Pat', slackUserId: PAT } })] });
     expect((svc.getWorker(pat, 'mine') as { worker: { coding?: boolean } }).worker.coding).toBeUndefined();
-    expect(svc.update(pat, 'mine', { writesCode: true })).toMatchObject({ ok: true, worker: { coding: true, writesCode: true } });
-    expect(svc.update(pat, 'mine', { writesCode: null })).toMatchObject({ ok: true });
+    // A coder escapes the model ceiling and takes the coders' tier row: its manager can't say so.
+    expect(svc.update(pat, 'mine', { writesCode: true })).toMatchObject({ ok: false, error: expect.stringMatching(/admin/) });
+    expect(svc.update(robin, 'mine', { writesCode: true })).toMatchObject({ ok: true, worker: { coding: true, writesCode: true } });
+    // Saving what it already has is no change, so its manager may.
+    expect(svc.update(pat, 'mine', { writesCode: true, budgetUSDPerMonth: 1 })).toMatchObject({ ok: true });
+    expect(svc.update(pat, 'mine', { writesCode: false })).toMatchObject({ ok: false, error: expect.stringMatching(/admin/) });
+    expect(svc.update(pat, 'mine', { writesCode: null })).toMatchObject({ ok: false, error: expect.stringMatching(/admin/) });
+    expect(svc.update(robin, 'mine', { writesCode: null })).toMatchObject({ ok: true });
     expect((svc.getWorker(pat, 'mine') as { worker: { writesCode?: boolean } }).worker.writesCode).toBeUndefined();
+    expect(svc.update(pat, 'mine', { writesCode: null })).toMatchObject({ ok: true });
   });
 
   it('lets only an admin change a worker\'s cloud role, and only to one set up', () => {
@@ -709,7 +717,7 @@ describe('OrgService manage', () => {
     expect(svc.update(robin, 'mine', { cloudRole: 'devops' })).toMatchObject({ ok: false, error: expect.stringMatching(/OVERGO_AWSWORKER_ROLE_DEVOPS/) });
     expect(svc.update(robin, 'mine', { cloudRole: 'qa' })).toMatchObject({ ok: true, worker: { cloudRole: 'QA', cloudRoles: ['default', 'QA'] } });
     // Saving the role it already has is no change, so its manager may.
-    expect(svc.update(pat, 'mine', { cloudRole: 'QA', writesCode: true })).toMatchObject({ ok: true });
+    expect(svc.update(pat, 'mine', { cloudRole: 'QA', budgetUSDPerMonth: 1 })).toMatchObject({ ok: true });
     expect(svc.update(robin, 'mine', { cloudRole: 'none' })).toMatchObject({ ok: true, worker: { cloudRole: 'none' } });
     expect(svc.update(robin, 'mine', { cloudRole: null })).toMatchObject({ ok: true });
     expect((svc.getWorker(pat, 'mine') as { worker: { cloudRole?: string } }).worker.cloudRole).toBeUndefined();

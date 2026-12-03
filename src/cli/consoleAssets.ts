@@ -8414,11 +8414,15 @@ export const CONSOLE_JS = String.raw`
                 h('option', { value: 'yes', text: 'Writes code: its own checkout and a pull request per run', selected: w.writesCode === true }),
                 h('option', { value: 'no', text: 'Only reads code: works in the repos as they are', selected: w.writesCode === false }));
               var said = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
-              sel.disabled = !w.youManage;
+              // A coder skips the model ceiling and takes the coders' tier row: an admin's call.
+              sel.disabled = !state.me.admin;
+              if (!state.me.admin) said.textContent = 'An admin sets this.';
+              var was = sel.value;
               sel.onchange = function () {
                 sel.disabled = true;
                 api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { writesCode: sel.value === '' ? null : sel.value === 'yes' } }).then(function (x) {
                   sel.disabled = false; said.textContent = ''; said.appendChild(msg(x, 'Saved. It applies from its next run.'));
+                  if (x.ok !== false) was = sel.value; else sel.value = was;
                 });
               };
               return h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, sel, said);
@@ -8426,16 +8430,18 @@ export const CONSOLE_JS = String.raw`
           planning: w.planning ? section('Conversation model', 'How it talks and decides what to do: answers, replies, and picking which flow to run. The work itself runs in its flows’ steps, each on its own model (below). Fast suits most workers; every change is on its History, to Restore.',
             (function () {
               var p = w.planning;
+              // Its choices come with this worker's own view, not the list.
+              var choices = p.choices || [];
               var TIER = { fast: 'Fast', standard: 'Standard', thinking: 'Thinking', frontier: 'Frontier' };
               var said = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
-              if (!p.choices.length) return h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: p.model + ' on ' + p.backend + '.' });
+              if (!choices.length) return h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: p.model + ' on ' + p.backend + '.' });
               // Grouped by backend, valued backend|model: picking a model on
               // another backend (Codex, for Ergo on Bedrock) moves it there.
               var keyOf = function (b, id) { return b + '|' + id; };
               var current = keyOf(p.backend, p.model);
-              var known = p.choices.some(function (c) { return keyOf(c.backend || p.backend, c.id) === current; });
+              var known = choices.some(function (c) { return keyOf(c.backend || p.backend, c.id) === current; });
               var groups = [];
-              p.choices.forEach(function (c) {
+              choices.forEach(function (c) {
                 var b = c.backend || p.backend;
                 var g = groups.filter(function (x) { return x.b === b; })[0];
                 if (!g) { g = { b: b, opts: [] }; groups.push(g); }

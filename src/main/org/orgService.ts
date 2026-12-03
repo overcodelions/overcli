@@ -295,9 +295,10 @@ export interface WorkerSummary {
   writesCode?: boolean;
   /// Above the org's model ceiling (Worker.aboveModelCeiling).
   aboveModelCeiling?: boolean;
-  /// The model it plans its work on, and the ones its backend offers to
-  /// pick from (none for a local model, typed by hand).
-  planning?: { backend: Backend; model: string; choices: Array<{ backend: Backend; id: string; tier: string; label: string }> };
+  /// The model it plans its work on, and on one worker's own view the ones
+  /// it may pick from (none for a local model, typed by hand). A list of
+  /// workers leaves the choices out.
+  planning?: { backend: Backend; model: string; choices?: Array<{ backend: Backend; id: string; tier: string; label: string }> };
   /// The org's model limit (Setup → Models), when one is set.
   modelLimit?: ModelCeiling;
   /// Its cloud role (Worker.cloudRole): absent for the default, `none`, or a name.
@@ -1689,6 +1690,9 @@ export class OrgService {
       return { kind: 'folder', name: dir.split(/[\\/]/).filter(Boolean).pop() ?? dir };
     };
     const cloudRoles = this.deps.workers.cloudRoles?.();
+    // The models a worker may plan on: read once, and only for one worker's
+    // own page (the one place they're picked), not on every list.
+    const offer = onlyId ? { healthy: this.deps.models?.healthyNow?.(), codexBedrock: this.deps.models?.codexBedrock?.() ?? false } : undefined;
     return shown
       .map((w) => {
         const manager = managerFor(roster, w.id);
@@ -1759,7 +1763,7 @@ export class OrgService {
           ...((this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w)) ? { coding: true } : {}),
           ...(w.writesCode !== undefined ? { writesCode: w.writesCode } : {}),
           ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
-          ...planningOf(w, this.deps.models?.healthyNow?.(), this.deps.models?.codexBedrock?.() ?? false),
+          ...planningOf(w, offer),
           ...(policy.workerModelCeiling ? { modelLimit: policy.workerModelCeiling } : {}),
           ...(w.cloudRole ? { cloudRole: w.cloudRole } : {}),
           ...(cloudRoles ? { cloudRoles } : {}),
@@ -4436,6 +4440,10 @@ export class OrgService {
       if (patch.heartbeatBackend !== undefined) next.heartbeatBackend = patch.heartbeatBackend;
     }
     if (patch.writesCode !== undefined) {
+      // A coder is held to no model ceiling and takes the coders' tier row:
+      // an admin says, like lifting the ceiling. Saving what it has is no change.
+      const to = patch.writesCode === null ? undefined : patch.writesCode === true;
+      if (!admin && to !== w.writesCode) return { ok: false, error: 'Only an admin can change whether a worker writes code.' };
       if (patch.writesCode === null) delete next.writesCode;
       else next.writesCode = patch.writesCode === true;
     }
@@ -10880,10 +10888,12 @@ function stepCostsOf(run: FlowRun): Array<{ stepId: string; role: string; backen
 /// move to another one (Codex, for Ergo on Bedrock). Its own backend is
 /// always listed, and is all there is until the first sign-in check lands;
 /// Ergo only where the server can reach Bedrock. One on a local Ollama model
-/// keeps it.
-function planningOf(w: Worker, healthy: Backend[] | undefined, codexBedrock: boolean, env: NodeJS.ProcessEnv = process.env): { planning?: { backend: Backend; model: string; choices: Array<{ backend: Backend; id: string; tier: string; label: string }> } } {
+/// keeps it. With no `offer` (a list of workers), just the model.
+function planningOf(w: Worker, offer: { healthy: Backend[] | undefined; codexBedrock: boolean } | undefined, env: NodeJS.ProcessEnv = process.env): Pick<WorkerSummary, 'planning'> {
   if (!w.heartbeatModel) return {};
   const backend = w.heartbeatBackend ?? 'claude';
+  if (!offer) return { planning: { backend, model: w.heartbeatModel } };
+  const { healthy, codexBedrock } = offer;
   const signedIn = new Set<Backend>(healthy ?? []);
   // Codex with no OpenAI sign-in still runs Ergo, on Bedrock: offered alone.
   const here = new Set<Backend>([backend, ...signedIn, ...(codexBedrock ? (['codex'] as Backend[]) : [])]);

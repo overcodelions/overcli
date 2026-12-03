@@ -235,6 +235,8 @@ describe('planning model, by hand', () => {
     const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
     const before = h.svc.update(pat, 'triage', {});
     expect(before.ok && before.worker.planning).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-5', choices: expect.arrayContaining([{ backend: 'claude', id: 'claude-opus-5-5', tier: 'thinking', label: 'Claude Opus 5.5' }]) });
+    // A list of workers names the model and leaves the choices to its own page.
+    expect(h.svc.listWorkers(pat).find((w) => w.id === 'triage')?.planning).toEqual({ backend: 'claude', model: 'claude-sonnet-5-5' });
     const res = h.svc.update(pat, 'triage', { heartbeatModel: 'claude-opus-5-5' });
     expect(res.ok && res.worker.planning?.model).toBe('claude-opus-5-5');
     expect(h.svc.update(pat, 'triage', { heartbeatModel: 'gpt-6.2-sol' })).toMatchObject({ ok: false, error: expect.stringContaining('isn\u2019t a claude model') });

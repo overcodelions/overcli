@@ -629,7 +629,10 @@ export function createOrgService(
       },
       healthy: async () => noteHealthy(await healthyBackends(Store.load().settings.backendPaths)),
       healthyNow: () => lastHealthy,
-      codexBedrock: () => Store.load().settings.disabledBackends?.codex !== true && codexReachesBedrock(Store.load().settings.backendPaths?.codex),
+      codexBedrock: () => {
+        const settings = Store.load().settings;
+        return settings.disabledBackends?.codex !== true && codexReachesBedrock(settings.backendPaths?.codex);
+      },
       fallback: () => {
         const s = Store.load().settings;
         return { preferredBackend: s.preferredBackend, modelDefaults: s.flowModelDefaults };
