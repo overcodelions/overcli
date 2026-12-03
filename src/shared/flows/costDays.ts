@@ -26,6 +26,15 @@ export function costDayStart(key: string): number {
   return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime();
 }
 
+/// Local midnight that ends the day `key` names (the next day's start), or
+/// NaN for a bad key. Not start + 24h: a day the clocks change on is 23 or
+/// 25 hours long.
+export function costDayEnd(key: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key);
+  if (!m) return NaN;
+  return new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]) + 1).getTime();
+}
+
 /// Add `usd` to the day `at` falls on. Mutates and returns `days`.
 export function addCostToDay(days: CostByDay | undefined, at: number, usd: number): CostByDay {
   const out = days ?? {};
@@ -43,7 +52,7 @@ export function costDaysBetween(days: CostByDay, fromMs: number, toMs = Infinity
   for (const [day, costUSD] of Object.entries(days)) {
     const at = costDayStart(day);
     if (!Number.isFinite(at) || !(costUSD > 0)) continue;
-    const end = at + 86_400_000;
+    const end = costDayEnd(day);
     if (end > fromMs && at < toMs) out.push({ day, at, costUSD });
   }
   return out.sort((a, b) => a.at - b.at);

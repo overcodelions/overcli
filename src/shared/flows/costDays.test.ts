@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { addCostToDay, costDayKey, costDayStart, costDaysBetween } from './costDays';
+import { addCostToDay, costDayEnd, costDayKey, costDayStart, costDaysBetween } from './costDays';
 
 describe('costDays', () => {
   it('buckets by local day and ignores non-positive amounts', () => {
@@ -17,5 +17,28 @@ describe('costDays', () => {
     const dec1 = new Date(2026, 11, 1).getTime();
     expect(costDaysBetween(days, dec1).map((d) => d.day)).toEqual(['2026-12-01', '2026-12-05']);
     expect(costDaysBetween(days, dec1 + 3_600_000, new Date(2026, 11, 2).getTime()).map((d) => d.day)).toEqual(['2026-12-01']);
+  });
+
+  // The host's own clock changes, if it has any: none to test where it has none.
+  const lengths = Array.from({ length: 366 }, (_, i) => costDayKey(new Date(2026, 0, 1 + i, 12).getTime()))
+    .map((day) => ({ day, ms: costDayEnd(day) - costDayStart(day) }));
+  const short = lengths.find((d) => d.ms < 86_400_000);
+  const long = lengths.find((d) => d.ms > 86_400_000);
+
+  it('ends each day at the next local midnight', () => {
+    expect(costDayEnd('2026-12-31')).toBe(costDayStart('2027-01-01'));
+    expect(costDayEnd('nope')).toBeNaN();
+  });
+
+  it.runIf(short)('leaves a short day the clocks go forward on out of the next day\u2019s window', () => {
+    const next = costDayKey(costDayEnd(short!.day));
+    const days = { [short!.day]: 1, [next]: 2 };
+    expect(costDaysBetween(days, costDayStart(next)).map((d) => d.day)).toEqual([next]);
+    expect(costDaysBetween(days, 0, costDayStart(next)).map((d) => d.day)).toEqual([short!.day]);
+  });
+
+  it.runIf(long)('keeps a long day the clocks go back on in a window that opens in its last hour', () => {
+    const lastHour = costDayEnd(long!.day) - 1_800_000;
+    expect(costDaysBetween({ [long!.day]: 1 }, lastHour).map((d) => d.day)).toEqual([long!.day]);
   });
 });
