@@ -23,6 +23,9 @@ export interface CodexAppServerParserState {
   /// notification AND `turn/completed.turn.error` — without dedupe the user
   /// sees the same banner twice per turn.
   lastErrorNotice?: { text: string; at: number };
+  /// Warnings already shown in this conversation: Codex repeats its config
+  /// warnings as each thread starts, and once says it.
+  shownNotices?: Set<string>;
   /// Previously-seen cumulative token total from `thread/tokenUsage/updated`,
   /// so the next update can be emitted as a delta (see tokenUsageDelta).
   lastTotalTokens?: { inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteInputTokens?: number };
@@ -122,18 +125,13 @@ export function parseCodexAppServerNotification(
     }
     case 'warning':
     case 'deprecationNotice':
-    case 'configWarning':
-      return {
-        events: [
-          event(
-            {
-              type: 'systemNotice',
-              text: noticeText(params) ?? method,
-            },
-            raw,
-          ),
-        ],
-      };
+    case 'configWarning': {
+      const text = noticeText(params) ?? method;
+      const shown = (state.shownNotices ??= new Set());
+      if (shown.has(text)) return { events: [] };
+      shown.add(text);
+      return { events: [event({ type: 'systemNotice', text }, raw)] };
+    }
     case 'error': {
       const text = extractErrorMessage(params) ?? 'codex app-server error';
       if (!shouldEmitErrorNotice(state, text)) return { events: [] };
@@ -230,7 +228,7 @@ function parseItemCompleted(
       next.revision += 1;
       delete state.assistantByItemId[item.id];
       return {
-        events: [assistantTextEvent(next, raw)],
+        events: [assistantTextEvent(next, raw, { commentary: item.phase === 'commentary' })],
       };
     }
     case 'reasoning': {
@@ -306,7 +304,7 @@ function parseReasoningDelta(
 function assistantTextEvent(
   state: PartialAssistantState,
   raw: string,
-  opts: { isPartial?: boolean } = {},
+  opts: { isPartial?: boolean; commentary?: boolean } = {},
 ): StreamEvent {
   return {
     id: state.eventId,
@@ -320,6 +318,7 @@ function assistantTextEvent(
         toolUses: [],
         thinking: [],
         ...(opts.isPartial ? { isPartial: true } : {}),
+        ...(opts.commentary ? { commentary: true } : {}),
       },
     },
     revision: state.revision,

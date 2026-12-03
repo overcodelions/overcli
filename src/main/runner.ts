@@ -1449,6 +1449,14 @@ export class RunnerManager {
       partial: string;
       tools: string[];
       seenToolIds: Set<string>;
+      /// Codex: the reply is the last message (see tapOneShot), not all of them.
+      lastMessageOnly?: boolean;
+      answered?: boolean;
+      /// The turn ended in error (its result said so), and the last notice it
+      /// gave, which says why: a failed turn with no reply is an error, not an
+      /// empty answer.
+      failed?: boolean;
+      lastNotice?: string;
       onProgress?: (snap: { text: string; tools: string[] }) => void;
       /// The CLI's latest reported cost for this turn (cumulative for the
       /// process, so the last one is the turn's), recorded when it ends.
@@ -1942,6 +1950,7 @@ export class RunnerManager {
         partial: '',
         tools: [],
         seenToolIds: new Set(),
+        ...(args.backend === 'codex' ? { lastMessageOnly: true } : {}),
         onProgress: args.onProgress,
         bump: idle.bump,
         ...(args.permit ? { permit: args.permit } : {}),
@@ -2017,8 +2026,10 @@ export class RunnerManager {
           this.respondPermission(cid, ev.kind.info.requestId, ok, undefined, 'once', ev.kind.info.toolName, ok ? undefined : waiter.refusal);
           continue;
         }
-        if (ev.kind.type === 'result' && typeof ev.kind.info.totalCostUSD === 'number') {
-          waiter.costUSD = ev.kind.info.totalCostUSD;
+        if (ev.kind.type === 'systemNotice' && ev.kind.text) waiter.lastNotice = ev.kind.text;
+        if (ev.kind.type === 'result') {
+          if (ev.kind.info.isError) waiter.failed = true;
+          if (typeof ev.kind.info.totalCostUSD === 'number') waiter.costUSD = ev.kind.info.totalCostUSD;
           continue;
         }
         if (ev.kind.type !== 'assistant' || ev.reviewer) continue;
@@ -2028,8 +2039,17 @@ export class RunnerManager {
           if (info.text) waiter.partial = info.text;
         } else if (info.text) {
           // A message finished — fold it into the final text and clear the
-          // in-progress snapshot.
-          waiter.text += info.text;
+          // in-progress snapshot. Messages are separate paragraphs.
+          // Codex narrates as it works ("I'll trace…", "Now checking…") in
+          // messages of their own and ends the turn with its answer, so its
+          // reply is the last message, the last one not marked commentary
+          // when it marks them (Ergo on Bedrock may not).
+          if (waiter.lastMessageOnly) {
+            if (!info.commentary || !waiter.answered) waiter.text = info.text;
+            if (!info.commentary) waiter.answered = true;
+          } else {
+            waiter.text = waiter.text ? `${waiter.text}\n\n${info.text}` : info.text;
+          }
           waiter.partial = '';
         }
         // Collect tool invocations (dedup by id) from partial or final
@@ -2042,7 +2062,7 @@ export class RunnerManager {
         }
       }
       waiter.onProgress?.({
-        text: (waiter.text + waiter.partial).trim(),
+        text: (waiter.lastMessageOnly ? waiter.partial || waiter.text : waiter.text + waiter.partial).trim(),
         tools: waiter.tools.slice(),
       });
     } else if (event.type === 'sessionConfigured') {
@@ -2055,7 +2075,8 @@ export class RunnerManager {
       waiter.finish({ ok: false, error: event.message });
     } else if (event.type === 'running' && event.isRunning === false) {
       waiter.settled = true;
-      waiter.finish({ ok: true, text: waiter.text, sessionId: waiter.sessionId });
+      if (waiter.failed && !(waiter.text + waiter.partial).trim()) waiter.finish({ ok: false, error: waiter.lastNotice || 'The turn failed before it answered.' });
+      else waiter.finish({ ok: true, text: waiter.text, sessionId: waiter.sessionId });
     }
     return true;
   }

@@ -31,6 +31,15 @@ describe('parseCodexAppServerNotification', () => {
     expect(completed.revision).toBeGreaterThan(delta.revision);
   });
 
+  it('marks a message Codex calls commentary', () => {
+    const say = (phase: string | null) => parse('item/completed', { item: { type: 'agentMessage', id: 'm', text: 'x', phase } }).result.events[0];
+    const narration = say('commentary');
+    const answer = say('final_answer');
+    if (narration.kind.type !== 'assistant' || answer.kind.type !== 'assistant') throw new Error();
+    expect(narration.kind.info.commentary).toBe(true);
+    expect(answer.kind.info.commentary).toBeUndefined();
+  });
+
   it('maps command execution start + complete into tool use and tool result', () => {
     const started = parse('item/started', {
       item: { type: 'commandExecution', id: 'cmd-1', command: 'ls -la' },
@@ -163,6 +172,13 @@ describe('parseCodexAppServerNotification', () => {
     const ev = parse('error', { error: { code: -32603, message: 'boom' } }).result.events[0];
     if (ev.kind.type !== 'systemNotice') throw new Error();
     expect(ev.kind.text).toBe('boom');
+  });
+
+  it('shows a config warning once per conversation, though Codex repeats it', () => {
+    const state = makeCodexAppServerParserState();
+    const warn = () => parse('configWarning', { summary: 'unknown key', path: '/tmp/config.toml', details: null }, state).result.events;
+    expect(warn()).toHaveLength(1);
+    expect(warn()).toEqual([]);
   });
 
   it('renders warning, deprecationNotice and configWarning text from their own fields', () => {

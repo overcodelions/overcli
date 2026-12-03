@@ -211,6 +211,67 @@ describe('oneShot approval prompts', () => {
   });
 });
 
+describe('oneShot reply text', () => {
+  const turnWith = (backend: 'claude' | 'codex', texts: Array<{ text: string; commentary?: boolean }>) => {
+    const manager = new RunnerManager(() => {}, () => ({ backends: {} }) as never);
+    const priv = manager as unknown as { send: () => { ok: boolean }; tapOneShot: (event: unknown) => boolean };
+    priv.send = () => ({ ok: true });
+    const turn = manager.oneShot({ backend, model: '', prompt: 'q', cwd: '/repo', conversationId: `reply-${backend}` });
+    for (const t of texts) {
+      priv.tapOneShot({ type: 'stream', conversationId: `reply-${backend}`, events: [{ kind: { type: 'assistant', info: { ...t, isPartial: false } } }] });
+    }
+    priv.tapOneShot({ type: 'running', conversationId: `reply-${backend}`, isRunning: false });
+    return turn;
+  };
+
+  // Ergo narrated its search and the reply read "…cadence.The first sweep
+  // found…" before the answer.
+  it('answers a Codex turn with its last message, not its narration', async () => {
+    await expect(turnWith('codex', [{ text: "I'll trace the flow." }, { text: 'The first sweep found it.' }, { text: 'Stats refresh hourly.' }]))
+      .resolves.toMatchObject({ ok: true, text: 'Stats refresh hourly.' });
+  });
+
+  it('keeps the Codex answer over commentary that follows it', async () => {
+    await expect(turnWith('codex', [{ text: 'Checking.', commentary: true }, { text: 'Stats refresh hourly.' }, { text: 'Done checking.', commentary: true }]))
+      .resolves.toMatchObject({ text: 'Stats refresh hourly.' });
+  });
+
+  it('falls back to Codex commentary when that is all it said', async () => {
+    await expect(turnWith('codex', [{ text: 'Checking.', commentary: true }])).resolves.toMatchObject({ text: 'Checking.' });
+  });
+
+  // A worker's turn failed (the gateway refused it) and Slack showed "Done.".
+  it('fails a turn that errored before it said anything, with the reason', async () => {
+    const manager = new RunnerManager(() => {}, () => ({ backends: {} }) as never);
+    const priv = manager as unknown as { send: () => { ok: boolean }; tapOneShot: (event: unknown) => boolean };
+    priv.send = () => ({ ok: true });
+    const turn = manager.oneShot({ backend: 'codex', model: '', prompt: 'q', cwd: '/repo', conversationId: 'failed-1' });
+    priv.tapOneShot({ type: 'stream', conversationId: 'failed-1', events: [
+      { kind: { type: 'systemNotice', text: 'unexpected status 401 Unauthorized' } },
+      { kind: { type: 'result', info: { subtype: 'failed', isError: true, durationMs: 0, totalCostUSD: 0, modelUsage: {} } } },
+    ] });
+    priv.tapOneShot({ type: 'running', conversationId: 'failed-1', isRunning: false });
+    await expect(turn).resolves.toMatchObject({ ok: false, error: 'unexpected status 401 Unauthorized' });
+  });
+
+  it('keeps what a failed turn did say', async () => {
+    const manager = new RunnerManager(() => {}, () => ({ backends: {} }) as never);
+    const priv = manager as unknown as { send: () => { ok: boolean }; tapOneShot: (event: unknown) => boolean };
+    priv.send = () => ({ ok: true });
+    const turn = manager.oneShot({ backend: 'codex', model: '', prompt: 'q', cwd: '/repo', conversationId: 'failed-2' });
+    priv.tapOneShot({ type: 'stream', conversationId: 'failed-2', events: [
+      { kind: { type: 'assistant', info: { text: 'Stats refresh hourly.', isPartial: false } } },
+      { kind: { type: 'result', info: { subtype: 'interrupted', isError: true, durationMs: 0, totalCostUSD: 0, modelUsage: {} } } },
+    ] });
+    priv.tapOneShot({ type: 'running', conversationId: 'failed-2', isRunning: false });
+    await expect(turn).resolves.toMatchObject({ ok: true, text: 'Stats refresh hourly.' });
+  });
+
+  it('keeps every message of other backends, as paragraphs', async () => {
+    await expect(turnWith('claude', [{ text: 'First.' }, { text: 'Second.' }])).resolves.toMatchObject({ text: 'First.\n\nSecond.' });
+  });
+});
+
 describe('oneShot approval prompts it may grant itself', () => {
   // A worker working out an answer reads its own tracker; nobody can approve
   // that lookup, so the turn says which requests it grants. All else: no.
