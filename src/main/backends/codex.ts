@@ -50,7 +50,9 @@ export const codexBackend: BackendSpec = {
   name: 'codex',
 
   buildArgs(args: BackendSendArgs): string[] {
-    const { sandbox, approval } = codexTransportPermissions(args.permissionMode);
+    // Held by overcli's gate hook (codexGate.ts): no sandbox of Codex's own;
+    // the hook asks overcli about each call instead.
+    const { sandbox, approval } = args.codexGated ? { sandbox: 'danger-full-access', approval: 'never' } : codexTransportPermissions(args.permissionMode);
     const a: string[] = [];
     if (args.model) a.push('-m', args.model);
     // The app-server transport has a first-class `effort` turn field. Keep

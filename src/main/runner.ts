@@ -17,6 +17,7 @@ import { bedrockRegion, ERGO_MODEL, ergoCodexRoute, isErgoModel, needsLocalGatew
 import { providerModelOverride } from './backends/providerModels';
 import { localGatewayRunning, startLocalGateway } from './bedrockGateway';
 import { codexConfiguredServers, codexMcpOverrides } from './backends/codexMcp';
+import { codexGateInstalled, codexGateVerdict, codexHookCalls } from './codexGate';
 import { host, runningUnderElectron } from './host';
 import {
   Backend,
@@ -1059,6 +1060,9 @@ interface SendArgs {
   /// Codex only, set by `oneShot`: this turn only reads. Its relayed tools
   /// show and run read-only tools alone, and no unrelayed one loads.
   readOnlyTools?: boolean;
+  /// Codex only: held by overcli's gate hook (codexGate.ts) instead of its
+  /// own sandbox. Set by the runner, never by a caller.
+  codexGated?: boolean;
   codexRolloutPaths?: string[];
   attachments?: Attachment[];
   reviewBackend?: string | null;
@@ -1156,6 +1160,8 @@ interface ActiveProcess {
   /// Every config override codex starts its thread with: the provider's and
   /// the run's MCP servers.
   codexConfig?: Record<string, unknown>;
+  /// Held by overcli's gate hook: no sandbox of Codex's own (codexGate.ts).
+  codexGated?: boolean;
   /// Claude Agent SDK client, when this conversation is on the 'sdk'
   /// transport (Settings → Labs → Experimental). Mutually
   /// exclusive with `proc`: SDK turns are driven in-process and have no
@@ -1403,6 +1409,8 @@ export class RunnerManager {
   /// the gap between the old proc exiting and the new one spawning gets
   /// its optimistic "Thinking…" strip clobbered.
   private claudeSendPending = new Set<UUID>();
+  /// A Codex run's gate-hook broker env (codexGate.ts), by conversation.
+  private codexGateEnvByConv = new Map<UUID, Record<string, string>>();
   /// Conversations whose worktree is being released (see `holdTurns`).
   private turnHolds = new Map<UUID, number>();
   /// Conversations that fell back to the SDK transport after the CLI's
@@ -2076,6 +2084,7 @@ export class RunnerManager {
       narrate: narrateFor(args),
       networkAccess: this.networkFor(args),
       turbo: args.turbo ?? false,
+      ...(args.codexGated ? { codexGated: true } : {}),
       ...resolveMcpScope(args),
     };
   }
@@ -2109,27 +2118,78 @@ export class RunnerManager {
       });
       return;
     }
-    if (decideBeforeAsking(req.toolName, req.toolInput, active.sessionAllowedTools, active.guarded) === 'allow') {
-      this.claudeBroker.resolve(req.conversationId, req.requestId, {
-        behavior: 'allow',
-        updatedInput: req.toolInput,
-      });
+    if (active.backend === 'codex') {
+      this.handleCodexGate(req, active);
+      return;
+    }
+    this.askAboutCall(req.conversationId, active, req.requestId, req.toolName, req.toolInput, (approved, message) => {
+      this.claudeBroker.resolve(
+        req.conversationId,
+        req.requestId,
+        approved ? { behavior: 'allow', updatedInput: req.toolInput } : { behavior: 'deny', message: message ?? 'denied by user' },
+      );
+    });
+  }
+
+  /// A call Codex's gate hook asks about (codexGate.ts): mapped to the calls
+  /// overcli's rules name, decided by this run's deny, ask and allow rules
+  /// and permission mode as Claude's would be, and the rest asked about the
+  /// way Claude's are, one at a time. Any refusal refuses the call.
+  private handleCodexGate(req: ApprovalRequest, active: ActiveProcess): void {
+    const respond = (approved: boolean, message?: string): void => {
+      this.claudeBroker.resolve(req.conversationId, req.requestId, approved ? { behavior: 'allow' } : { behavior: 'deny', message: message ?? 'Refused.' });
+    };
+    const calls = codexHookCalls(req.toolName, req.toolInput, active.cwd);
+    if (calls === 'internal') return respond(true);
+    const sent = active.lastSendArgs;
+    const b = sent ? this.toBackendArgs(sent) : undefined;
+    const ctx = {
+      permissionMode: sent?.permissionMode ?? ('default' as const),
+      allowRules: b?.allowedTools,
+      denyRules: b?.disallowedTools,
+      askRules: b?.askRules,
+      cwd: active.cwd,
+      allowedDirs: active.allowedDirs,
+    };
+    const verdicts = calls.map((c) => codexGateVerdict(c, ctx));
+    const refused = verdicts.indexOf('deny');
+    if (refused >= 0) {
+      return respond(false, `Refused by policy: this run may not ${calls[refused].toolName === 'Bash' ? 'run that command' : `use ${calls[refused].toolName} there`}, and no reply can change that.`);
+    }
+    const asks = calls.filter((_, i) => verdicts[i] === 'ask');
+    const next = (i: number): void => {
+      if (i >= asks.length) return respond(true);
+      const c = asks[i];
+      this.askAboutCall(req.conversationId, active, `${req.requestId}:${i}`, c.toolName, c.input, (approved, message) =>
+        approved ? next(i + 1) : respond(false, message ?? 'Refused.'),
+      );
+    };
+    next(0);
+  }
+
+  /// The question a call overcli didn't already allow becomes: the session's
+  /// rules first, then a card (or a hidden turn's own policy, `tapOneShot`).
+  /// `decide` hears the answer.
+  private askAboutCall(
+    conversationId: UUID,
+    active: ActiveProcess,
+    requestId: string,
+    toolName: string,
+    toolInput: unknown,
+    decide: (approved: boolean, message?: string) => void,
+  ): void {
+    if (decideBeforeAsking(toolName, toolInput, active.sessionAllowedTools, active.guarded) === 'allow') {
+      decide(true);
       return;
     }
     // AskUserQuestion carries its own in-card answer UI and is not a
     // permission gate — auto-allow so the user answers once, in the card.
-    if (req.toolName === 'AskUserQuestion') {
-      this.claudeBroker.resolve(req.conversationId, req.requestId, {
-        behavior: 'allow',
-        updatedInput: req.toolInput,
-      });
+    if (toolName === 'AskUserQuestion') {
+      decide(true);
       return;
     }
-    if (this.allowedForRestOfTurn(active, req.toolName, req.toolInput)) {
-      this.claudeBroker.resolve(req.conversationId, req.requestId, {
-        behavior: 'allow',
-        updatedInput: req.toolInput,
-      });
+    if (this.allowedForRestOfTurn(active, toolName, toolInput)) {
+      decide(true);
       return;
     }
     // ExitPlanMode is a real gate: allowing it tells Claude the plan is
@@ -2137,39 +2197,29 @@ export class RunnerManager {
     // Do NOT auto-allow — fall through to the pending-permission path so
     // the plan card's Approve/Deny drives the decision (allow → implement,
     // deny → keep planning). Auto-allowing here silently defeated plan mode.
-    active.pendingPermissions.set(req.requestId, (approved: boolean, message?: string) => {
-      this.claudeBroker.resolve(
-        req.conversationId,
-        req.requestId,
-        approved
-          ? { behavior: 'allow', updatedInput: req.toolInput }
-          : { behavior: 'deny', message: message ?? 'denied by user' },
-      );
-    });
-    const toolInputStr =
-      typeof req.toolInput === 'string' ? req.toolInput : JSON.stringify(req.toolInput, null, 2);
-    const requestedPath = extractRequestedPath(req.toolName, req.toolInput);
-    const outsideAllowedDirs =
-      !!requestedPath && !isInsideAllowedDirs(requestedPath, active.cwd, active.allowedDirs);
+    active.pendingPermissions.set(requestId, (approved: boolean, message?: string) => decide(approved, message));
+    const toolInputStr = typeof toolInput === 'string' ? toolInput : JSON.stringify(toolInput, null, 2);
+    const requestedPath = extractRequestedPath(toolName, toolInput);
+    const outsideAllowedDirs = !!requestedPath && !isInsideAllowedDirs(requestedPath, active.cwd, active.allowedDirs);
     this.emit({
       type: 'stream',
-      conversationId: req.conversationId,
+      conversationId,
       events: [
         {
           id: randomUUID(),
           timestamp: Date.now(),
-          raw: JSON.stringify({ toolName: req.toolName, toolInput: req.toolInput }),
+          raw: JSON.stringify({ toolName, toolInput }),
           kind: {
             type: 'permissionRequest',
             info: {
-              backend: 'claude',
-              requestId: req.requestId,
-              toolName: req.toolName,
+              backend: active.backend === 'codex' ? 'codex' : 'claude',
+              requestId,
+              toolName,
               description: '',
               toolInput: toolInputStr,
               requestedPath: requestedPath ?? undefined,
               outsideAllowedDirs: outsideAllowedDirs || undefined,
-              ...this.permissionHints(active, req.toolName, req.toolInput),
+              ...this.permissionHints(active, toolName, toolInput),
             },
           },
           revision: 0,
@@ -2197,6 +2247,7 @@ export class RunnerManager {
   /// MCP permission broker session. Idempotent when the existing proc's
   /// launch parameters still match.
   private async prepareClaudeBroker(args: SendArgs): Promise<void> {
+    if (args.backend === 'codex') return this.prepareCodexGate(args);
     if (args.backend !== 'claude') return;
     const convId = args.conversationId;
     const existing = this.procs.get(convId);
@@ -2234,6 +2285,20 @@ export class RunnerManager {
     );
     this.claudeMcpByConv.set(convId, configPath);
     this.claudeBrokerEnvByConv.set(convId, launchEnv);
+  }
+
+  /// A Codex run on a host with overcli's gate hook: registered with the
+  /// permission broker its hook asks (codexGate.ts), once per conversation,
+  /// so a resident process keeps the token it was started with.
+  private async prepareCodexGate(args: SendArgs): Promise<void> {
+    if (!codexGateInstalled() || this.codexGateEnvByConv.has(args.conversationId)) return;
+    const { launchEnv } = await this.claudeBroker.registerHookSession(args.conversationId);
+    this.codexGateEnvByConv.set(args.conversationId, { ...launchEnv, OVERCLI_CODEX_GATE: '1' });
+  }
+
+  private releaseCodexGate(conversationId: UUID): void {
+    if (!this.codexGateEnvByConv.delete(conversationId)) return;
+    this.claudeBroker.unregisterSession(conversationId);
   }
 
   /// Drive a Claude turn through @anthropic-ai/claude-agent-sdk instead of
@@ -2592,10 +2657,11 @@ export class RunnerManager {
       return this.sendClaudeSdk(args, { userEventAlreadyEmitted });
     }
 
-    if (args.backend === 'claude') {
+    if (args.backend === 'claude' || (args.backend === 'codex' && codexGateInstalled())) {
       // Claude needs an MCP permission-prompt server registered before the
       // subprocess starts so `--permission-prompt-tool` has something to
       // call. Do that async, then hand off to the standard subprocess path.
+      // Codex held by overcli's gate hook needs the same broker, for its hook.
       this.claudeSendPending.add(args.conversationId);
       void (async () => {
         try {
@@ -2605,7 +2671,7 @@ export class RunnerManager {
           this.emit({
             type: 'error',
             conversationId: args.conversationId,
-            message: `Failed to set up Claude permission broker: ${(err as Error).message}`,
+            message: `Failed to set up the permission broker: ${(err as Error).message}`,
           });
           this.emit({ type: 'running', conversationId: args.conversationId, isRunning: false });
           return;
@@ -2977,6 +3043,8 @@ export class RunnerManager {
     }
     // A Codex or Gemini chat's relay key (overgo) goes with the chat.
     if (active.backend !== 'claude' && !opts.respawning) releaseRunTools(conversationId);
+    // And a Codex chat's gate-hook registration (codexGate.ts).
+    if (active.backend === 'codex' && !opts.respawning) this.releaseCodexGate(conversationId);
     if (shouldReleaseClaudeBroker({ backend: active.backend, respawning: opts.respawning ?? false })) {
       this.claudeBroker.unregisterSession(conversationId);
       this.claudeMcpByConv.delete(conversationId);
@@ -4351,17 +4419,27 @@ export class RunnerManager {
       env.npm_config_cache = path.join(scratch, 'npm');
       env.UV_CACHE_DIR = path.join(scratch, 'uv');
     }
-    const codexPerms = args.backend === 'codex' ? codexTransportPermissions(args.permissionMode) : null;
+    // Held by overcli's gate hook (codexGate.ts): Codex runs without its own
+    // sandbox and its hook asks the broker about each call.
+    const codexGate = args.backend === 'codex' ? this.codexGateEnvByConv.get(args.conversationId) : undefined;
+    if (codexGate) Object.assign(env, codexGate);
+    const codexPerms = args.backend === 'codex'
+      ? (codexGate ? { sandbox: 'danger-full-access', approval: 'never' } : codexTransportPermissions(args.permissionMode))
+      : null;
     const codexRoute = args.backend === 'codex' ? this.codexRouteFor(args.model, env) : undefined;
     if (codexRoute) Object.assign(env, codexRoute.env);
     const codexMcp = args.backend === 'codex' ? codexMcpConfig(args, env) : undefined;
-    const codexConfig = codexRoute || codexMcp ? { ...(codexRoute?.config ?? {}), ...(codexMcp ?? {}) } : undefined;
+    // Web search is Codex's own, and no hook sees it: off unless the run may.
+    const noWebSearch = !!codexGate && !!args.enabledTools && !args.enabledTools.includes('WebSearch');
+    const codexConfig = codexRoute || codexMcp || noWebSearch
+      ? { ...(codexRoute?.config ?? {}), ...(codexMcp ?? {}), ...(noWebSearch ? { web_search: 'disabled' } : {}) }
+      : undefined;
     const codexMode: 'exec' | 'app-server' | undefined =
       args.backend === 'codex' ? this.pickCodexMode(binary, env) : undefined;
     if (args.backend === 'codex' && codexMode === 'app-server' && codexPerms) {
-      return this.spawnCodexAppServer(args, binary, env, codexPerms, codexRoute, codexConfig);
+      return this.spawnCodexAppServer(args, binary, env, codexPerms, codexRoute, codexConfig, !!codexGate);
     }
-    const spawnArgs = this.buildArgs(codexRoute ? { ...args, model: codexRoute.model } : args, codexMode, codexConfig);
+    const spawnArgs = this.buildArgs({ ...(codexRoute ? { ...args, model: codexRoute.model } : args), ...(codexGate ? { codexGated: true } : {}) }, codexMode, codexConfig);
     // An empty model means `buildArgs` drops `--model` and the CLI silently
     // picks its own default — the user ends up on a model they didn't choose
     // while the header still shows the one they did. Callers are expected to
@@ -4643,6 +4721,7 @@ export class RunnerManager {
       this.claudeBrokerEnvByConv.delete(conversationId);
       releaseRunTools(conversationId);
     }
+    if (active.backend === 'codex' && isCurrent) this.releaseCodexGate(conversationId);
     const skipRunningFalse = shouldSkipIdleOnClose({
       isCurrent,
       backend: active.backend,
@@ -5018,6 +5097,7 @@ export class RunnerManager {
     codexPerms: { sandbox: string; approval: string },
     codexRoute?: ErgoCodexRoute,
     codexConfig?: Record<string, unknown>,
+    codexGated = false,
   ): ActiveProcess {
     const client = new CodexAppServerClient({
       binary,
@@ -5044,6 +5124,7 @@ export class RunnerManager {
       codexMode: 'app-server',
       codexRoute,
       codexConfig,
+      codexGated,
       pendingPermissions: new Map(),
       pendingCodexApprovals: new Map(),
       pendingUserInputs: new Map(),
@@ -5096,7 +5177,8 @@ export class RunnerManager {
     args: SendArgs,
   ): Promise<void> {
     try {
-      const transport = codexTransportPermissions(args.permissionMode);
+      // Held by overcli's gate hook: no sandbox of Codex's own (codexGate.ts).
+      const transport = active.codexGated ? { sandbox: 'danger-full-access', approval: 'never' } : codexTransportPermissions(args.permissionMode);
       // The app-server transport bypasses `buildEnvelope`, so the batching
       // directive has to be prepended here too or it would apply on the
       // exec transport only.

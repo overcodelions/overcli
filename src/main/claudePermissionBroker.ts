@@ -37,6 +37,13 @@ export class ClaudePermissionBroker {
   private ready: Promise<void> | null = null;
   private sessionsByToken = new Map<string, Session>();
   private sessionsByConvId = new Map<UUID, Session>();
+  /// The connection each pending request came in on, by conversation and
+  /// request id. Claude's helper keeps one connection per session, but a
+  /// Codex run's gate hook (codexGate.ts) opens one per call, and Codex makes
+  /// calls in parallel: an answer must go back on the connection that asked,
+  /// not the session's newest, or the asking hook waits for an answer that
+  /// went to another and times out.
+  private requestSockets = new Map<string, net.Socket>();
   private handler: Handler;
 
   constructor(handler: Handler) {
@@ -100,6 +107,19 @@ export class ClaudePermissionBroker {
     return { configPath, token, launchEnv: { OVERCLI_PERM_PORT: String(port), OVERCLI_PERM_TOKEN: token, OVERCLI_PERM_CONV: conversationId } };
   }
 
+  /// Register a Codex run held by overcli's gate hook (codexGate.ts): the
+  /// hook connects with this env, like Claude's helper, and asks about each
+  /// call. No MCP config: Codex asks through its hook, not a tool.
+  async registerHookSession(conversationId: UUID): Promise<{ token: string; launchEnv: Record<string, string> }> {
+    const port = await this.start();
+    this.unregisterSession(conversationId);
+    const token = randomBytes(24).toString('hex');
+    const session: Session = { conversationId, token, configPath: '' };
+    this.sessionsByToken.set(token, session);
+    this.sessionsByConvId.set(conversationId, session);
+    return { token, launchEnv: { OVERCLI_PERM_PORT: String(port), OVERCLI_PERM_TOKEN: token, OVERCLI_PERM_CONV: conversationId } };
+  }
+
   unregisterSession(conversationId: UUID): void {
     const s = this.sessionsByConvId.get(conversationId);
     if (!s) return;
@@ -108,17 +128,23 @@ export class ClaudePermissionBroker {
     try {
       s.socket?.end();
     } catch {}
-    try {
-      fs.unlinkSync(s.configPath);
-    } catch {}
+    if (s.configPath) {
+      try {
+        fs.unlinkSync(s.configPath);
+      } catch {}
+    }
   }
 
   /// Send a decision back to a helper that's awaiting it.
   resolve(conversationId: UUID, requestId: string, decision: Decision): boolean {
     const s = this.sessionsByConvId.get(conversationId);
-    if (!s?.socket || s.socket.destroyed) return false;
+    const key = `${conversationId}\n${requestId}`;
+    const asked = this.requestSockets.get(key);
+    this.requestSockets.delete(key);
+    const socket = asked && !asked.destroyed ? asked : s?.socket;
+    if (!s || !socket || socket.destroyed) return false;
     try {
-      s.socket.write(JSON.stringify({ type: 'decision', requestId, ...decision }) + '\n');
+      socket.write(JSON.stringify({ type: 'decision', requestId, ...decision }) + '\n');
       return true;
     } catch {
       return false;
@@ -159,6 +185,7 @@ export class ClaudePermissionBroker {
           continue;
         }
         if (msg.type === 'approval') {
+          this.requestSockets.set(`${authed.conversationId}\n${String(msg.requestId ?? '')}`, sock);
           this.handler({
             conversationId: authed.conversationId,
             requestId: String(msg.requestId ?? ''),
@@ -171,6 +198,7 @@ export class ClaudePermissionBroker {
     });
     sock.on('close', () => {
       if (authed && authed.socket === sock) authed.socket = undefined;
+      for (const [key, s] of this.requestSockets) if (s === sock) this.requestSockets.delete(key);
     });
     sock.on('error', () => {});
   }

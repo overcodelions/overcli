@@ -58,6 +58,8 @@ export interface BackendSendArgs {
   /// codex: config overrides as dotted keys, passed as `-c key=value`. Set
   /// for a model served by another provider (Ergo on Bedrock, ergo.ts).
   codexConfig?: Record<string, unknown>;
+  /// codex: held by overcli's gate hook, so run without Codex's own sandbox.
+  codexGated?: boolean;
 }
 
 /// Lookups the runner exposes to a spec. Lets a spec resolve per-conv
