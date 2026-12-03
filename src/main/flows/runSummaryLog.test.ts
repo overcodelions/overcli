@@ -163,6 +163,7 @@ describe('spend by the day it was spent', () => {
     const store = await freshStore();
     store.appendRunSummary(makeRun({ id: 'old', workerId: 'w1', attempts: [{ stepId: 's', costUSD: 9, startedAt: day(2026, 11, 28), endedAt: day(2026, 12, 2) }] } as unknown as unknown as Partial<FlowRun>));
     expect(store.workerSpendSince('w1', dec1)).toBe(9);
+    expect(store.workerSpendItems('w1', dec1)).toEqual([expect.objectContaining({ id: 'old', chargedUSD: 9, wholeOnEnd: true })]);
   });
 
   it('takes the run’s own total over an attempt’s conversation total', async () => {
@@ -197,4 +198,13 @@ describe('spend by the day it was spent', () => {
     expect(fs.readFileSync(file, 'utf-8').trim().split('\n')).toHaveLength(2);
   });
 
+  it('itemises a worker’s spend, runs and turns, biggest first', async () => {
+    const store = await freshStore();
+    store.appendRunSummary(makeRun({ id: 'a', workerId: 'w1', createdAt: day(2026, 12, 1), costUSD: 2, costByDay: { '2026-12-01': 2 } } as unknown as unknown as Partial<FlowRun>));
+    store.appendRunSummary(makeRun({ id: 'b', workerId: 'w1', createdAt: day(2026, 11, 20), costUSD: 50, costByDay: { '2026-11-20': 40, '2026-12-02': 10 } } as unknown as unknown as Partial<FlowRun>));
+    store.appendRunSummary(makeRun({ id: 'c', workerId: 'w2', costUSD: 99, costByDay: { '2026-12-02': 99 } } as unknown as unknown as Partial<FlowRun>));
+    const items = store.workerSpendItems('w1', dec1);
+    expect(items.map((i) => [i.id, i.chargedUSD, i.totalUSD])).toEqual([['b', 10, 50], ['a', 2, 2]]);
+    expect(items[0].days).toEqual([{ day: '2026-12-02', costUSD: 10 }]);
+  });
 });

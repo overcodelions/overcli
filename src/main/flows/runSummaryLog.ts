@@ -242,6 +242,51 @@ export function workerRunCostsBetween(fromMs: number, toMs: number): Array<{ id:
   ).concat(workerTurnCostsBetween(fromMs, toMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, costUSD: t.costUSD, at: t.at })));
 }
 
+/// One worker's spend in [fromMs, toMs), itemised: every run line charged
+/// to it, with its whole cost beside what fell in the window and when it
+/// started and ended, and every turn outside a run. What a budget is made of,
+/// including runs whose records have since been evicted.
+export interface WorkerSpendItem {
+  kind: 'run' | 'turn';
+  id: string;
+  /// The flow's name for a run; the turn's kind for a turn.
+  name: string;
+  chargedUSD: number;
+  totalUSD: number;
+  startedAt?: number;
+  endedAt: number;
+  /// Days the charged cost fell on, for runs that kept them.
+  days?: Array<{ day: string; costUSD: number }>;
+  /// A line from before costs were kept by day: charged whole on the day it ended.
+  wholeOnEnd?: boolean;
+  parentOrchestrationId?: string;
+  model?: string;
+}
+
+export function workerSpendItems(workerId: string, fromMs: number, toMs = Infinity): WorkerSpendItem[] {
+  const runs: WorkerSpendItem[] = loadRunSummaries().flatMap((s) => {
+    if (s.workerId !== workerId) return [];
+    const chargedUSD = chargedTotal(s, fromMs, toMs);
+    if (!(chargedUSD > 0)) return [];
+    const byDay = s.costByDay && Object.keys(s.costByDay).length ? costDaysBetween(s.costByDay, fromMs, toMs) : null;
+    return [{
+      kind: 'run' as const,
+      id: s.id,
+      name: s.flowName,
+      chargedUSD,
+      totalUSD: s.costUSD,
+      ...(s.createdAt ? { startedAt: s.createdAt } : {}),
+      endedAt: s.terminalAt,
+      ...(byDay ? { days: byDay.map((d) => ({ day: d.day, costUSD: d.costUSD })) } : { wholeOnEnd: true }),
+      ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}),
+    }];
+  });
+  const turns: WorkerSpendItem[] = workerTurnCostsBetween(fromMs, toMs)
+    .filter((t) => t.workerId === workerId)
+    .map((t) => ({ kind: 'turn' as const, id: t.id, name: t.kind, chargedUSD: t.costUSD, totalUSD: t.costUSD, endedAt: t.at, model: t.model }));
+  return [...runs, ...turns].sort((a, b) => b.chargedUSD - a.chargedUSD || b.endedAt - a.endedAt);
+}
+
 function loadRunSummariesRaw(): RunSummary[] {
   const p = filePath();
   if (!fs.existsSync(p)) return [];

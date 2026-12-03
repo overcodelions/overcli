@@ -2,7 +2,7 @@
 // `overcli serve`, like the Slack bridge, so both enforce one set of rules.
 
 import { noteHealthyBackends } from '../backendsNow';
-import { workerRunCostsBetween, workerRunCostsSince } from '../flows/runSummaryLog';
+import { workerRunCostsBetween, workerRunCostsSince, workerSpendItems } from '../flows/runSummaryLog';
 import os from 'node:os';
 import { checkoutHealth, discardCheckouts, folderBytes, keptCheckouts, sweepWorktrees, volumeOf } from './worktreeSweep';
 import type { StorageReport } from './orgService';
@@ -382,6 +382,7 @@ export function createOrgService(
         return workerRunCostsSince(new Date(d.getFullYear(), d.getMonth(), 1).getTime());
       },
       runCostsBetween: (fromMs, toMs) => workerRunCostsBetween(fromMs, toMs),
+      spendItems: (workerId, fromMs, toMs) => workerSpendItems(workerId, fromMs, toMs),
       workerNames: () => workerEngine.workerNames(),
     },
     runs: {

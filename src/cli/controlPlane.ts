@@ -1473,6 +1473,15 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     { method: 'GET', path: /^\/api\/spend$/, handle: (c, _b, _p, url) => org.spendView(c, { all: url.searchParams.get('all') === '1' }) },
     {
       method: 'GET',
+      path: /^\/api\/spend\/workers\/([^/]+)$/,
+      handle: (c, _b, [id], url) => {
+        const from = Date.parse(url.searchParams.get('from') ?? '');
+        const to = Date.parse(url.searchParams.get('to') ?? '');
+        return org.workerSpend(c, decodeURIComponent(id), { ...(Number.isFinite(from) ? { from } : {}), ...(Number.isFinite(to) ? { to } : {}) });
+      },
+    },
+    {
+      method: 'GET',
       path: /^\/api\/spend\/days$/,
       handle: (c, _b, _p, url) => {
         const q = url.searchParams;

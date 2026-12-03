@@ -23,6 +23,7 @@ import { ergoReachable, isErgoModel } from '../backends/ergo';
 import { PREMIUM_MODELS, canonicalizePremiumModel, friendlyModelLabel, isSupportedPremiumModel, modelSpeed, newestInFamily, type FlowModelDefaults } from '../../shared/modelCatalog';
 import type { RunChanges } from './runChanges';
 import { ticketFlowId, ticketFlowYaml, trackerOf } from './ticketFollowUp';
+import type { WorkerSpendItem } from '../flows/runSummaryLog';
 import { flowRunTitle, resolveRunStepModel, resolveStepModel } from '../../shared/flows/schema';
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
 import { stepLabel } from './flowEdit';
@@ -943,6 +944,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     /// Runs' costs and when they finished, in [fromMs, toMs). Absent: no
     /// spend-by-day chart.
     runCostsBetween?(fromMs: number, toMs: number): DatedRunCost[];
+    /// One worker's spend in [fromMs, toMs), run by run and turn by turn
+    /// (`runSummaryLog.workerSpendItems`). Absent: no itemised spend.
+    spendItems?(workerId: UUID, fromMs: number, toMs?: number): WorkerSpendItem[];
     workerNames(): string[];
   };
   runs: {
@@ -2457,6 +2461,51 @@ export class OrgService {
       bySource,
       days,
       workers: shown.map((w) => ({ id: w.id, name: w.name })).sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  }
+
+  /// What one worker's spend this month (or from `from`) is made of: each
+  /// run charged to it with its whole cost beside what fell in the window,
+  /// when it started and ended and the days it spent on, and each turn
+  /// outside a run, biggest first. For the worker's manager and admins, the
+  /// same people its spend page shows it to. A run whose record has been
+  /// evicted still appears, by its flow's name.
+  workerSpend(caller: OrgCaller, idOrName: string, opts: { from?: number; to?: number } = {}): Result<{
+    worker: string;
+    from: number;
+    to?: number;
+    budgetUSDPerMonth: number;
+    spentThisMonthUSD: number;
+    chargedUSD: number;
+    runsUSD: number;
+    turnsUSD: number;
+    items: Array<WorkerSpendItem & { title?: string; state?: string }>;
+  }> {
+    const w = this.resolve(caller, idOrName);
+    if (!w) return { ok: false, error: NOT_FOUND };
+    const { shown, admin } = this.spendScope(caller, true);
+    if (!admin && !shown.some((x) => x.id === w.id)) return { ok: false, error: 'Only its manager and admins can see what a worker spent.' };
+    const items = this.deps.workers.spendItems;
+    if (!items) return { ok: false, error: 'Itemised spend is not available on this server.' };
+    const d = new Date(this.now());
+    const from = opts.from ?? new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const live = new Map(this.deps.runs.listRuns().map((r) => [r.id, r]));
+    const rows = items(w.id, from, opts.to).map((it) => {
+      const run = it.kind === 'run' ? live.get(it.id) : undefined;
+      return run ? { ...it, title: flowRunTitle(run), state: run.state.kind } : it;
+    });
+    const sum = (k: 'run' | 'turn') => rows.filter((r) => r.kind === k).reduce((n, r) => n + r.chargedUSD, 0);
+    return {
+      ok: true,
+      worker: w.name,
+      from,
+      ...(opts.to !== undefined ? { to: opts.to } : {}),
+      budgetUSDPerMonth: w.budgetUSDPerMonth,
+      spentThisMonthUSD: this.deps.workers.spentThisMonth().get(w.id) ?? 0,
+      chargedUSD: sum('run') + sum('turn'),
+      runsUSD: sum('run'),
+      turnsUSD: sum('turn'),
+      items: rows,
     };
   }
 

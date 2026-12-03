@@ -515,6 +515,27 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
   );
 
   tool(
+    'worker_spend',
+    {
+      description:
+        "What a worker's spend is made of, for its manager or an admin: every run charged to it this month (or from `from`), biggest first, " +
+        'with its whole cost beside what was charged to the window, when it started and ended, and the days it spent on; and each planning, ' +
+        'desk or Slack turn outside a run. Includes runs whose records are gone, by flow name. Use it when a worker\'s spend jumps or it hits its budget.',
+      inputSchema: {
+        worker: z.string().describe('Worker name or id.'),
+        from: z.string().optional().describe('ISO date or time, e.g. 2026-11-01. Default: the 1st of this month.'),
+        to: z.string().optional().describe('ISO date or time, exclusive.'),
+      },
+    },
+    async ({ worker, from, to }) => {
+      const f = from ? Date.parse(from) : NaN;
+      const t = to ? Date.parse(to) : NaN;
+      if ((from && !Number.isFinite(f)) || (to && !Number.isFinite(t))) return failure('from and to should be dates, like 2026-11-01.');
+      return out(org.workerSpend(caller, worker, { ...(from ? { from: f } : {}), ...(to ? { to: t } : {}) }));
+    },
+  );
+
+  tool(
     'get_run',
     {
       description:
@@ -912,7 +933,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
 const READ_ONLY = new Set([
   'worker_tuning', 'worker_flows', 'draft_flow_change', 'flow_trial',
   'whoami', 'list_workers', 'get_worker', 'org_chart', 'list_waiting', 'list_hires', 'today', 'list_work',
-  'list_roles', 'list_teams', 'list_team_tasks', 'find_people', 'list_runs', 'get_run', 'pr_watch', 'org_people', 'org_health', 'decision_log', 'list_proposals', 'org_rules', 'check_question', 'my_asks', 'list_tools', 'list_triggers', 'library', 'list_repos', 'list_secrets',
+  'list_roles', 'list_teams', 'list_team_tasks', 'find_people', 'list_runs', 'worker_spend', 'get_run', 'pr_watch', 'org_people', 'org_health', 'decision_log', 'list_proposals', 'org_rules', 'check_question', 'my_asks', 'list_tools', 'list_triggers', 'library', 'list_repos', 'list_secrets',
 ]);
 
 function annotationsFor(name: string): Record<string, boolean> {
