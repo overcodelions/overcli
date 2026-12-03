@@ -26,12 +26,52 @@ File edits are checked file by file; a delete counts as the `rm` it is. Codex's
 web search, which no hook sees, is off unless the run's allowlist has
 WebSearch.
 
+## Programs that take typed-in commands
+
+Codex can keep a command running and type into it later, and no hook sees
+what it types. So a command that would start a program reading commands from
+its input is refused, whatever the allowlist says, and in
+`bypassPermissions` too (what is typed in would skip the deny rules bypass
+keeps):
+
+- a shell, interpreter or database client with no script or command of its
+  own (`bash`, `python3`, `psql`), or one told to read its input (`-`, `-i`);
+- `ssh`, `telnet`, `nc`, `sudo`, `su`, `gdb`, `screen`, `tmux` and the like,
+  always;
+- `docker`, `podman`, `kubectl` or `nerdctl` with `-i`, `-t` or `--stdin`;
+- a program that runs, as commands, the lines it reads, when nothing is piped
+  or redirected into it: `xargs`, `parallel`, `awk` with `system()` or a pipe,
+  `perl` or `ruby` with `-n`/`-p`, `sed`'s `e` command, a `sh -c` script that
+  `read`s a line and runs it, `source /dev/stdin`.
+
+The same program given its own script, command or input is checked like any
+other call: `bash -c "make test"`, `python3 build.py`, `psql -f report.sql`,
+`git ls-files | xargs grep -n TODO`.
+
+## Read-only turns
+
+A worker's planning turn on Codex is held to reading. Without the gate,
+Codex's own read-only sandbox does that. With it, the gate does: such a turn
+may run only shell lines that read (the same check that lets Claude run them
+without asking), and no file edit, whatever shell entries its allowlist has.
+
+## Tool scope and credentials
+
+The deny rules a Claude run gets are the gate's too, in every permission mode:
+the calls a worker's scope refuses (a merge on a read-only GitHub scope), and
+the credential files the server keeps from every run.
+
 ## Failing closed
 
 Codex lets a call through when its hook crashes or times out (checked). So the
 hook is a small wrapper (`/opt/overcli/codex-hook`, from
 `deploy/codex/codex-hook.sh`) that refuses any call it couldn't get a clear
 answer for, well before Codex's own timeout.
+
+The wrapper waits 540 seconds (9 minutes) for an answer, then refuses. That
+includes a call waiting on a person's card: a card nobody answers in 540
+seconds is a no for that call, and the card then says so, so a late Allow
+doesn't look as if it did something.
 
 ## Elsewhere
 

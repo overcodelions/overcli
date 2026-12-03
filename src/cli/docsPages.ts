@@ -18,6 +18,7 @@ const PAGES: Array<{ slug: string; file: string; group: string }> = [
   { slug: 'managers', file: 'managers.md', group: 'Use it' },
   { slug: 'admins', file: 'admins.md', group: 'Use it' },
   { slug: 'security', file: 'security.md', group: 'Run it' },
+  { slug: 'codex-shell', file: 'codex-shell.md', group: 'Run it' },
   { slug: 'operator', file: '../README.md', group: 'Run it' },
   { slug: 'aws', file: '../aws.md', group: 'Run it' },
   { slug: 'gcp', file: '../gcp.md', group: 'Run it' },
