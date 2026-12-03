@@ -462,7 +462,7 @@ Every model turn on the server has a speed tier. Slack routing, quick answers, w
 - **Workers that write code.** Also every run no worker started, such as a person running a flow from the library.
 - **Everyone else.** Workers that only read: research, answers, digests, triage.
 
-A worker's **Writes code** setting decides which row it takes. Each tier lists only the models this server can run, from any provider signed in on it.
+A worker's **Writes code** setting decides which row it takes. Only an admin can change it: a worker that writes code also skips the model ceiling, so managers see it disabled, and a manager's change through the API is refused. Each tier lists only the models this server can run, from any provider signed in on it.
 
 - **A tier set here wins.** Every flow step, critic and worker turn at that tier runs on its model, whatever model the flow names. Each run that moves says what it changed in its log.
 - **Auto** leaves each step on the model its flow names.

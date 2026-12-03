@@ -39,14 +39,22 @@ keeps):
 - `ssh`, `telnet`, `nc`, `sudo`, `su`, `gdb`, `screen`, `tmux` and the like,
   always;
 - `docker`, `podman`, `kubectl` or `nerdctl` with `-i`, `-t` or `--stdin`;
-- a program that runs, as commands, the lines it reads, when nothing is piped
-  or redirected into it: `xargs`, `parallel`, `awk` with `system()` or a pipe,
+- a program that runs, as commands, the lines it reads, unless its input
+  comes from a file: `xargs`, `parallel`, `awk` with `system()` or a pipe,
   `perl` or `ruby` with `-n`/`-p`, `sed`'s `e` command, a `sh -c` script that
-  `read`s a line and runs it, `source /dev/stdin`.
+  `read`s a line and runs it, interpreter code given with `-c`/`-e` that runs
+  what it reads, `source /dev/stdin`.
+
+Input comes from a file when it's redirected from one (`< list.txt`, a
+here-document) or piped from a command that can't pass on what's typed
+(`git ls-files`, `cat list.txt`). A pipe from something that passes its own
+input through (`cat`, `tee`, `grep pattern`, with no file), a redirect from
+`/dev/stdin` or `/dev/tty`, and `<(…)` don't count.
 
 The same program given its own script, command or input is checked like any
 other call: `bash -c "make test"`, `python3 build.py`, `psql -f report.sql`,
-`git ls-files | xargs grep -n TODO`.
+`git ls-files | xargs grep -n TODO`. A script the check would take too long
+to read through (over 16 KB) that reads its input is refused.
 
 ## Read-only turns
 
@@ -59,7 +67,11 @@ without asking), and no file edit, whatever shell entries its allowlist has.
 
 The deny rules a Claude run gets are the gate's too, in every permission mode:
 the calls a worker's scope refuses (a merge on a read-only GitHub scope), and
-the credential files the server keeps from every run.
+the credential files the server keeps from every run. The gate checks those
+files against a file edit's path and against every path a shell command
+names (`cat ~/.codex/auth.json`, `sed -i … /data/org.json`). It's a guard,
+not a wall: a path a command builds as it runs isn't seen. Running workers
+as a user of their own (on in the compose file) is what keeps them out.
 
 ## Failing closed
 
