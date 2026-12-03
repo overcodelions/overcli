@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
-import { BedrockProxy, bedrockPath } from './bedrockProxy';
+import { BedrockProxy, bedrockPath, keyMatches } from './bedrockProxy';
 
 describe('bedrockPath', () => {
   it('lets model calls through, encoded the way the SDK signs them', () => {
@@ -118,5 +118,23 @@ describe('BedrockProxy', () => {
     } finally {
       proxy.stop();
     }
+  });
+});
+
+describe('reading the gateway key from a header', () => {
+  it('takes a Bearer key, whatever the case and spacing', () => {
+    expect(keyMatches('Bearer k1', 'k1')).toBe(true);
+    expect(keyMatches('bearer \t k1 ', 'k1')).toBe(true);
+    expect(keyMatches('Bearer k2', 'k1')).toBe(false);
+    expect(keyMatches('Bearer', 'k1')).toBe(false);
+    expect(keyMatches('Basic k1', 'k1')).toBe(false);
+    expect(keyMatches(['Bearer k1'], 'k1')).toBe(false);
+    expect(keyMatches(undefined, 'k1')).toBe(false);
+  });
+
+  it('reads a long run of whitespace at once', () => {
+    const start = Date.now();
+    expect(keyMatches(`bearer\t${'\t'.repeat(200_000)}x`, 'k1')).toBe(false);
+    expect(Date.now() - start).toBeLessThan(200);
   });
 });

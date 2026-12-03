@@ -181,9 +181,11 @@ export class BedrockProxy {
 }
 
 /// Whether an `Authorization: Bearer` header carries `key`, compared in
-/// constant time.
-function keyMatches(header: string | string[] | undefined, key: string): boolean {
-  const got = typeof header === 'string' ? /^Bearer\s+(.+)$/i.exec(header.trim())?.[1] ?? '' : '';
+/// constant time. Read without a regex: `\s+(.+)` backtracks on a long run
+/// of whitespace a caller controls.
+export function keyMatches(header: string | string[] | undefined, key: string): boolean {
+  const h = typeof header === 'string' ? header.trim() : '';
+  const got = h.slice(0, 7).toLowerCase() === 'bearer ' || h.slice(0, 7).toLowerCase() === 'bearer\t' ? h.slice(7).trim() : '';
   const a = Buffer.from(got);
   const b = Buffer.from(key);
   return a.length === b.length && timingSafeEqual(a, b);
