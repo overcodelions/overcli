@@ -1356,6 +1356,7 @@ async function codexReviewerSetup(
     const route = ergoCodexRoute(model, env, providerModelOverride(ERGO_MODEL));
     if ('error' in route) return { error: route.error };
     env = { ...env, ...route.env };
+    for (const k of route.unsetEnv ?? []) delete env[k];
     config = { ...route.config };
     runModel = route.model;
   }

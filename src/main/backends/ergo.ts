@@ -97,6 +97,9 @@ export interface ErgoCodexRoute {
   config: Record<string, string>;
   /// Added to Codex's environment.
   env: Record<string, string>;
+  /// Taken out of Codex's environment: through the gateway, the server's own
+  /// Bedrock API key, which the gateway holds and the run never needs.
+  unsetEnv?: string[];
 }
 
 /// The Codex provider that sends `model` to Bedrock, or an error that says
@@ -109,11 +112,23 @@ export function ergoCodexRoute(
   const gateway = env[GATEWAY_ENV]?.trim();
   let baseUrl: string;
   let envKey: string;
+  // Codex treats a provider it takes for Bedrock as Bedrock: it then sends
+  // AWS_BEARER_TOKEN_BEDROCK, when set, in place of `env_key` (checked with
+  // 0.173). Right when talking to Bedrock itself; through the gateway that
+  // is the server's key going where the gateway's belongs, which the gateway
+  // refuses. So the gateway gets a name of its own, and the key is unset.
+  let name = 'Amazon Bedrock';
+  const unsetEnv: string[] = [];
   const extraEnv: Record<string, string> = {};
   if (gateway && /^http:\/\/127\.0\.0\.1:\d{1,5}$/.test(gateway)) {
     baseUrl = `${gateway}/openai/v1`;
     envKey = GATEWAY_KEY_ENV;
-    extraEnv[GATEWAY_KEY_ENV] = 'signed-by-gateway';
+    name = 'overcli gateway';
+    unsetEnv.push(BEARER_ENV);
+    // The gateway's own key, which it handed the run (bedrockProxy.ts).
+    const key = env[GATEWAY_KEY_ENV]?.trim();
+    if (!key) return { error: 'The Bedrock gateway gave this run no key, so Ergo can’t use it. Restart overcli.' };
+    extraEnv[GATEWAY_KEY_ENV] = key;
   } else if (env[BEARER_ENV]?.trim()) {
     baseUrl = `https://bedrock-runtime.${bedrockRegion(env)}.amazonaws.com/openai/v1`;
     envKey = BEARER_ENV;
@@ -128,12 +143,13 @@ export function ergoCodexRoute(
     model: ergoBedrockModelId(model, env, override),
     config: {
       model_provider: PROVIDER,
-      [`${p}.name`]: 'Amazon Bedrock',
+      [`${p}.name`]: name,
       [`${p}.base_url`]: baseUrl,
       [`${p}.env_key`]: envKey,
       [`${p}.wire_api`]: 'responses',
     },
     env: extraEnv,
+    ...(unsetEnv.length ? { unsetEnv } : {}),
   };
 }
 

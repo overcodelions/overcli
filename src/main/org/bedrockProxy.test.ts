@@ -57,9 +57,14 @@ describe('BedrockProxy', () => {
     expect(proxy.gatewayEnv()).toEqual({});
     await proxy.start();
     try {
-      const base = proxy.gatewayEnv().OVERCLI_BEDROCK_GATEWAY;
+      const { OVERCLI_BEDROCK_GATEWAY: base, OVERCLI_BEDROCK_GATEWAY_KEY: gwKey } = proxy.gatewayEnv();
       expect(base).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
-      const call = () => fetch(`${base}/openai/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer placeholder-from-codex' }, body: '{"model":"global.amazon.ergo-1.0"}' });
+      expect(gwKey).toMatch(/^[0-9a-f]{48}$/);
+      const call = (auth = `Bearer ${gwKey}`) => fetch(`${base}/openai/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: auth }, body: '{"model":"global.amazon.ergo-1.0"}' });
+      // RRW-bedrock-gateway-loopback-open: only the runs it handed its key.
+      expect((await call('Bearer someone-else')).status).toBe(401);
+      expect((await call('')).status).toBe(401);
+      expect(send).not.toHaveBeenCalled();
       const signed = await call();
       expect(signed.headers.get('content-type')).toBe('text/event-stream');
       expect(await signed.text()).toBe('data: {}\n\n');
@@ -73,6 +78,29 @@ describe('BedrockProxy', () => {
       const [url, headers] = send.mock.calls[1] as unknown as [URL, Record<string, string>];
       expect(url.href).toBe('https://bedrock-runtime.us-east-2.amazonaws.com/openai/v1/responses');
       expect(headers.authorization).toBe('Bearer server-bedrock-key');
+    } finally {
+      proxy.stop();
+    }
+  });
+
+  it('answers only on its loopback address, so a rebound name can’t reach it', async () => {
+    const http = await import('node:http');
+    const send = vi.fn();
+    const proxy = new BedrockProxy({ region: 'us-east-2', signer: { sign: vi.fn() }, send, log: () => {} });
+    await proxy.start();
+    try {
+      const { OVERCLI_BEDROCK_GATEWAY: base, OVERCLI_BEDROCK_GATEWAY_KEY: gwKey } = proxy.gatewayEnv();
+      const port = Number(new URL(base).port);
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = http.request({ host: '127.0.0.1', port, path: '/openai/v1/responses', method: 'POST', headers: { host: `rebound.acme.example:${port}`, authorization: `Bearer ${gwKey}` } }, (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on('error', reject);
+        req.end('{}');
+      });
+      expect(status).toBe(403);
+      expect(send).not.toHaveBeenCalled();
     } finally {
       proxy.stop();
     }

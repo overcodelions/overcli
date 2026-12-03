@@ -38,20 +38,27 @@ describe('bedrockRegion', () => {
 });
 
 describe('ergoCodexRoute', () => {
-  it('prefers a loopback gateway, with a placeholder key codex insists on', () => {
-    const route = ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:4567', AWS_BEARER_TOKEN_BEDROCK: 'k' });
+  it('prefers a loopback gateway, with the key it handed the run', () => {
+    const route = ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:4567', OVERCLI_BEDROCK_GATEWAY_KEY: 'gw-key', AWS_BEARER_TOKEN_BEDROCK: 'k' });
     if ('error' in route) throw new Error(route.error);
     expect(route.model).toBe('global.amazon.ergo-1.0');
     expect(route.config).toEqual({
       model_provider: 'overcli-bedrock',
-      'model_providers.overcli-bedrock.name': 'Amazon Bedrock',
+      // Not "Amazon Bedrock": Codex would send AWS_BEARER_TOKEN_BEDROCK to the
+      // gateway in place of its key, and be refused.
+      'model_providers.overcli-bedrock.name': 'overcli gateway',
       'model_providers.overcli-bedrock.base_url': 'http://127.0.0.1:4567/openai/v1',
       'model_providers.overcli-bedrock.env_key': 'OVERCLI_BEDROCK_GATEWAY_KEY',
       'model_providers.overcli-bedrock.wire_api': 'responses',
     });
-    expect(route.env.OVERCLI_BEDROCK_GATEWAY_KEY).toBeTruthy();
-    // The real key never rides in the route.
+    expect(route.env.OVERCLI_BEDROCK_GATEWAY_KEY).toBe('gw-key');
+    // The real key never rides in the route, and leaves Codex's environment.
     expect(JSON.stringify(route)).not.toContain('"k"');
+    expect(route.unsetEnv).toEqual(['AWS_BEARER_TOKEN_BEDROCK']);
+  });
+
+  it('won’t use a gateway that gave the run no key', () => {
+    expect(ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:4567' })).toMatchObject({ error: expect.stringContaining('no key') });
   });
 
   it('sends straight to Bedrock with an API key and no gateway', () => {
@@ -59,7 +66,9 @@ describe('ergoCodexRoute', () => {
     if ('error' in route) throw new Error(route.error);
     expect(route.config['model_providers.overcli-bedrock.base_url']).toBe('https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1');
     expect(route.config['model_providers.overcli-bedrock.env_key']).toBe('AWS_BEARER_TOKEN_BEDROCK');
+    expect(route.config['model_providers.overcli-bedrock.name']).toBe('Amazon Bedrock');
     expect(route.env).toEqual({});
+    expect(route.unsetEnv).toBeUndefined();
   });
 
   it('ignores a gateway that is not on loopback', () => {
@@ -77,7 +86,7 @@ describe('ergoCodexRoute', () => {
 });
 
 describe('Ergo on the codex transports', () => {
-  const route = ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:4567' });
+  const route = ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:4567', OVERCLI_BEDROCK_GATEWAY_KEY: 'gw-key' });
   if ('error' in route) throw new Error(route.error);
 
   it('codex exec gets the provider as global -c flags before the subcommand', () => {

@@ -18,6 +18,7 @@
 // with the user's own profile.
 
 import http from 'node:http';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import https from 'node:https';
 import type { Readable } from 'node:stream';
 
@@ -87,6 +88,10 @@ function sendHttps(url: URL, headers: Record<string, string>, body: Buffer): Pro
 export class BedrockProxy {
   private server: http.Server | null = null;
   private port = 0;
+  /// What a Codex call through this gateway must carry: a key made fresh for
+  /// this process, so that only the runs it was handed to (gatewayEnv) can
+  /// use it, not a page or another program on this machine.
+  private readonly clientKey = randomBytes(24).toString('hex');
 
   constructor(private readonly deps: BedrockProxyDeps) {}
 
@@ -121,7 +126,7 @@ export class BedrockProxy {
   /// this proxy (backends/ergo.ts).
   gatewayEnv(): Record<string, string> {
     if (!this.server) return {};
-    return { OVERCLI_BEDROCK_GATEWAY: `http://127.0.0.1:${this.port}` };
+    return { OVERCLI_BEDROCK_GATEWAY: `http://127.0.0.1:${this.port}`, OVERCLI_BEDROCK_GATEWAY_KEY: this.clientKey };
   }
 
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
@@ -129,8 +134,15 @@ export class BedrockProxy {
       if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ message }));
     };
+    // Addressed to this gateway by its loopback address: a site a browser
+    // was sent to under another name (DNS rebinding) is refused.
+    const host = String(req.headers.host ?? '');
+    if (host !== `127.0.0.1:${this.port}` && host !== `localhost:${this.port}`) return fail(403, 'This gateway answers on its loopback address only.');
     const target = req.method === 'POST' ? bedrockPath(req.url ?? '') : null;
     if (!target) return fail(403, 'This gateway forwards Bedrock model calls only.');
+    // Codex's calls carry the key it was handed. Claude's carry none (it is
+    // told to skip Bedrock auth), and run with the same loopback only.
+    if (target.startsWith('/openai/') && !keyMatches(req.headers.authorization, this.clientKey)) return fail(401, 'This gateway needs the key overcli gave the run.');
     const chunks: Buffer[] = [];
     let size = 0;
     try {
@@ -166,4 +178,13 @@ export class BedrockProxy {
     up.body.on('error', () => res.destroy());
     res.on('close', () => up.body.destroy());
   }
+}
+
+/// Whether an `Authorization: Bearer` header carries `key`, compared in
+/// constant time.
+function keyMatches(header: string | string[] | undefined, key: string): boolean {
+  const got = typeof header === 'string' ? /^Bearer\s+(.+)$/i.exec(header.trim())?.[1] ?? '' : '';
+  const a = Buffer.from(got);
+  const b = Buffer.from(key);
+  return a.length === b.length && timingSafeEqual(a, b);
 }

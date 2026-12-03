@@ -665,15 +665,6 @@ export async function sweepSandboxScratch(
   return removed;
 }
 
-/// The allowlist as the launch should honour it. An account connector
-/// ("claude.ai Gmail") lives on the user's Claude account, not in any config
-/// file, and `--strict-mcp-config` drops every one of them — so a list that
-/// names one cannot be enforced by strict mode without removing the very
-/// server it asks for. Such a list widens to no restriction: loading servers
-/// the job does not touch costs time, losing its mailbox breaks the job.
-///
-/// Strict mode is dropped for a connector list, but config-file servers not
-/// on it are still blocked, via `--disallowedTools` — see `mcpBlockedTools`.
 /// The tools a read-only Codex turn stands in for: its sandboxed shell reads
 /// like Read/Glob/Grep/LS, and it has its own web search. Web fetches get no
 /// network in the read-only sandbox, so they come out narrower, never wider.
@@ -693,6 +684,15 @@ export function codexReadsOnly(enabledTools: string[] | undefined): boolean {
   return enabledTools.every((t) => CODEX_READ_TOOLS.has(t) || shell(t)) && enabledTools.some((t) => ['Read', 'Glob', 'Grep', 'LS'].includes(t));
 }
 
+/// The allowlist as the launch should honour it. An account connector
+/// ("claude.ai Gmail") lives on the user's Claude account, not in any config
+/// file, and `--strict-mcp-config` drops every one of them — so a list that
+/// names one cannot be enforced by strict mode without removing the very
+/// server it asks for. Such a list widens to no restriction: loading servers
+/// the job does not touch costs time, losing its mailbox breaks the job.
+///
+/// Strict mode is dropped for a connector list, but config-file servers not
+/// on it are still blocked, via `--disallowedTools` — see `mcpBlockedTools`.
 export function effectiveMcpAllowlist(list: string[] | undefined): string[] | undefined {
   if (!list) return undefined;
   return list.some(isAccountConnector) ? undefined : list;
@@ -2655,6 +2655,9 @@ export class RunnerManager {
     if (args.backend === 'codex' && isErgoModel(args.model)) {
       const waiting = this.awaitBedrockGateway(args, options);
       if (waiting) return waiting;
+      // Never on to OpenAI's provider: say what's missing instead.
+      const route = this.codexRouteFor(args.model, this.buildEnv(this.resolveBinary('codex'), 'codex', args.cwd));
+      if (route && 'error' in route) return { ok: false, error: route.error };
     }
     const convId = args.conversationId;
     if (this.turnHolds.has(convId)) {
@@ -4491,8 +4494,13 @@ export class RunnerManager {
     const codexPerms = args.backend === 'codex'
       ? (codexGate ? { sandbox: 'danger-full-access', approval: 'never' } : codexTransportPermissions(args.permissionMode))
       : null;
-    const codexRoute = args.backend === 'codex' ? this.codexRouteFor(args.model, env) : undefined;
-    if (codexRoute) Object.assign(env, codexRoute.env);
+    // `send` refused an Ergo turn with no route already.
+    const routed = args.backend === 'codex' ? this.codexRouteFor(args.model, env) : undefined;
+    const codexRoute = routed && !('error' in routed) ? routed : undefined;
+    if (codexRoute) {
+      Object.assign(env, codexRoute.env);
+      for (const k of codexRoute.unsetEnv ?? []) delete env[k];
+    }
     const codexMcp = args.backend === 'codex' ? codexMcpConfig(args, env) : undefined;
     // Web search is Codex's own, and no hook sees it: off unless the run may.
     const noWebSearch = !!codexGate && !!args.enabledTools && !args.enabledTools.includes('WebSearch');
@@ -5620,9 +5628,6 @@ export class RunnerManager {
     return args.backend === 'codex' && args.chrome === true;
   }
 
-  /// Environment for a spawned backend. `backend` is optional because the
-  /// codex/gemini call sites only want PATH resolution; naming it opts the
-  /// spawn into Claude-specific env (today: the artifact gate).
   /// Ergo runs on Bedrock. When nothing in the run's environment can carry
   /// the call (no overgo gateway, no Bedrock API key), start a local signing
   /// gateway with the user's own credentials and send again once it's up.
@@ -5655,17 +5660,19 @@ export class RunnerManager {
     return { ok: true };
   }
 
-  /// The provider codex reaches `model` through, when it isn't OpenAI's.
-  private codexRouteFor(model: string, env: NodeJS.ProcessEnv): ErgoCodexRoute | undefined {
+  /// The provider codex reaches `model` through, when it isn't OpenAI's, or
+  /// why it can't be reached: Ergo is never sent to OpenAI's provider, which
+  /// would refuse it or, worse, take it for another model.
+  private codexRouteFor(model: string, env: NodeJS.ProcessEnv): ErgoCodexRoute | { error: string } | undefined {
     if (!isErgoModel(model)) return undefined;
     const route = ergoCodexRoute(model, env, providerModelOverride(ERGO_MODEL));
-    if ('error' in route) {
-      log('warn', 'runner.ergo', route.error);
-      return undefined;
-    }
+    if ('error' in route) log('warn', 'runner.ergo', route.error);
     return route;
   }
 
+  /// Environment for a spawned backend. `backend` is optional because the
+  /// codex/gemini call sites only want PATH resolution; naming it opts the
+  /// spawn into Claude-specific env (today: the artifact gate).
   private buildEnv(binary: string, backend?: Backend, cwd?: string): NodeJS.ProcessEnv {
     const base = buildBackendEnv(stripSecrets(runEnv(withShellToolchain(process.env), cwd)), binary);
     if (backend !== 'claude') return base;
