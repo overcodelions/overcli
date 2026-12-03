@@ -4,6 +4,25 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Amazon Ergo, through Codex on Bedrock.** Amazon's open-weights model is a Codex model ("Amazon Ergo 1.0"), served by Bedrock's OpenAI-compatible API rather than OpenAI, so it needs no OpenAI sign-in. On the org server it reaches Bedrock through the server's signing gateway, so workers never hold its credentials. On the desktop it uses a Bedrock API key (`AWS_BEARER_TOKEN_BEDROCK`) or, without one, a loopback gateway that signs with your own AWS profile. The inference profile is `global` unless `OVERCLI_ERGO_PROFILE=us` or Setup > Models names another id.
+- **Two rows of tier models (org server).** Setup > Models has Fast, Standard, Thinking and Frontier for workers that write code (and runs no worker started) and for everyone else, each listing only models this server can run, from any provider. A tier set there moves every step and worker turn at it onto its model, whatever its flow names; Auto leaves flows as they are. A worker's Writes code decides its row. Earlier per-provider tier models still apply under Auto and can be cleared from the page.
+- **Move a worker's conversation model to another backend.** The picker lists every backend signed in on the server, by provider, with readable names. Its History and Restore keep the backend with the model.
+- **What a worker's spend is made of (org server).** `GET /api/spend/workers/<id>` and a read-only `worker_spend` MCP tool, for the worker's manager or an admin: every run charged to it this month (or from `from`), biggest first, with its whole cost beside what fell in the window, when it started and ended and the days it spent on, and each turn outside a run.
+
+### Changed
+- **Codex runs are checked call by call (org server image).** A managed `PreToolUse` hook in the image asks overcli about every shell command, file edit and MCP call a Codex run makes, by the same rules as other runs: the step's allowlist and deny list, its permission mode, and the per-call check or a person's card. Codex then runs without its own sandbox, which a container can't start. A call the hook can't get an answer for is refused, as is any program that would take typed-in commands (a bare shell, interpreter or database client). Codex's web search is off unless the run allows WebSearch. `OVERCLI_CODEX_GATE=off` turns it off, and Codex keeps its own sandbox. See `deploy/docs/codex-shell.md`.
+- **Codex costs count.** Codex turns on Ergo are priced per token (cache reads and writes included) and count in budgets, Spending and Reports. Other Codex models still report no dollars.
+- **The Bedrock gateway starts wherever `AWS_REGION` is set (org server),** not only when the server's own model runs on Bedrock: Codex runs on Ergo use it. It forwards model calls only. With a Bedrock API key on the server, those calls carry the key rather than the server role's signature.
+- **Each question asked over MCP gets its own conversation,** as a Slack thread does, instead of joining the worker's desk thread for the day. A follow-up carries it on.
+
+### Fixed
+- **A monthly budget counts only that month's spend.** A run keeps its cost by the day it was spent, so a run picked up again this month brings only its new cost, not last month's. A run's line in the all-time log is rewritten when it spends more after ending.
+
+### Security
+- **Codex worker runs get only their worker's MCP servers (org server).** They get the servers their worker is allowed, credential-carrying ones through the run tool relay, and none of the servers in Codex's own config files, which hold every org tool with its credentials. A Codex step that relied on a server outside its worker's list loses it.
+- **The rebound reviewer on Codex starts with no MCP servers on the org server,** and in the run's environment rather than the server's own cloud credentials.
+
 ## [0.28.4] - 2026-12-01
 
 ### Changed
