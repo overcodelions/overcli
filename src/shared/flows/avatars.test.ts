@@ -5,17 +5,17 @@ import { parseWorkerContract } from './worker';
 
 describe('portraits', () => {
   it('links each to a PNG Slack can use, pinned to a tag, with a small WebP to show', () => {
-    expect(portraitLink('ginger-beard')).toBe('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v2/dist/512/ginger-beard.png');
-    expect(portraitPreview('ginger-beard')).toBe('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v2/dist/128/ginger-beard.webp');
+    expect(portraitLink('ginger-beard')).toBe('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v5/dist/512/ginger-beard.png');
+    expect(portraitPreview('ginger-beard')).toBe('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v5/dist/128/ginger-beard.webp');
   });
 
   it('still knows a face saved under the first tag', () => {
     expect(portraitOf('https://cdn.jsdelivr.net/gh/overcodelions/overcli-avatars@v1/dist/512/ginger-beard.png')).toBe('ginger-beard');
   });
 
-  it('has thirty, each with its own id, in a known group', () => {
-    expect(PORTRAITS).toHaveLength(30);
-    expect(new Set(PORTRAITS.map((p) => p.id)).size).toBe(30);
+  it('has fifty-nine, each with its own id, in a known group', () => {
+    expect(PORTRAITS).toHaveLength(59);
+    expect(new Set(PORTRAITS.map((p) => p.id)).size).toBe(59);
     const groups = PORTRAIT_GROUPS.map((g) => g.id) as string[];
     expect(PORTRAITS.every((p) => groups.includes(p.group) && /^[a-z0-9-]+$/.test(p.id))).toBe(true);
     expect(PORTRAITS.find((p) => p.id === 'ginger-beard')?.label).toBe('Ginger beard');

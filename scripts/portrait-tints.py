@@ -150,8 +150,15 @@ def tints(paths):
             if contrast(luminance(r, g, b), head) >= MIN_CONTRAST:
                 break
             lit = min(0.86, lit + 0.03) if light_ground else max(0.18, lit - 0.03)
-        r, g, b = colorsys.hls_to_rgb(hue / 360, lit, sat)
-        out[pid] = '#%02x%02x%02x' % (round(r * 255), round(g * 255), round(b * 255))
+        # Unique: a colour already taken moves a little further from the
+        # head, one small step at a time, in id order so reruns agree.
+        for _ in range(40):
+            r, g, b = colorsys.hls_to_rgb(hue / 360, lit, sat)
+            colour = '#%02x%02x%02x' % (round(r * 255), round(g * 255), round(b * 255))
+            if colour not in out.values():
+                break
+            lit = min(0.88, lit + 0.012) if light_ground else max(0.16, lit - 0.012)
+        out[pid] = colour
     return out
 
 
