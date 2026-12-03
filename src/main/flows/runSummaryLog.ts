@@ -19,6 +19,7 @@ import { log } from '../diagnostics';
 import { flowRunOwnerPath, type FlowRun } from '../../shared/flows/schema';
 import { LANDED_ARTIFACT, pullRequestsOpened } from '../org/landBranches';
 import { workerTurnCostsBetween } from './turnCostLog';
+import { costDaysBetween, type CostByDay } from '../../shared/flows/costDays';
 
 export interface RunSummary {
   id: string;
@@ -51,6 +52,10 @@ export interface RunSummary {
   /// the run ends, so the line is written again when this changes. Absent on
   /// lines written before this field existed.
   pullRequestsOpened?: number;
+  /// `costUSD` by the local day it was spent (`FlowRun.costByDay`), so a
+  /// window counts only what was spent inside it. Absent on lines written
+  /// before this field existed: those count whole, on `terminalAt`.
+  costByDay?: CostByDay;
 }
 
 const COMPACT_BYTES = 1024 * 1024;
@@ -66,16 +71,18 @@ function filePath(): string {
   }
 }
 
-/// Each logged run id, with the pull requests its line says it opened.
-let summarizedIds: Map<string, number> | null = null;
+/// Each logged run id, with the pull requests and cost its line carries:
+/// either changing writes the line again.
+interface Logged { prs: number; costUSD: number }
+let summarizedIds: Map<string, Logged> | null = null;
 
-function ensureIndex(): Map<string, number> {
+function ensureIndex(): Map<string, Logged> {
   if (summarizedIds) return summarizedIds;
   const loaded = loadRunSummariesRaw();
   maybeCompact(loaded);
   summarizedIds = new Map();
   // Raw lines oldest first, so the last line for an id wins, as on load.
-  for (const s of loaded) summarizedIds.set(s.id, s.pullRequestsOpened ?? 0);
+  for (const s of loaded) summarizedIds.set(s.id, { prs: s.pullRequestsOpened ?? 0, costUSD: s.costUSD });
   return summarizedIds;
 }
 
@@ -113,6 +120,12 @@ export function summarizeRun(run: FlowRun): RunSummary | null {
       if (a.endedAt > terminalAt) terminalAt = a.endedAt;
     }
   }
+  // The run's own total, accrued by increment as each turn reported, is the
+  // whole-run figure (FlowRun.costUSD) and the one the runs list shows. An
+  // attempt's figure is its CONVERSATION's running total, which counts
+  // whatever that conversation spent before this run if it was resumed, so
+  // the max of those is only the fallback for runs that predate the field.
+  if (typeof run.costUSD === 'number' && run.costUSD > 0) costUSD = run.costUSD;
   return {
     id: run.id,
     flowId,
@@ -129,6 +142,7 @@ export function summarizeRun(run: FlowRun): RunSummary | null {
     ownerPath: flowRunOwnerPath(run),
     ...(run.createdAt ? { createdAt: run.createdAt } : {}),
     pullRequestsOpened: openedBy(run),
+    ...(run.costByDay && Object.keys(run.costByDay).length ? { costByDay: { ...run.costByDay } } : {}),
   };
 }
 
@@ -136,16 +150,19 @@ export function summarizeRun(run: FlowRun): RunSummary | null {
 /// the log. Callers wire this into the runs-store save path so terminal
 /// runs are captured once per id, even across restarts — and once more when
 /// its landing note arrives (after the run ended) or changes how many pull
-/// requests it opened. Load keeps the last line per id.
+/// requests it opened, or when it spends more after it ended (a follow-up
+/// in its conversation), so that cost lands on the day it was spent. Load
+/// keeps the last line per id.
 export function appendRunSummary(run: FlowRun): void {
   const ids = ensureIndex();
   const logged = ids.get(run.id);
-  if (logged !== undefined && logged === openedBy(run)) return;
+  if (logged !== undefined && logged.prs === openedBy(run) && (run.costUSD === undefined || logged.costUSD === run.costUSD)) return;
   const summary = summarizeRun(run);
   if (!summary) return;
+  if (logged !== undefined && logged.prs === summary.pullRequestsOpened && logged.costUSD === summary.costUSD) return;
   try {
     fs.appendFileSync(filePath(), JSON.stringify(summary) + '\n', 'utf-8');
-    ids.set(run.id, summary.pullRequestsOpened ?? 0);
+    ids.set(run.id, { prs: summary.pullRequestsOpened ?? 0, costUSD: summary.costUSD });
   } catch (err) {
     log('error', 'flows.appendRunSummary', `failed to append summary for ${run.id}`, err);
   }
@@ -162,15 +179,31 @@ export function loadRunSummaries(): RunSummary[] {
   return Array.from(byId.values());
 }
 
-/// Total cost of a worker's runs that reached a terminal state at or after
-/// `sinceMs` — the monthly budget rollup. Reads the same all-time log the
-/// Usage page trusts, so the number can't disagree with what the user sees
-/// there. (The shift-planner turn itself isn't in this log — one-shots don't
-/// produce a FlowRun — so the ceiling is enforced on the expensive half.)
+/// What a run's line charges to [fromMs, toMs): the days of its cost that
+/// fall in the window, or, for a line from before costs were kept by day,
+/// its whole cost when it ended inside the window.
+export function chargedBetween(s: RunSummary, fromMs: number, toMs = Infinity): Array<{ at: number; costUSD: number }> {
+  if (s.costByDay && Object.keys(s.costByDay).length) {
+    // Each day placed at its midday, clipped into the window, so a viewer a
+    // few hours either side of the server still sees it on the same date.
+    return costDaysBetween(s.costByDay, fromMs, toMs).map((d) => ({ at: Math.min(Math.max(d.at + 43_200_000, fromMs), toMs - 1), costUSD: d.costUSD }));
+  }
+  return s.terminalAt >= fromMs && s.terminalAt < toMs && s.costUSD > 0 ? [{ at: s.terminalAt, costUSD: s.costUSD }] : [];
+}
+
+function chargedTotal(s: RunSummary, fromMs: number, toMs = Infinity): number {
+  return chargedBetween(s, fromMs, toMs).reduce((sum, c) => sum + c.costUSD, 0);
+}
+
+/// What a worker's runs spent at or after `sinceMs` — the monthly budget
+/// rollup. Reads the same all-time log the Usage page trusts, so the number
+/// can't disagree with what the user sees there. A run counts only what it
+/// spent inside the window (`chargedBetween`), so last month's run picked up
+/// again this month brings only its new cost.
 export function workerSpendSince(workerId: string, sinceMs: number): number {
   let total = 0;
   for (const s of loadRunSummaries()) {
-    if (s.workerId === workerId && s.terminalAt >= sinceMs) total += s.costUSD;
+    if (s.workerId === workerId) total += chargedTotal(s, sinceMs);
   }
   for (const t of workerTurnCostsBetween(sinceMs)) if (t.workerId === workerId) total += t.costUSD;
   return total;
@@ -184,8 +217,9 @@ export function workerSpendSince(workerId: string, sinceMs: number): number {
 export function workerSpendByWorkerSince(sinceMs: number): Map<string, number> {
   const out = new Map<string, number>();
   for (const s of loadRunSummaries()) {
-    if (!s.workerId || s.terminalAt < sinceMs) continue;
-    out.set(s.workerId, (out.get(s.workerId) ?? 0) + s.costUSD);
+    if (!s.workerId) continue;
+    const charged = chargedTotal(s, sinceMs);
+    if (charged > 0) out.set(s.workerId, (out.get(s.workerId) ?? 0) + charged);
   }
   // Its planning and desk turns too (turnCostLog.ts).
   for (const t of workerTurnCostsBetween(sinceMs)) out.set(t.workerId!, (out.get(t.workerId!) ?? 0) + t.costUSD);
@@ -194,16 +228,17 @@ export function workerSpendByWorkerSince(sinceMs: number): Map<string, number> {
 
 /// Each worker run's cost since then, with what launched it.
 export function workerRunCostsSince(sinceMs: number): Array<{ id: string; workerId: string; costUSD: number; parentOrchestrationId?: string }> {
-  return loadRunSummaries().flatMap((s) =>
-    s.workerId && s.terminalAt >= sinceMs ? [{ id: s.id, workerId: s.workerId, costUSD: s.costUSD, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) }] : [],
-  ).concat(workerTurnCostsBetween(sinceMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, costUSD: t.costUSD })));
+  return loadRunSummaries().flatMap((s) => {
+    const costUSD = s.workerId ? chargedTotal(s, sinceMs) : 0;
+    return costUSD > 0 ? [{ id: s.id, workerId: s.workerId!, costUSD, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) }] : [];
+  }).concat(workerTurnCostsBetween(sinceMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, costUSD: t.costUSD })));
 }
 
-/// Each worker run's cost and when it finished, for runs that ended in
-/// [fromMs, toMs): the spend-by-day chart.
+/// Each worker run's cost and when it was spent, in [fromMs, toMs): the
+/// spend-by-day chart. A run that spent on several days gives one row a day.
 export function workerRunCostsBetween(fromMs: number, toMs: number): Array<{ id: string; workerId: string; costUSD: number; at: number; parentOrchestrationId?: string }> {
   return loadRunSummaries().flatMap((s) =>
-    s.workerId && s.terminalAt >= fromMs && s.terminalAt < toMs ? [{ id: s.id, workerId: s.workerId, costUSD: s.costUSD, at: s.terminalAt, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) }] : [],
+    s.workerId ? chargedBetween(s, fromMs, toMs).map((c) => ({ id: s.id, workerId: s.workerId!, costUSD: c.costUSD, at: c.at, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) })) : [],
   ).concat(workerTurnCostsBetween(fromMs, toMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, costUSD: t.costUSD, at: t.at })));
 }
 

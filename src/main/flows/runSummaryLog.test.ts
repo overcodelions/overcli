@@ -128,14 +128,73 @@ describe('appendRunSummary · pull requests opened', () => {
     store.appendRunSummary(makeRun({ workerId: 'w' }));
     store.appendRunSummary(makeRun({ workerId: 'w' }));
     expect(store.loadRunSummaries()).toMatchObject([{ id: 'run-1', pullRequestsOpened: 0 }]);
-    store.appendRunSummary(makeRun({ workerId: 'w', artifacts: note(2) } as Partial<FlowRun>));
-    store.appendRunSummary(makeRun({ workerId: 'w', artifacts: note(2) } as Partial<FlowRun>));
+    store.appendRunSummary(makeRun({ workerId: 'w', artifacts: note(2) } as unknown as unknown as Partial<FlowRun>));
+    store.appendRunSummary(makeRun({ workerId: 'w', artifacts: note(2) } as unknown as unknown as Partial<FlowRun>));
     expect(store.loadRunSummaries()).toMatchObject([{ id: 'run-1', pullRequestsOpened: 2, createdAt: 1 }]);
     const lines = fs.readFileSync(path.join(userDataDir, 'flow-run-summaries.jsonl'), 'utf-8').trim().split('\n');
     expect(lines).toHaveLength(2);
     // A restart reads the newest line back, so it doesn't write a third.
     const again = await freshStore();
-    again.appendRunSummary(makeRun({ workerId: 'w', artifacts: note(2) } as Partial<FlowRun>));
+    again.appendRunSummary(makeRun({ workerId: 'w', artifacts: note(2) } as unknown as unknown as Partial<FlowRun>));
     expect(fs.readFileSync(path.join(userDataDir, 'flow-run-summaries.jsonl'), 'utf-8').trim().split('\n')).toHaveLength(2);
   });
+});
+
+describe('spend by the day it was spent', () => {
+  const day = (y: number, m: number, d: number, h = 12) => new Date(y, m - 1, d, h).getTime();
+  const dec1 = new Date(2026, 11, 1).getTime();
+
+  it('charges a month only the days of a run that fall in it', async () => {
+    const store = await freshStore();
+    // Started in November, picked up again on Dec 2: $300 of it was last month's.
+    store.appendRunSummary(makeRun({
+      id: 'long', workerId: 'w1', createdAt: day(2026, 11, 28), costUSD: 305,
+      costByDay: { '2026-11-28': 300, '2026-12-02': 5 },
+      attempts: [{ stepId: 's', costUSD: 300, startedAt: day(2026, 11, 28), endedAt: day(2026, 12, 2) }],
+    } as unknown as unknown as Partial<FlowRun>));
+    expect(store.workerSpendSince('w1', dec1)).toBeCloseTo(5);
+    expect(store.workerSpendByWorkerSince(dec1).get('w1')).toBeCloseTo(5);
+    expect(store.workerRunCostsSince(dec1)).toEqual([{ id: 'long', workerId: 'w1', costUSD: 5 }]);
+    expect(store.workerRunCostsBetween(day(2026, 11, 1, 0), dec1)).toEqual([expect.objectContaining({ id: 'long', costUSD: 300 })]);
+    expect(store.workerSpendSince('w1', 0)).toBeCloseTo(305);
+  });
+
+  it('still counts a line written before days were kept whole, on the day it ended', async () => {
+    const store = await freshStore();
+    store.appendRunSummary(makeRun({ id: 'old', workerId: 'w1', attempts: [{ stepId: 's', costUSD: 9, startedAt: day(2026, 11, 28), endedAt: day(2026, 12, 2) }] } as unknown as unknown as Partial<FlowRun>));
+    expect(store.workerSpendSince('w1', dec1)).toBe(9);
+  });
+
+  it('takes the run’s own total over an attempt’s conversation total', async () => {
+    const store = await freshStore();
+    // The attempt resumed a conversation that had already spent $380 elsewhere.
+    const s = store.summarizeRun(makeRun({ costUSD: 0.4, attempts: [{ stepId: 's', costUSD: 380, startedAt: 1, endedAt: 10 }] } as unknown as unknown as Partial<FlowRun>));
+    expect(s?.costUSD).toBe(0.4);
+  });
+
+  it('writes the line again when a finished run spends more, and not otherwise', async () => {
+    const store = await freshStore();
+    const base = { workerId: 'w1', createdAt: day(2026, 11, 30), attempts: [{ stepId: 's', startedAt: day(2026, 11, 30), endedAt: day(2026, 11, 30, 13) }] };
+    store.appendRunSummary(makeRun({ ...base, costUSD: 2, costByDay: { '2026-11-30': 2 } } as unknown as unknown as Partial<FlowRun>));
+    store.appendRunSummary(makeRun({ ...base, costUSD: 2, costByDay: { '2026-11-30': 2 } } as unknown as unknown as Partial<FlowRun>));
+    store.appendRunSummary(makeRun({ ...base, costUSD: 3, costByDay: { '2026-11-30': 2, '2026-12-02': 1 } } as unknown as unknown as Partial<FlowRun>));
+    const lines = fs.readFileSync(path.join(userDataDir, 'flow-run-summaries.jsonl'), 'utf-8').trim().split('\n');
+    expect(lines).toHaveLength(2);
+    expect(store.workerSpendSince('w1', dec1)).toBe(1);
+  });
+
+  it('repairs on restart a line written under the old rule, once', async () => {
+    const file = path.join(userDataDir, 'flow-run-summaries.jsonl');
+    // The old line took a resumed conversation's whole $380 as the run's cost.
+    fs.writeFileSync(file, JSON.stringify({ id: 'run-1', flowId: 'flow-1', flowName: 'x', completed: true, turns: 1, inputTokens: 0, outputTokens: 0, costUSD: 380, wallClockMs: 9, terminalAt: day(2026, 12, 2), workerId: 'w1', pullRequestsOpened: 0 }) + '\n');
+    const store = await freshStore();
+    expect(store.workerSpendSince('w1', dec1)).toBe(380);
+    const run = makeRun({ workerId: 'w1', costUSD: 0.4, attempts: [{ stepId: 's', costUSD: 380, startedAt: day(2026, 12, 2), endedAt: day(2026, 12, 2, 13) }] } as unknown as Partial<FlowRun>);
+    store.appendRunSummary(run);
+    expect(store.workerSpendSince('w1', dec1)).toBe(0.4);
+    const again = await freshStore();
+    again.appendRunSummary(run);
+    expect(fs.readFileSync(file, 'utf-8').trim().split('\n')).toHaveLength(2);
+  });
+
 });

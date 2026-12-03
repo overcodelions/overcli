@@ -116,6 +116,7 @@ import { notifyWatch } from './watch/notify';
 // side effect. Keep it even though the symbol isn't referenced directly.
 import './watch/generic';
 import type { AdoptedWorktrees, FlowRunTeam, WatchState, WatchTickLogEntry } from '../../shared/flows/schema';
+import { addCostToDay } from '../../shared/flows/costDays';
 import { scanStepRisks } from '../../shared/flows/riskScan';
 import { hasEverydayMarker } from '../everydayProject';
 
@@ -747,6 +748,11 @@ export class FlowRuntimeImpl {
     // next step fresh — no live subprocess required.
     for (const run of loadAllRuns()) {
       if (recoverMissingWorktree(run)) saveRun(run);
+      // Bring its line in the all-time log up to date: one written under an
+      // older rule (a resumed conversation's whole total as the run's cost)
+      // is rewritten from the run itself, so budgets read right after an
+      // upgrade. A no-op for a line that already matches — an index lookup.
+      appendRunSummary(run);
       // Re-running an external step after a crash is still an external
       // effect and may duplicate a partially-completed send/push/update.
       // Restore it at the approval boundary, not under the generic one-click
@@ -2764,7 +2770,18 @@ export class FlowRuntimeImpl {
     const seen = this.lastConvCostUSD.get(convId) ?? 0;
     const delta = cumulative - seen;
     this.lastConvCostUSD.set(convId, cumulative);
-    if (delta > 0) run.costUSD = (run.costUSD ?? 0) + delta;
+    if (delta > 0) {
+      // The same dollars by the day they were spent, so a budget month
+      // counts only its own (costDays.ts). A run from before days were kept
+      // has its earlier cost put on the day it last worked first, or that
+      // cost would drop out of its month.
+      if (!run.costByDay && (run.costUSD ?? 0) > 0) {
+        const lastWorked = run.attempts.reduce((at, a) => Math.max(at, a.endedAt ?? 0), run.createdAt);
+        run.costByDay = addCostToDay(undefined, lastWorked, run.costUSD!);
+      }
+      run.costUSD = (run.costUSD ?? 0) + delta;
+      run.costByDay = addCostToDay(run.costByDay, Date.now(), delta);
+    }
     this.enforceCostCeiling(run);
   }
 
