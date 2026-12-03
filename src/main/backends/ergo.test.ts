@@ -4,7 +4,7 @@ import { codexBackend } from './codex';
 import { buildResumeRequest, buildStartRequest } from '../codex-app-server';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import type { Flow } from '../../shared/flows/schema';
-import { bedrockRegion, servedByBedrock, codexConfigFlags, ERGO_MODEL, ergoBedrockModelId, ergoCodexRoute, isErgoModel, needsLocalGateway } from './ergo';
+import { bedrockRegion, servedByBedrock, codexConfigFlags, ERGO_MODEL, ergoBedrockModelId, ergoCodexRoute, isErgoModel, needsLocalGateway, toolBatchNote, ERGO_BATCH_NOTE } from './ergo';
 
 describe('isErgoModel', () => {
   it('knows the catalog id and Bedrock ids, and nothing else', () => {
@@ -173,5 +173,15 @@ describe('what Ergo costs', () => {
     };
     expect(run('global.amazon.ergo-1.0').map((c) => +c.toFixed(6))).toEqual([1, 4]);
     expect(run('gpt-6.2-sol')).toEqual([0, 0]);
+  });
+});
+
+describe('asking Ergo to batch its tool calls', () => {
+  it('goes to an Ergo run on Codex and nothing else', () => {
+    expect(toolBatchNote('codex', 'ergo-1.0')).toBe(ERGO_BATCH_NOTE);
+    expect(toolBatchNote('codex', 'us.amazon.ergo-1-0')).toBe(ERGO_BATCH_NOTE);
+    expect(toolBatchNote('codex', 'gpt-5.5')).toBe('');
+    expect(toolBatchNote('claude', 'ergo-1.0')).toBe('');
+    expect(toolBatchNote(undefined, undefined)).toBe('');
   });
 });

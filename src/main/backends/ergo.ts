@@ -45,6 +45,20 @@ export function isErgoModel(model: string | undefined | null): boolean {
   return m === ERGO_MODEL || /^((global|us)\.)?amazon\.ergo-/.test(m);
 }
 
+/// Ergo takes one small step per tool call, and each is a round trip to
+/// Bedrock and through the Codex gate: a code question ran 128 calls in four
+/// and a half minutes. Asking it to batch its reads cuts the trips; other
+/// models get nothing.
+export const ERGO_BATCH_NOTE =
+  'Work in few, large tool calls; each call is slow. Search for several things in one command ' +
+  '(rg -n -e first -e second -e third), read the code around a match with context (rg -n -C 20) ' +
+  'rather than finding a file and then opening it, and read several files or ranges in one command. ' +
+  'Plan the searches you need, run them together, and only then look again.';
+
+export function toolBatchNote(backend: string | undefined, model: string | undefined | null): string {
+  return backend === 'codex' && isErgoModel(model) ? ERGO_BATCH_NOTE : '';
+}
+
 /// Bedrock's id for `model`. An id that already names a profile passes
 /// through, as does an org's override for it (Setup → Model ids). Otherwise
 /// `OVERCLI_ERGO_PROFILE` picks the profile: `global` (the default, and the

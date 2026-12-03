@@ -21,7 +21,7 @@
 // the sidebar but are otherwise normal Conversations that the existing
 // runner pipeline drives.
 
-import { codexReachesBedrock, servedByBedrock } from '../backends/ergo';
+import { codexReachesBedrock, servedByBedrock, toolBatchNote } from '../backends/ergo';
 import { SERVER_TOOL, roleRunNote } from '../../shared/org/roleTools';
 import { TEST_SYSTEMS_TOOL } from '../../shared/testSystems';
 import { removeRunEvidence } from './runEvidence';
@@ -4941,7 +4941,8 @@ export class FlowRuntimeImpl {
           'Ask the user (or earlier steps) for a more focused source if anything critical was lost.',
       );
     }
-    const preamble = preambleNotes.length > 0 ? `\n\nNOTE: ${preambleNotes.join(' ')}` : '';
+    const batch = toolBatchNote(stepModel.backend, stepModel.model);
+    const preamble = (preambleNotes.length > 0 ? `\n\nNOTE: ${preambleNotes.join(' ')}` : '') + (batch ? `\n\n${batch}` : '');
 
     return (
       `${buildStepPromptTitle(run, step)}` +
