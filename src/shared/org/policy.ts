@@ -117,6 +117,26 @@ export interface OrgPolicy {
   /// secrets) out of everything a worker says to people: Slack, the console's
   /// answers, notifications. On unless an admin turns it off.
   redactSecrets: boolean;
+  /// Who may see each connected repo's code, by repo name. A worker that
+  /// reads a repo answers only the people allowed on it (and its manager and
+  /// the admins): anyone else who may ask it is refused, since a worker
+  /// answers with its own access, not the asker's. A repo left out: anyone
+  /// who may ask the worker, as before.
+  repoAudiences?: Record<string, Audience>;
+  /// The org's ground rules, in every worker's prompt above its job: what no
+  /// worker here does, whoever asks. Words to a model, not a wall: the
+  /// audiences, the Slack limits and the guardrail are what hold.
+  groundRules?: string;
+  /// The most lines of code one Slack message may carry; past it, the code
+  /// is kept out and the reader is pointed at the console. Source files
+  /// posted to Slack are held to it too. 0 or absent: no limit.
+  slackCodeLines: number;
+  /// Whether overgo may post into Slack channels shared with another
+  /// organisation (Slack Connect). Off: such a post is refused.
+  externalSlackChannels: boolean;
+  /// A Bedrock guardrail every worker's Claude call carries, through the
+  /// server's Bedrock proxy (bedrockProxy.ts). Absent: none.
+  bedrockGuardrail?: BedrockGuardrail;
   /// What workers may do on the server (Setup → Workers → Permissions).
   /// Absent: what `overcli serve --allow-tool` says, as before.
   workerAccess?: WorkerAccess;
@@ -175,6 +195,18 @@ export interface OrgSso {
   required: boolean;
 }
 
+/// A guardrail made in Bedrock: its id (or ARN) and the version to apply,
+/// a number or DRAFT.
+export interface BedrockGuardrail {
+  id: string;
+  version: string;
+}
+
+/// Lines of code a Slack message may carry unless the org says otherwise:
+/// none set, no limit. An org opts in, so no server's answers change on an
+/// upgrade.
+export const DEFAULT_SLACK_CODE_LINES = 0;
+
 export const DEFAULT_ORG_POLICY: OrgPolicy = {
   roles: [],
   admins: [],
@@ -190,6 +222,8 @@ export const DEFAULT_ORG_POLICY: OrgPolicy = {
   ownDomains: [],
   openJoin: false,
   redactSecrets: true,
+  slackCodeLines: DEFAULT_SLACK_CODE_LINES,
+  externalSlackChannels: false,
   alertAtPercent: 80,
   prSavedMultiplier: 6,
   prSavedMinHours: 1,
@@ -417,6 +451,38 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
       }),
       openJoin: r.openJoin === true,
       redactSecrets: r.redactSecrets !== false,
+      ...parseRepoAudiences(r.repoAudiences, warnings),
+      ...(() => {
+        if (r.groundRules === undefined) return {};
+        if (typeof r.groundRules !== 'string') {
+          warnings.push('groundRules must be text.');
+          return {};
+        }
+        const text = r.groundRules.trim();
+        if (text.length > MAX_GROUND_RULES) warnings.push(`groundRules must be at most ${MAX_GROUND_RULES} characters.`);
+        return text ? { groundRules: text.slice(0, MAX_GROUND_RULES) } : {};
+      })(),
+      slackCodeLines: (() => {
+        const v = r.slackCodeLines;
+        if (v === undefined) return DEFAULT_SLACK_CODE_LINES;
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) {
+          warnings.push('slackCodeLines must be a whole number of lines, zero or more.');
+          return DEFAULT_SLACK_CODE_LINES;
+        }
+        return v;
+      })(),
+      externalSlackChannels: r.externalSlackChannels === true,
+      ...(() => {
+        if (r.bedrockGuardrail === undefined) return {};
+        const g = r.bedrockGuardrail && typeof r.bedrockGuardrail === 'object' && !Array.isArray(r.bedrockGuardrail) ? (r.bedrockGuardrail as Record<string, unknown>) : null;
+        const id = typeof g?.id === 'string' ? g.id.trim() : '';
+        const version = typeof g?.version === 'number' ? String(g.version) : typeof g?.version === 'string' ? g.version.trim() : '';
+        if (!GUARDRAIL_ID.test(id) || !GUARDRAIL_VERSION.test(version)) {
+          warnings.push('bedrockGuardrail needs an id (or ARN) and a version: a number or DRAFT.');
+          return {};
+        }
+        return { bedrockGuardrail: { id, version } };
+      })(),
       ...(() => {
         if (r.workerAccess === undefined) return {};
         const a = r.workerAccess && typeof r.workerAccess === 'object' && !Array.isArray(r.workerAccess) ? (r.workerAccess as Record<string, unknown>) : null;
@@ -462,6 +528,37 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
     },
     warnings,
   };
+}
+
+/// The longest the ground rules may be: they ride in every worker turn.
+export const MAX_GROUND_RULES = 4000;
+const GUARDRAIL_ID = /^(?:[a-z0-9]{1,64}|arn:aws[a-z-]*:bedrock:[a-z0-9-]+:\d+:guardrail\/[a-z0-9]{1,64})$/;
+const GUARDRAIL_VERSION = /^(?:DRAFT|[1-9]\d{0,7})$/;
+
+/// org.json's `repoAudiences`: repo name → who may see its code.
+function parseRepoAudiences(raw: unknown, warnings: string[]): { repoAudiences?: Record<string, Audience> } {
+  if (raw === undefined) return {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    warnings.push('repoAudiences must map repo names to who may see them.');
+    return {};
+  }
+  const out: Record<string, Audience> = {};
+  for (const [repo, v] of Object.entries(raw as Record<string, unknown>)) {
+    const parsed = parseAudience(v);
+    if (!/^[\w.-]{1,100}$/.test(repo)) warnings.push(`repoAudiences: "${repo}" is not a repo name.`);
+    else if (!parsed.ok) warnings.push(`repoAudiences: ${repo}: ${parsed.error}`);
+    else if (isEmptyAudience(parsed.audience)) warnings.push(`repoAudiences: ${repo}: pick at least one person, group or role.`);
+    else out[repo] = parsed.audience;
+  }
+  return Object.keys(out).length ? { repoAudiences: out } : {};
+}
+
+/// The repos among `repos` whose code `caller` may not see: the ones the org
+/// has given an audience that leaves them out. Admins see every repo.
+export function reposHiddenFrom(policy: OrgPolicy, caller: OrgCaller, repos: readonly string[]): string[] {
+  if (isAdmin(policy, caller)) return [];
+  const audiences = policy.repoAudiences ?? {};
+  return repos.filter((r) => audiences[r] && !inAudience(policy, caller, audiences[r]));
 }
 
 const MODEL_TIERS: readonly ModelSpeed[] = ['fast', 'standard', 'thinking', 'frontier'];

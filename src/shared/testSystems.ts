@@ -70,6 +70,89 @@ export interface TestSystem {
   guide: string;
   /// Worker names that may open it. Empty: every worker with the tool.
   workers: string[];
+  /// Calling the app's API as the signed-in user (api_request). Absent: no API calls.
+  api?: TestApi;
+}
+
+/// How the app's own front end calls its API, so the server can do the same
+/// from inside the signed-in page: where the session sits in local storage,
+/// and which headers carry what from it. The values never leave the page.
+export interface TestApi {
+  /// Paths a worker may call start with this, e.g. /api/. Starts and ends with /.
+  pathPrefix: string;
+  /// The local storage key holding the session, e.g. authentication.
+  storageKey: string;
+  /// Headers set from it, e.g. Authorization: Bearer {token}. `{a.b}` is a
+  /// field of the stored JSON; `{*}` is the stored value itself.
+  headers: ApiHeader[];
+}
+
+export interface ApiHeader {
+  name: string;
+  value: string;
+}
+
+export const MAX_API_HEADERS = 6;
+const HEADER_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,63}$/;
+const FIELD_PATH = /^(?:\*|[A-Za-z0-9_$-]+(?:\.[A-Za-z0-9_$-]+)*)$/;
+/// Headers the browser sets itself, or that would say the request is from elsewhere.
+const FORBIDDEN_HEADERS = new Set(['cookie', 'host', 'origin', 'referer', 'content-length', 'connection', 'content-type', 'accept']);
+
+/// The fields a header value template reads, or null when it reads none or one is malformed.
+export function templateFields(value: string): string[] | null {
+  const fields: string[] = [];
+  const rest = value.replace(/\{([^{}]*)\}/g, (_, f: string) => {
+    fields.push(f.trim());
+    return '';
+  });
+  if (rest.includes('{') || rest.includes('}')) return null;
+  return fields.length && fields.every((f) => FIELD_PATH.test(f)) ? fields : null;
+}
+
+/// `Name: template` lines, or an array of {name, value}, as headers.
+function parseApiHeaders(input: unknown): { ok: true; headers: ApiHeader[] } | { ok: false; error: string } {
+  const rows: Array<{ name: string; value: string }> = [];
+  if (typeof input === 'string') {
+    for (const line of input.split('\n')) {
+      if (!line.trim()) continue;
+      const at = line.indexOf(':');
+      if (at <= 0) return { ok: false, error: `“${line.trim().slice(0, 60)}” should read Header-Name: {field}.` };
+      rows.push({ name: line.slice(0, at).trim(), value: line.slice(at + 1).trim() });
+    }
+  } else if (Array.isArray(input)) {
+    for (const raw of input) {
+      if (!raw || typeof raw !== 'object') continue;
+      const h = raw as Record<string, unknown>;
+      rows.push({ name: str(h.name, 64), value: str(h.value, 300) });
+    }
+  }
+  const headers: ApiHeader[] = [];
+  for (const { name, value } of rows) {
+    if (!HEADER_NAME.test(name)) return { ok: false, error: `“${name.slice(0, 60)}” isn’t a header name.` };
+    if (FORBIDDEN_HEADERS.has(name.toLowerCase())) return { ok: false, error: `${name} is set by the browser, not from the session.` };
+    if (headers.some((x) => x.name.toLowerCase() === name.toLowerCase())) return { ok: false, error: `${name} is there twice.` };
+    if (!templateFields(value)) return { ok: false, error: `${name} should take its value from the session: a field in braces, like {token}.` };
+    headers.push({ name, value: value.slice(0, 300) });
+  }
+  if (headers.length > MAX_API_HEADERS) return { ok: false, error: `At most ${MAX_API_HEADERS} API headers.` };
+  return { ok: true, headers };
+}
+
+function parseApi(input: unknown): { ok: true; api?: TestApi } | { ok: false; error: string } {
+  if (!input || typeof input !== 'object') return { ok: true };
+  const a = input as Record<string, unknown>;
+  const storageKey = str(a.storageKey, 200);
+  const headers = parseApiHeaders(a.headers);
+  if (!headers.ok) return headers;
+  if (!storageKey && !headers.headers.length) return { ok: true };
+  if (!storageKey) return { ok: false, error: 'Say which local storage key holds the session, for API calls.' };
+  if (!headers.headers.length) return { ok: false, error: 'Say which headers carry the session on API calls, like Authorization: {token}.' };
+  let prefix = str(a.pathPrefix, 100) || '/api/';
+  if (!prefix.endsWith('/')) prefix += '/';
+  if (!/^\/[A-Za-z0-9._~-]+(?:\/[A-Za-z0-9._~-]+)*\/$/.test(prefix) || prefix.split('/').some((seg) => seg === '.' || seg === '..')) {
+    return { ok: false, error: 'API paths start with a plain path, like /api/.' };
+  }
+  return { ok: true, api: { pathPrefix: prefix, storageKey, headers: headers.headers } };
 }
 
 export interface TestSystemsFile {
@@ -271,6 +354,8 @@ export function parseTestSystem(input: unknown): { ok: true; system: TestSystem 
     signIn = { kind: 'none' };
   }
   const workers = Array.isArray(o.workers) ? o.workers.map((w) => str(w, 80)).filter(Boolean).slice(0, 50) : [];
+  const api = parseApi(o.api);
+  if (!api.ok) return api;
   return {
     ok: true,
     system: {
@@ -283,6 +368,7 @@ export function parseTestSystem(input: unknown): { ok: true; system: TestSystem 
       signIn,
       guide: str(o.guide, 4000),
       workers,
+      ...(api.api ? { api: api.api } : {}),
     },
   };
 }

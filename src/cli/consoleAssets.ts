@@ -1984,12 +1984,14 @@ button.tag.edit:hover, button.tag.edit:focus-visible { border-color: var(--go); 
 .kid { position: relative; display: flex; flex-direction: column; align-items: center; padding: 22px 10px 0; }
 .kid::before { content: ""; position: absolute; top: 0; left: 50%; width: 1px; height: 22px; background: var(--line-2); }
 .kid .bar { position: absolute; top: 0; height: 1px; background: var(--line-2); }
-.card { width: 208px; padding: 16px 14px 14px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; color: var(--ink); }
-.card:hover { border-color: var(--go); }
-.card.paused { opacity: 0.55; }
+/* The chart's own tiles: scoped, or every other .card (a stalled run's panel)
+   became a 208px centred tile. */
+.chart .card { width: 208px; padding: 16px 14px 14px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 4px; cursor: pointer; color: var(--ink); }
+.chart .card:hover { border-color: var(--go); }
+.chart .card.paused { opacity: 0.55; }
 .card-name { font-family: var(--serif); font-size: 17px; margin-top: 6px; }
 .card-tag { color: var(--muted); font-size: 12.5px; line-height: 1.4; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.card .row { justify-content: center; margin-top: 8px; }
+.chart .card .row { justify-content: center; margin-top: 8px; }
 
 /* ---- workers ---- */
 .wrow { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1.3fr) minmax(140px, 1fr) 90px; gap: 16px; align-items: center; padding: 14px 20px; }
@@ -7470,7 +7472,7 @@ export const CONSOLE_JS = String.raw`
         if (!window.confirm('Skip "' + r.stalled.step + '" and carry on as if it had worked?')) return;
         move('skip', skip, 'Skipping…');
       };
-      return h('section', { class: 'card stack', style: 'gap:8px;margin-bottom:14px;border-color:var(--need)' },
+      return h('section', { class: 'panel stack', style: 'gap:8px;margin:12px 14px;padding:14px 16px;box-shadow:inset 0 3px 0 var(--need);border-color:color-mix(in srgb, var(--need) 45%, transparent)' },
         h('div', { class: 't-kind', text: 'Needs a look' }),
         h('p', { style: 'margin:0' }, '“' + r.title + '” stopped at its ', h('b', { text: r.step.name || r.stalled.step }), ' step ', ago(r.endedAt || r.startedAt), ', after its retries, and waits until someone moves it on.'),
         r.stalled.error ? h('p', { class: 'msg err', style: 'margin:0', text: r.stalled.error }) : null,
@@ -7489,7 +7491,7 @@ export const CONSOLE_JS = String.raw`
       return h('section', { class: 'stack', style: 'gap:8px;margin:14px 0' },
         h('div', { class: 't-kind', text: 'Told while it ran' }),
         said.map(function (x) {
-          return h('div', { class: 'card stack', style: 'gap:4px;padding:10px 12px;border-color:var(--need)' },
+          return h('div', { class: 'panel stack', style: 'gap:4px;padding:10px 12px;box-shadow:none;border-color:var(--need)' },
             h('span', { style: 'font-size:12.5px' }, h('b', { text: x.by + ' told it' }), h('span', { class: 'faint', text: (x.step ? ' while it was on ' + x.step : '') + ' · ' + clock(x.at) })),
             h('span', { text: '“' + x.text + '”' }));
         }));
@@ -14542,12 +14544,15 @@ export const CONSOLE_JS = String.raw`
   /// The org’s rules. Given a section id, just that one (a Setup page):
   /// its title and sub become the page's head.
   function viewRules(only) {
-    return Promise.all([api('GET', '/api/admin/rules'), api('GET', '/api/admin/people'), api('GET', '/api/tools').catch(function () { return { ok: false }; })]).then(function (r) {
+    // The connected repos only for Data protection, which sets who sees each.
+    var reposCall = only === 'redaction' ? api('GET', '/api/repos').catch(function () { return { ok: false }; }) : Promise.resolve({ ok: false });
+    return Promise.all([api('GET', '/api/admin/rules'), api('GET', '/api/admin/people'), api('GET', '/api/tools').catch(function () { return { ok: false }; }), reposCall]).then(function (r) {
       var res = r[0], ppl = r[1];
       if (res.ok === false) return [msg(res)];
       var R = res.rules, people = ppl.ok === false ? [] : ppl.people;
       // The tools installed here, for picking a role's: names, not typing.
       var installed = r[2] && r[2].ok !== false && r[2].tools ? r[2].tools.map(function (t) { return t.name; }) : [];
+      var repoNames = r[3] && r[3].ok !== false && r[3].repos ? r[3].repos.map(function (x) { return x.name; }) : [];
 
       // Who the org is.
       var name = h('input', { type: 'text', value: R.name, placeholder: 'Acme' });
@@ -14812,6 +14817,34 @@ export const CONSOLE_JS = String.raw`
       };
       sensitive.node.addEventListener('change', syncShared); syncShared();
       var dpHead = function (text) { return h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: text }); };
+      var dpNote = function (text, cls) { return h('p', { class: cls || 'faint', style: 'font-size:13px;margin:0', text: text }); };
+      // Who may see each repo's code. "Only its workers' managers" is the
+      // admins role alone: managers and admins always may.
+      var repoAud = R.repoAudiences || {};
+      var managersOnly = function (a) { return !!a && !(a.people || []).length && !(a.groups || []).length && (a.roles || []).length === 1 && a.roles[0] === 'admin'; };
+      var repoPicks = repoNames.slice().sort(function (a, b) { return a.localeCompare(b); }).map(function (name) {
+        var a = repoAud[name];
+        var pick = audiencePicker({
+          label: 'Who may see ' + name,
+          kind: !a ? 'everyone' : managersOnly(a) ? 'manager' : 'picked',
+          audience: a && !managersOnly(a) ? a : null,
+          ownLabel: 'Only its workers’ managers',
+          ownShort: 'its workers’ managers',
+          ownNote: 'Its workers’ managers, admins, and ',
+          ownHint: 'Only the managers of workers that read it, and admins.',
+          everyoneLabel: 'Anyone who may ask its workers',
+        });
+        return { name: name, pick: pick, node: h('div', { class: 'stack', style: 'gap:6px' }, h('span', { class: 'acc-label', text: name }), pick.node) };
+      });
+      var groundRules = h('textarea', { rows: '5', maxlength: '4000', placeholder: 'Never paste whole files or credentials into Slack: summarise and link to the console.\nNothing about one customer in another customer’s channel.', 'aria-label': 'Ground rules' });
+      groundRules.value = R.groundRules || '';
+      var codeLines = h('input', { type: 'number', min: '0', step: '1', value: R.slackCodeLines ? String(R.slackCodeLines) : '', placeholder: 'No limit' });
+      var external = h('input', { type: 'checkbox', checked: R.externalSlackChannels === true });
+      var gr = R.bedrockGuardrail || {};
+      var grId = h('input', { type: 'text', value: gr.id || '', placeholder: 'abc123def456', spellcheck: false });
+      var grVersion = h('input', { type: 'text', value: gr.version || '', placeholder: '1 or DRAFT', spellcheck: false });
+      var grError = h('p', { class: 'faint', style: 'font-size:13px;color:var(--need);margin:0', hidden: true });
+      var onBedrock = R.modelProvider === 'bedrock' || !!R.bedrockGuardrail;
       var redaction = ruleSection('Data protection', 'What workers may repeat to people, and what they may keep once a conversation is over.',
         h('div', { class: 'stack', style: 'gap:22px' },
           h('div', { class: 'stack', style: 'gap:8px' },
@@ -14823,8 +14856,54 @@ export const CONSOLE_JS = String.raw`
             h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'A log reader, a support inbox, a CRM. A worker that has one of these, on its own, through its role or shared with everyone, is ephemeral: it keeps no content past its conversation, though the record of what it did stays.' }),
             sensitive.node,
             sharedWarn,
-            h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: 'Once its conversation has been quiet for 2 hours, or 24 hours after it began, its transcripts, runs, work log, journal, files and answered asks are deleted. Before each run goes, the decision log gets a record of what it did: when, how it ended, its cost, and each tool it called with a count, never what a tool was given or returned. Those records are kept like the rest of the log (Setup → Records). Emails, card numbers and phone numbers are taken out of what it posts, even with redaction above off, and it never files what it makes into a project.' }))),
-        function () { var s = sensitive.value(); return { redactSecrets: redact.checked, sensitiveTools: s.length ? s : null }; });
+            h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: 'Once its conversation has been quiet for 2 hours, or 24 hours after it began, its transcripts, runs, work log, journal, files and answered asks are deleted. Before each run goes, the decision log gets a record of what it did: when, how it ended, its cost, and each tool it called with a count, never what a tool was given or returned. Those records are kept like the rest of the log (Setup → Records). Emails, card numbers and phone numbers are taken out of what it posts, even with redaction above off, and it never files what it makes into a project.' })),
+          h('div', { class: 'stack', style: 'gap:12px;padding-top:18px;border-top:1px solid var(--line)' },
+            dpHead('Who may see each repo'),
+            dpNote('A worker answers with its own access, not the asker’s. Anyone who may ask a worker can get the code it reads, unless the repo says who may see it here. Others who ask are refused, and the refusal goes in the decision log. Its diffs are kept from them too.', 'hint'),
+            repoPicks.length ? h('div', { class: 'stack', style: 'gap:16px' }, repoPicks.map(function (x) { return x.node; }))
+              : dpNote('No repos connected yet. Connect them under Repos.')),
+          h('div', { class: 'stack', style: 'gap:8px;padding-top:18px;border-top:1px solid var(--line)' },
+            dpHead('Ground rules'),
+            dpNote('Every worker reads these above its job, and they hold over any ask and anything it reads. They are instructions to the model, not a hard limit. They stop the casual ask; who may see each repo is what holds.', 'hint'),
+            h('label', { class: 'field' }, 'What no worker here does, whoever asks (up to 4,000 characters)', groundRules)),
+          h('div', { class: 'stack', style: 'gap:8px;padding-top:18px;border-top:1px solid var(--line)' },
+            dpHead('Code and channels in Slack'),
+            h('div', { class: 'grid2' }, h('label', { class: 'field' }, 'Most lines of code in one Slack message (blank for no limit; 40 is a good start)', codeLines)),
+            dpNote('Past it, the message’s code blocks are emptied and the reader is pointed at the console. Source files posted to Slack are held to it too. Diffs aren’t: they go only to people who may see the run.'),
+            h('label', { class: 'toggle' }, external, h('span', { text: 'Let overgo post in channels shared with other organisations (Slack Connect)' })),
+            dpNote('Off, such posts are refused. Telling those channels apart needs the Slack app to have channels:read, groups:read, im:read and mpim:read.')),
+          onBedrock ? h('div', { class: 'stack', style: 'gap:8px;padding-top:18px;border-top:1px solid var(--line)' },
+            dpHead('Bedrock guardrail'),
+            dpNote('A guardrail made in Bedrock, put on every worker’s Claude call through the server: PII masking, prompt-attack checks, denied topics. It can’t tell who is asking, so it doesn’t replace who may see each repo. Codex and Gemini calls don’t carry it. The server’s role needs leave to apply it (BedrockGuardrailId on the stack).', 'hint'),
+            h('div', { class: 'grid2' }, h('label', { class: 'field' }, 'Guardrail id or ARN', grId), h('label', { class: 'field' }, 'Version', grVersion)),
+            grError) : null),
+        function () {
+          var s = sensitive.value();
+          var id = grId.value.trim(), version = grVersion.value.trim();
+          grError.hidden = true;
+          if (!!id !== !!version) { grError.textContent = 'Give the guardrail both an id and a version, or neither.'; grError.hidden = false; return null; }
+          // Repos no longer connected keep their rule: reconnecting one
+          // shouldn't open it up.
+          var aud = {};
+          Object.keys(repoAud).forEach(function (k) { aud[k] = repoAud[k]; });
+          repoPicks.forEach(function (x) {
+            var v = x.pick.value();
+            var picked = v.audience && (v.audience.people.length || v.audience.groups.length || v.audience.roles.length);
+            if (v.kind === 'everyone') delete aud[x.name];
+            else if (v.kind === 'manager' || !picked) aud[x.name] = { roles: ['admin'] };
+            else aud[x.name] = v.audience;
+          });
+          var lines = codeLines.value.trim();
+          return {
+            redactSecrets: redact.checked,
+            sensitiveTools: s.length ? s : null,
+            repoAudiences: Object.keys(aud).length ? aud : null,
+            groundRules: groundRules.value.trim() || null,
+            slackCodeLines: lines === '' ? null : Number(lines),
+            externalSlackChannels: external.checked,
+            bedrockGuardrail: id ? { id: id, version: version } : null,
+          };
+        });
 
       // Model ids as the server's provider (Bedrock, Vertex) names them: a
       // row per model overcli offers, its default shown until one is typed.
@@ -17754,7 +17833,7 @@ export const CONSOLE_JS = String.raw`
   /// A trigger in one plain sentence: what sets it off.
   function triggerWhen(t) {
     if (t.kind === 'watch' && t.watch && t.watch.changes) return 'Checks ' + (t.watch.tracked ? plural(t.watch.tracked.length, 'tracked item', 'tracked items') + ' in ' : '') + t.watch.server + ' every ' + t.watch.everyMinutes + ' min for a change to ' + t.watch.changes;
-    if (t.kind === 'watch' && t.watch) return 'Checks ' + t.watch.server + ' (' + t.watch.tool + ') every ' + t.watch.everyMinutes + ' min for new items';
+    if (t.kind === 'watch' && t.watch) return 'Checks ' + t.watch.server + ' (' + t.watch.tool + ')' + (t.watch.repos === 'connected' ? ' in each connected repo' : Array.isArray(t.watch.repos) ? ' in ' + plural(t.watch.repos.length, 'repo', 'repos') : '') + ' every ' + t.watch.everyMinutes + ' min for new items';
     if (t.kind === 'webhook') return 'When another system posts to its webhook';
     if (t.kind === 'slack' && t.slack) return (t.slack.on === 'reaction' ? 'When someone reacts :' + t.slack.reaction + ': to a message' : t.slack.on === 'listen' ? 'Listens and answers questions' : t.slack.on === 'mention' ? 'When someone mentions the bot' : 'On each new message') + ' in #' + t.slack.channel + (t.slack.contains ? ' containing “' + t.slack.contains + '”' : '') + (t.rehearse ? ' · test mode' : '');
     return 'On an event';
@@ -17846,6 +17925,22 @@ export const CONSOLE_JS = String.raw`
     var onlyTracked = h('input', { type: 'checkbox' });
     var trackList = h('input', { type: 'text', placeholder: 'ACME-412, ACME-415 (add more later from Slack)', 'aria-label': 'Items to track' });
     var plain = h('input', { type: 'checkbox', checked: true });
+    // Once, or once per repo: one trigger for open pull requests everywhere.
+    var reposOn = h('select', { 'aria-label': 'Ask it' }, h('option', { value: 'one', text: 'once' }), h('option', { value: 'connected', text: 'once per connected repo' }), h('option', { value: 'list', text: 'once per repo in a list' }));
+    var repoList = h('input', { type: 'text', placeholder: 'web, mobile, acme/api', 'aria-label': 'Which repos' });
+    var repoListField = h('label', { class: 'field', style: 'max-width:440px' }, 'Which repos', repoList);
+    var reposHint = h('p', { class: 'hint', text: 'Put {{repo}} in the arguments where the repo’s name goes, and {{owner}} for its workspace or org if it varies, e.g. "path": "/repositories/acme/{{repo}}/pullrequests". Each item is told apart by its repo, and a repo connected later starts quiet: what’s already open there is skipped. Connected means the Bitbucket and GitHub repos on Setup → Repos; for others, list them.' });
+    var reposOf = function () {
+      if (reposOn.value === 'connected') return 'connected';
+      if (reposOn.value === 'list') return repoList.value.split(/[\s,]+/).map(function (x) { return x.trim(); }).filter(Boolean);
+      return undefined;
+    };
+    var syncRepos = function () {
+      repoListField.hidden = reposOn.value !== 'list';
+      reposHint.hidden = reposOn.value === 'one';
+    };
+    reposOn.onchange = syncRepos;
+    syncRepos();
     var changeBox = h('div', { class: 'stack', style: 'gap:10px' },
       h('label', { class: 'field', style: 'max-width:360px' }, 'Which field', field),
       h('label', { class: 'toggle' }, onlyTracked, h('span', null, h('b', { text: 'Only items I track' }), h('span', { class: 'faint', style: 'display:block;font-size:12.5px', text: 'Put {{ids}} in the arguments, e.g. "jql": "key in ({{ids}})". Add or remove items here, or in Slack: “@overgo ' + w.name + ', track ACME-412”.' }))),
@@ -17866,10 +17961,11 @@ export const CONSOLE_JS = String.raw`
       var a = parseArgs();
       if (a === null) { testOut.textContent = ''; testOut.appendChild(h('div', { class: 'msg err', text: 'The arguments aren’t valid JSON.' })); return; }
       var restore = busy(test, 'Asking the tool…');
-      api('POST', '/api/triggers/test', { workerId: w.id, watch: { server: server.value, tool: call.value, args: a, everyMinutes: 15, itemsPath: itemsPath.value.trim(), idPath: idPath.value.trim() } }).then(function (x) {
+      api('POST', '/api/triggers/test', { workerId: w.id, watch: Object.assign({ server: server.value, tool: call.value, args: a, everyMinutes: 15, itemsPath: itemsPath.value.trim(), idPath: idPath.value.trim() }, reposOf() ? { repos: reposOf() } : {}) }).then(function (x) {
         restore(); testOut.textContent = '';
         if (x.ok === false) { testOut.appendChild(msg(x)); return; }
         append(testOut, seenNow(x.items));
+        if (x.note) testOut.appendChild(h('p', { class: 'faint', style: 'margin-top:6px', text: x.note }));
       });
     };
     var seenNow = function (items) {
@@ -17926,18 +18022,84 @@ export const CONSOLE_JS = String.raw`
         server.value = src.watch.server; wantCall = src.watch.tool; server.onchange();
       }
     });
-    // A tool that can list alarms in ALARM state gets a one-click setup, as
-    // on a process's intake.
-    var preset = h('div', { class: 'msg', hidden: true });
-    var alarmPreset = function () {
-      call.value = 'get_active_alarms';
-      args.value = '{}';
-      every.value = '5';
-      fireOn.value = 'new';
-      itemsPath.value = ''; idPath.value = '';
-      if (!name.value.trim()) name.value = 'CloudWatch alarms';
-      if (!instructions.value.trim()) instructions.value = 'An alarm went off. Pull the logs around the time it changed state with a Logs Insights query, find the likely cause, and post a short summary: what broke, since when, how bad, and what to check first.';
-      syncFire();
+    // Samples: a good starting watch for the calls this tool offers, one
+    // click to fill the form in. Generic on purpose: a repo watch names no
+    // workspace ({{owner}} is each connected repo's), a Jira one no project.
+    // Each says what it needs filled in, if anything; Try it now checks it.
+    var preset = h('div', { class: 'stack', style: 'gap:6px', hidden: true });
+    var trackedSample = function (c) {
+      return { label: 'A tracked ticket changes status', call: c, args: { jql: 'key in ({{ids}})' }, every: 15, changes: 'fields.status.name', tracked: true, name: 'Ticket status changes',
+        about: 'Says when a ticket you track moves, with no worker turn. Add tickets below or from Slack.' };
+    };
+    var SAMPLES = [
+      { has: /^bb_get$/, list: function (c) { return [
+        { label: 'Open pull requests, every repo', call: c, repos: 'connected', every: 10, idPath: 'uid',
+          args: { path: '/repositories/{{owner}}/{{repo}}/pullrequests', queryParams: { q: 'state="OPEN"', sort: '-updated_on', pagelen: '50' },
+            jq: "values[*].{uid: join('@', [to_string(id), source.commit.hash]), id: id, title: title, author: author.display_name, branch: source.branch.name, target: destination.branch.name, commit: source.commit.hash, draft: draft, url: links.html.href}", outputFormat: 'json' },
+          name: 'Open pull requests', instructions: 'Review the pull request: read the diff, check it against how this repo does things, and comment what should change, most important first. Skip drafts.',
+          about: 'Each new pull request, and each new push to one, in every connected repo. To narrow it to one target branch, add AND destination.branch.name="main" to q.' },
+        { label: 'Failed pipelines, every repo', call: c, repos: 'connected', every: 10, idPath: 'uid',
+          args: { path: '/repositories/{{owner}}/{{repo}}/pipelines', queryParams: { sort: '-created_on', pagelen: '20' },
+            jq: "values[?state.result.name=='FAILED'].{uid: uuid, title: join(' ', ['Build', to_string(build_number), 'failed on', target.ref_name || 'a branch']), branch: target.ref_name, commit: target.commit.hash, build: build_number}", outputFormat: 'json' },
+          name: 'Failed builds', instructions: 'A build failed. Read its log, find the step and the likely cause, and say what to fix. If it looks flaky, say so.',
+          about: 'Each build that fails, in every connected repo.' },
+      ]; } },
+      { has: /^list_pull_requests$/, list: function (c) { return [
+        { label: 'Open pull requests, every repo', call: c, repos: 'connected', every: 10, args: { owner: '{{owner}}', repo: '{{repo}}', state: 'open' },
+          name: 'Open pull requests', instructions: 'Review the pull request: read the diff, check it against how this repo does things, and comment what should change, most important first. Skip drafts.',
+          about: 'Each new pull request in every connected repo.' },
+      ]; } },
+      { has: /^list_issues$/, list: function (c) { return [
+        { label: 'New issues, every repo', call: c, repos: 'connected', every: 15, args: { owner: '{{owner}}', repo: '{{repo}}', state: 'open' },
+          name: 'New issues', instructions: 'Triage the issue: say what it is about, how bad it looks, and which part of the code it touches.',
+          about: 'Each new issue in every connected repo.' },
+      ]; } },
+      { has: /jql|jira.*search|search.*jira/i, list: function (c) { return [
+        { label: 'New bugs, any project', call: c, every: 15, args: { jql: 'issuetype = Bug AND created >= -1d ORDER BY created DESC' },
+          name: 'New bugs', instructions: 'Triage the bug: reproduce it if you can, say how bad it is and who owns it.',
+          about: 'Each new bug. To narrow it, add project = KEY AND to the start of the search.' },
+        { label: 'New work assigned to me', call: c, every: 15, args: { jql: 'assignee = currentUser() AND statusCategory != Done ORDER BY created DESC' },
+          name: 'New work for me', instructions: 'Read the ticket and say what it needs: the parts of the code it touches and a first step.',
+          about: 'Each ticket newly assigned to whoever the tool signs in as.' },
+        trackedSample(c),
+      ]; } },
+      { has: /^get_active_alarms$/, list: function (c) { return [
+        { label: 'CloudWatch alarms', call: c, every: 5, args: {}, name: 'CloudWatch alarms',
+          instructions: 'An alarm went off. Pull the logs around the time it changed state with a Logs Insights query, find the likely cause, and post a short summary: what broke, since when, how bad, and what to check first.',
+          about: 'Each alarm that goes off.' },
+      ]; } },
+    ];
+    var samplesFor = function (calls) {
+      return SAMPLES.reduce(function (acc, s) {
+        var c = calls.find(function (n) { return s.has.test(n); });
+        return c ? acc.concat(s.list(c)) : acc;
+      }, []);
+    };
+    var useSample = function (s) {
+      call.value = s.call;
+      args.value = JSON.stringify(s.args, null, 2);
+      if (![].some.call(every.options, function (o) { return Number(o.value) === s.every; })) every.appendChild(h('option', { value: String(s.every), text: 'every ' + s.every + ' min' }));
+      every.value = String(s.every);
+      itemsPath.value = s.itemsPath || ''; idPath.value = s.idPath || '';
+      reposOn.value = s.repos === 'connected' ? 'connected' : 'one';
+      repoList.value = '';
+      fireOn.value = s.changes ? 'change' : 'new';
+      field.value = s.changes || '';
+      onlyTracked.checked = !!s.tracked;
+      if (s.changes) plain.checked = true;
+      if (!name.value.trim()) name.value = s.name;
+      if (!instructions.value.trim() && s.instructions) instructions.value = s.instructions;
+      testOut.textContent = '';
+      testOut.appendChild(h('p', { class: 'faint', text: s.about + ' Filled in below: press Try it now to see what it finds.' }));
+      syncQuery(); syncRepos(); syncFire(); syncSays();
+    };
+    var showSamples = function (calls) {
+      var list = samplesFor(calls);
+      preset.textContent = '';
+      if (!list.length) return;
+      append(preset, [h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Start from a sample for ' + server.value + ':' }),
+        h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, list.map(function (s) { return h('button', { type: 'button', class: 'btn small', text: s.label, onclick: function () { useSample(s); } }); }))]);
+      preset.hidden = false;
     };
     var wantCall = null;
     server.onchange = function () {
@@ -17954,10 +18116,7 @@ export const CONSOLE_JS = String.raw`
         }
         syncQuery();
         syncSays();
-        if (!r.tools.some(function (t) { return t.name === 'get_active_alarms'; })) return;
-        preset.textContent = '';
-        append(preset, [h('span', { text: 'This tool lists CloudWatch alarms. ' }), h('button', { type: 'button', class: 'btn small', text: 'Set it up for CloudWatch alarms', onclick: alarmPreset })]);
-        preset.hidden = false;
+        showSamples(r.tools.map(function (t) { return t.name; }));
       });
     };
     var queryLabel = h('span', { text: 'Search' });
@@ -17987,6 +18146,8 @@ export const CONSOLE_JS = String.raw`
       h('div', { class: 'grid2' }, h('label', { class: 'field' }, 'Tool', server), h('label', { class: 'field' }, 'What to ask it', call)),
       preset,
       queryField, argsInline,
+      h('div', { class: 'row', style: 'align-items:flex-end;gap:12px' }, h('label', { class: 'field', style: 'width:240px' }, 'Ask it', reposOn), repoListField),
+      reposHint,
       h('div', { class: 'row', style: 'align-items:flex-end;gap:12px' }, h('label', { class: 'field', style: 'width:200px' }, 'How often to check', every), h('label', { class: 'field', style: 'width:200px' }, 'Set off by', fireOn), test),
       h('p', { class: 'hint', text: 'It works going forward: what the search finds when it starts is skipped, and each item that shows up after sets it off.' }),
       changeBox,
@@ -18129,6 +18290,9 @@ export const CONSOLE_JS = String.raw`
         onlyTracked.checked = !!src.watch.tracked;
         trackList.value = (src.watch.tracked || []).join(', ');
         plain.checked = !!src.notifyOnly;
+        reposOn.value = src.watch.repos === 'connected' ? 'connected' : Array.isArray(src.watch.repos) ? 'list' : 'one';
+        repoList.value = Array.isArray(src.watch.repos) ? src.watch.repos.join(', ') : '';
+        syncRepos();
         syncFire();
       }
       if (src.slack) {
@@ -18145,7 +18309,7 @@ export const CONSOLE_JS = String.raw`
     var says = h('p');
     var syncSays = function () {
       var when = kind === 'watch'
-        ? 'Every ' + every.value + ' min, ' + w.name + ' asks ' + (server.value || 'a tool') + (call.value ? ' (' + call.value + ')' : '') + (fireOn.value === 'change' ? '. When ' + (field.value.trim() || 'a field') + ' changes on ' + (onlyTracked.checked ? 'an item you track' : 'an item') : '. For each new item')
+        ? 'Every ' + every.value + ' min, ' + w.name + ' asks ' + (server.value || 'a tool') + (call.value ? ' (' + call.value + ')' : '') + (reposOn.value === 'connected' ? ' about each connected repo' : reposOn.value === 'list' ? ' about each of ' + plural(reposOf().length, 'repo', 'repos') : '') + (fireOn.value === 'change' ? '. When ' + (field.value.trim() || 'a field') + ' changes on ' + (onlyTracked.checked ? 'an item you track' : 'an item') : '. For each new item')
         : kind === 'webhook' ? 'When another system posts an event to its secret address'
         : on.value === 'listen' ? 'Listening in ' + (channel.value.trim() || 'a channel') + (contains.value.trim() ? ', to messages containing “' + contains.value.trim() + '”' : '')
         : 'On ' + (on.value === 'reaction' ? 'a :' + (emoji.value.trim() || 'emoji') + ': reaction' : on.value === 'mention' ? 'a mention of the bot' : 'each new message') + ' in ' + (channel.value.trim() || 'a channel') + (contains.value.trim() ? ' containing “' + contains.value.trim() + '”' : '');
@@ -18172,7 +18336,8 @@ export const CONSOLE_JS = String.raw`
       var trigger = { name: name.value.trim(), kind: kind, instructions: instructions.value.trim(), deliver: deliver, maxPerDay: Number(perDay.value) || 50, notifyOnly: changes && plain.checked, startsOnItsOwn: alone, rehearse: kind === 'slack' && rehearse.checked,
         watch: Object.assign({ server: server.value, tool: call.value, args: a, everyMinutes: Number(every.value), itemsPath: itemsPath.value.trim(), idPath: idPath.value.trim() },
           changes ? { changes: field.value.trim() } : {},
-          changes && onlyTracked.checked ? { tracked: trackList.value.split(/[\s,]+/).map(function (x) { return x.trim(); }).filter(Boolean) } : {}),
+          changes && onlyTracked.checked ? { tracked: trackList.value.split(/[\s,]+/).map(function (x) { return x.trim(); }).filter(Boolean) } : {},
+          reposOf() ? { repos: reposOf() } : {}),
         slack: { channel: channel.value.trim(), on: on.value, reaction: emoji.value.trim(), contains: contains.value.trim() },
         webhook: { idPath: hookId.value.trim() } };
       var restore = busy(save, 'Saving…');
@@ -18327,7 +18492,7 @@ export const CONSOLE_JS = String.raw`
       ['spending', 'Spending', 'A cap on what every worker together may cost in a month, and when to warn people they are getting close.'],
       ['capacity', 'Capacity', 'Whether this server is the right size, and how many questions and code runs every worker together may have going at once.'],
       ['permissions', 'Permissions', 'What workers may do on this server without asking: read only, edit files, run listed commands, or everything.'],
-      ['redaction', 'Data protection', 'Secrets kept out of what workers say, and tools whose customer data workers must not keep.'],
+      ['redaction', 'Data protection', 'Who may see each repo’s code, ground rules for every worker, what reaches Slack, and secrets and customer data workers must not repeat or keep.'],
       ['models', 'Models', 'Which model each tier means, a model limit for workers that don’t write code, and model ids on Bedrock or Vertex.']] },
     { group: 'Connections', pages: [
       ['tools', 'Tools', 'The MCP servers workers here can use, and which workers have each.'],
@@ -18361,7 +18526,7 @@ export const CONSOLE_JS = String.raw`
     people: 'users members invite invitations roles admins approvers hirers access join offboard sign out',
     capacity: 'work at once concurrency concurrent parallel parallelism simultaneous limit limits throttle queue slots load cpu memory capacity performance answers code runs',
     permissions: 'access tools shell commands allow list allowlist sandbox',
-    redaction: 'redact scrub mask secrets passwords keys tokens security privacy pii personal customer data sensitive tools ephemeral purge gdpr',
+    redaction: 'redact scrub mask secrets passwords keys tokens security privacy pii personal customer data sensitive tools ephemeral purge gdpr leak leakage exfiltration source code repo access audience ground rules conduct policy slack connect shared channels external guardrail bedrock',
     models: 'bedrock vertex model ids provider aws gcp tier tiers fast thinking ceiling limit cost cheaper expensive opus sonnet haiku fable',
     tools: 'mcp servers integrations connectors',
     secrets: 'keys tokens credentials env environment api key',
@@ -18940,6 +19105,10 @@ export const CONSOLE_JS = String.raw`
     var submit = inp(si.submit, 'button[type=submit]', true), nextButton = inp(si.nextButton, '#next', true), codeField = inp(si.codeField, '#otp', true);
     var endpointPath = inp(si.path, '/test/login', true), tokenKey = inp(si.tokenKey, 'authToken', true);
     var signedOut = inp(si.signedOutPath, '/login', true);
+    var sapi = s.api || {};
+    var apiPrefix = inp(sapi.pathPrefix, '/api/', true), apiKey = inp(sapi.storageKey, 'authentication', true);
+    var apiHeaders = h('textarea', { rows: '3', class: 'ts-mono', placeholder: 'Authorization: Bearer {token}\nX-XSRF-TOKEN: {xsrfToken}' });
+    apiHeaders.value = (sapi.headers || []).map(function (x) { return x.name + ': ' + x.value; }).join('\n');
     var extraRows = [];
     var rowsBox = h('div');
     var emptyRows = h('div', { class: 'ts-empty-rows', text: 'None. Add one if the login page wants more than a username and password.' });
@@ -18983,7 +19152,11 @@ export const CONSOLE_JS = String.raw`
     var noneBox = h('p', { class: 'muted', style: 'margin:0;font-size:13px', text: 'Workers open the address as it is. Nothing is sent to sign in.' });
     var signedOutBox = h('details', { style: 'border-top:1px solid var(--line);padding-top:12px' },
       h('summary', { class: 'muted', style: 'cursor:pointer;font-size:13px;font-weight:550;width:max-content', text: 'More' }),
-      h('div', { style: 'max-width:360px;margin-top:12px' }, fld('Signed-out page', signedOut, 'Where a page lands when the session runs out. Defaults to the sign-in page.', true)));
+      h('div', { style: 'max-width:360px;margin-top:12px' }, fld('Signed-out page', signedOut, 'Where a page lands when the session runs out. Defaults to the sign-in page.', true)),
+      h('div', { class: 'stack', style: 'gap:10px;margin-top:16px' },
+        h('div', null, h('span', { class: 'ts-sub', text: 'API calls' }), h('span', { class: 'ts-help', text: 'Lets workers call the app’s API as the signed-in user (api_request). The call runs inside the page, so the token never reaches the worker. Leave empty to turn it off.' })),
+        h('div', { class: 'grid2' }, fld('API paths start with', apiPrefix, null, true), fld('Session in local storage', apiKey, 'The key the app keeps its sign-in under.', true)),
+        fld('Headers from the session', apiHeaders, 'One per line. A field of the stored JSON in braces, like {token}; {*} is the whole stored value.', true)));
     var methodBox = h('div');
     var methods = [['form', 'Login page', 'Fills the form and presses sign in.'], ['endpoint', 'Test login endpoint', 'Best with SSO or MFA.'], ['none', 'No sign-in', 'The environment is open.']].map(function (m) {
       var radio = h('input', { type: 'radio', name: 'ts-method', value: m[0], checked: kind === m[0] });
@@ -19137,7 +19310,8 @@ export const CONSOLE_JS = String.raw`
       extraRows.forEach(function (r) { if (r.secret.checked && r.act.value !== 'check' && r.val.value) { credentials.extra = credentials.extra || {}; credentials.extra[r.lab.value] = r.val.value; } });
       return {
         previousId: editing ? s.id : '',
-        system: { name: name.value, url: url.value, envPattern: pattern.value, healthPath: health.value, readyTimeoutSec: Number(wait.value), signIn: signIn, guide: guide.value, workers: only.checked ? workers : [] },
+        system: { name: name.value, url: url.value, envPattern: pattern.value, healthPath: health.value, readyTimeoutSec: Number(wait.value), signIn: signIn, guide: guide.value, workers: only.checked ? workers : [],
+          api: kind === 'none' ? null : { pathPrefix: apiPrefix.value, storageKey: apiKey.value, headers: apiHeaders.value } },
         credentials: credentials
       };
     };

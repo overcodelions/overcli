@@ -2245,3 +2245,17 @@ describe('a worker that only reads code', () => {
     rmSync(root, { recursive: true, force: true });
   });
 });
+
+describe('a test run that reads like its real run', () => {
+  it('fetches only when its step grants git fetch', async () => {
+    const { readerAllows, grantsGitFetch } = await import('./runtime');
+    const root = mkdtempSync(join(tmpdir(), 'trial-'));
+    expect(grantsGitFetch(['Read', 'Bash(git fetch:*)', 'Bash(git diff:*)'])).toBe(true);
+    expect(grantsGitFetch(['Bash'])).toBe(true);
+    expect(grantsGitFetch(['Read', 'Bash(git diff:*)'])).toBe(false);
+    const line = { command: 'git fetch origin master && git diff -w --ignore-cr-at-eol origin/master...FETCH_HEAD' };
+    expect(readerAllows('Bash', line, root, [root], null, { fetches: true })).toBe(true);
+    expect(readerAllows('Bash', line, root, [root], null)).toBe(false);
+    rmSync(root, { recursive: true, force: true });
+  });
+});

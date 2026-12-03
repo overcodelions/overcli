@@ -86,6 +86,19 @@ describe('pickWorkerTurn', () => {
     expect(r).toEqual({ backend: 'claude', model: 'claude-sonnet-5-5' });
     expect(pickWorkerTurn({ ...base, isReady: () => false, tiers })).toBeNull();
   });
+
+  // Ergo is a Thinking model: under a Fast limit it became Codex's Fast
+  // model, an OpenAI one, on a server with no OpenAI sign-in, and the
+  // conversation turn failed with a 401.
+  it('holds Ergo to its limit on a backend that can run the lower model', () => {
+    const fast = pickWorkerTurn({ ...base, backend: 'codex', model: 'ergo-1.0', ceiling: 'fast' });
+    expect(fast?.backend).toBe('claude');
+    expect(fast?.model).toMatch(/^claude-/);
+    expect(pickWorkerTurn({ ...base, backend: 'codex', model: 'ergo-1.0', ceiling: 'thinking' })).toEqual(ERGO);
+    // With an OpenAI sign-in the lower Codex model runs, as before.
+    const signedIn = pickWorkerTurn({ ...base, isReady: () => true, backend: 'codex', model: 'ergo-1.0', ceiling: 'fast' });
+    expect(signedIn?.backend).toBe('codex');
+  });
 });
 
 describe('org.json tierModels', () => {

@@ -91,7 +91,7 @@ SAFE_FLAGS.fgrep = SAFE_FLAGS.grep;
 /// (`--open` for `--open-files-in-pager`, `--out` for `--output`), so a
 /// list of flags to refuse can never be complete. Only these are accepted.
 const GIT_HISTORY_FLAGS =
-  /^(-p|-u|-s|-z|-w|-b|-R|-M\d*%?|-C\d*%?|-U\d*|-n\d*|-\d+|--patch|--no-patch|--stat(=[\d,]+)?|--shortstat|--numstat|--dirstat(=[\w,]+)?|--summary|--name-only|--name-status|--raw|--check|--exit-code|--quiet|--oneline|--graph|--decorate(=\w+)?|--no-decorate|--all|--branches|--tags|--remotes|--first-parent|--no-merges|--merges|--reverse|--follow|--topo-order|--date-order|--full-history|--simplify-by-decoration|--boundary|--left-right|--cherry-pick|--source|--format=.*|--pretty(=.*)?|--abbrev(=\d+)?|--abbrev-commit|--no-abbrev|--max-count=\d+|--skip=\d+|--since(=.*)?|--until(=.*)?|--after(=.*)?|--before(=.*)?|--author(=.*)?|--committer(=.*)?|--grep(=.*)?|--date=.*|--relative-date|--diff-filter=.*|--find-renames(=\d+%?)?|--cached|--staged|--merge-base|--no-index|--unified=\d+|--word-diff(=\w+)?|--ignore-all-space|--ignore-space-change|--ignore-blank-lines|--minimal|--patience|--histogram|--color(=\w+)?|--no-color|--no-ext-diff|--no-textconv|--count|--objects|-S.+|-G.+|-L.+|--)$/;
+  /^(-p|-u|-s|-z|-w|-b|-R|-M\d*%?|-C\d*%?|-U\d*|-n\d*|-\d+|--patch|--no-patch|--stat(=[\d,]+)?|--shortstat|--numstat|--dirstat(=[\w,]+)?|--summary|--name-only|--name-status|--raw|--check|--exit-code|--quiet|--oneline|--graph|--decorate(=\w+)?|--no-decorate|--all|--branches|--tags|--remotes|--first-parent|--no-merges|--merges|--reverse|--follow|--topo-order|--date-order|--full-history|--simplify-by-decoration|--boundary|--left-right|--cherry-pick|--source|--format=.*|--pretty(=.*)?|--abbrev(=\d+)?|--abbrev-commit|--no-abbrev|--max-count=\d+|--skip=\d+|--since(=.*)?|--until(=.*)?|--after(=.*)?|--before(=.*)?|--author(=.*)?|--committer(=.*)?|--grep(=.*)?|--date=.*|--relative-date|--diff-filter=.*|--find-renames(=\d+%?)?|--cached|--staged|--merge-base|--no-index|--unified=\d+|--word-diff(=\w+)?|--ignore-all-space|--ignore-space-change|--ignore-blank-lines|--ignore-cr-at-eol|--ignore-space-at-eol|--minimal|--patience|--histogram|--color(=\w+)?|--no-color|--no-ext-diff|--no-textconv|--count|--objects|-S.+|-G.+|-L.+|--)$/;
 
 /// git subcommands that only read, each with the flags it may take. `branch`,
 /// `tag`, `remote`, `stash`, `worktree` and `reflog` read only in their
@@ -225,13 +225,25 @@ export function splitCommands(line: string): { commands: string[]; writes: boole
   return { commands, writes, opaque };
 }
 
+/// `--format='%h %s'`, `--pretty=format:"%h %an"`: a flag whose value is
+/// quoted after its `=`. The flag's name is bare, so it is read as written,
+/// and the value is one quoted piece with nothing bash would expand in it,
+/// so the word is the flag plus the quoted text. A quote anywhere else
+/// (`--p''re`) is still a tricky word.
+const QUOTED_FLAG_VALUE = /^(-{1,2}[A-Za-z][\w-]*=[^\s'"\\$`]*)(?:'([^']*)'|"([^"\\$`]*)")$/;
+
 /// Shell-ish word split, quotes stripped. Good enough for reading the first
 /// few words of a command; not a parser.
 export function words(command: string): string[] {
   const out: string[] = [];
-  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g;
+  const re = /(?<=^|\s)(-{1,2}[A-Za-z][\w-]*=[^\s'"\\$`]*(?:'[^']*'|"[^"\\$`]*"))(?=\s|$)|"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g;
   let m: RegExpExecArray | null;
-  while ((m = re.exec(command))) out.push(m[1] ?? m[2] ?? m[3]);
+  while ((m = re.exec(command))) {
+    if (m[1]) {
+      const q = QUOTED_FLAG_VALUE.exec(m[1])!;
+      out.push(q[1] + (q[2] ?? q[3]));
+    } else out.push(m[2] ?? m[3] ?? m[4]);
+  }
   return out;
 }
 
@@ -274,10 +286,11 @@ function gitReadsOnly(w: string[]): boolean {
 /// quotes or backslashes inside it (`--p''re`), or a `$` expansion outside
 /// single quotes. Such a line is never read-only.
 function hasTrickyWord(command: string): boolean {
-  const re = /"(?:\\.|[^"\\])*"|'[^']*'|\S+/g;
+  const re = /(?<=^|\s)-{1,2}[A-Za-z][\w-]*=[^\s'"\\$`]*(?:'[^']*'|"[^"\\$`]*")(?=\s|$)|"(?:\\.|[^"\\])*"|'[^']*'|\S+/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(command))) {
     const t = m[0];
+    if (QUOTED_FLAG_VALUE.test(t)) continue;
     if (/^'[^']*'$/.test(t)) continue;
     // Double quotes keep a backslash as it is unless it escapes one of these:
     // "a\|b" is the text a\|b, a search pattern. Only `$`, a backtick or an
@@ -288,12 +301,38 @@ function hasTrickyWord(command: string): boolean {
   return false;
 }
 
-function commandReadsOnly(command: string): boolean {
+/// What a read check may let through besides reads. `fetches`: a plain
+/// `git fetch` (gitFetchesOnly), for a test run whose step grants it.
+export interface ReadOptions {
+  fetches?: boolean;
+}
+
+/// `git fetch origin master`, `git fetch origin refs/pull-requests/12/from`:
+/// it brings commits in and moves remote-tracking refs (or FETCH_HEAD), and
+/// changes nothing anyone else sees. Only a remote's name, never a URL or a
+/// path (`ext::sh -c …` runs a program), refspecs that land nowhere or under
+/// refs/remotes/, and flags that can't run anything (not `--upload-pack`).
+function gitFetchesOnly(w: string[]): boolean {
+  for (let i = 1; i < w.length && w[i].startsWith('-'); i++) {
+    if (w[i] === '-C') { i++; continue; }
+    if (w[i] !== '--no-pager') return false;
+  }
+  const args = gitArgs(w);
+  if (args[0] !== 'fetch') return false;
+  const flags = /^(-q|--quiet|-v|--verbose|-n|--no-tags|-t|--tags|-p|--prune|--all|--depth=\d+|--deepen=\d+|--unshallow|--no-recurse-submodules)$/;
+  const rest = args.slice(1);
+  if (!rest.every((a) => !a.startsWith('-') || flags.test(a))) return false;
+  const [remote, ...refspecs] = rest.filter((a) => !a.startsWith('-'));
+  if (remote !== undefined && !/^[A-Za-z0-9_][\w.-]*$/.test(remote)) return false;
+  return refspecs.every((r) => /^\+?[\w./@^~-]+(:refs\/remotes\/[\w./-]+)?$/.test(r) && !r.includes('..'));
+}
+
+function commandReadsOnly(command: string, opts?: ReadOptions): boolean {
   if (hasTrickyWord(command)) return false;
   const w = words(command);
   const cmd = w[0];
   if (!cmd) return true;
-  if (cmd === 'git') return gitReadsOnly(w);
+  if (cmd === 'git') return gitReadsOnly(w) || (!!opts?.fetches && gitFetchesOnly(w));
   // `cd` only moves where the next command looks, and a read anywhere is
   // already a read. Models open nearly every line with it.
   if (cmd === 'cd') return w.length <= 2 && !w[1]?.startsWith('-');
@@ -318,10 +357,10 @@ function sedPrintsOnly(w: string[]): boolean {
 
 /// True when every command in the line only reads, and nothing is written
 /// by a redirect.
-export function isReadOnlyBashCommand(line: string): boolean {
+export function isReadOnlyBashCommand(line: string, opts?: ReadOptions): boolean {
   const { commands, writes, opaque } = splitCommands(line);
   if (writes || opaque || commands.length === 0) return false;
-  return commands.every(commandReadsOnly);
+  return commands.every((c) => commandReadsOnly(c, opts));
 }
 
 function isRiskyCommand(command: string): boolean {
@@ -420,7 +459,7 @@ function insideRoots(roots: readonly string[]): (p: string) => boolean {
 /// A shell line that only reads, run from `cwd`, naming nothing outside
 /// `roots`: a worker looking around its own repo with `git log`, `ls` or
 /// `rg`. Each path it names must stay inside, where it really leads too.
-export function bashReadsOnlyUnder(command: string, cwd: string, roots: readonly string[]): boolean {
+export function bashReadsOnlyUnder(command: string, cwd: string, roots: readonly string[], opts?: ReadOptions): boolean {
   if (!command.trim() || !roots.length) return false;
   const inside = insideRoots(roots);
   let here = path.resolve(cwd);
@@ -443,7 +482,7 @@ export function bashReadsOnlyUnder(command: string, cwd: string, roots: readonly
     rest.push({ c, at: here });
   }
   if (!rest.length) return true;
-  if (!isReadOnlyBashCommand(rest.map((r) => r.c).join(' && '))) return false;
+  if (!isReadOnlyBashCommand(rest.map((r) => r.c).join(' && '), opts)) return false;
   for (const { c, at } of rest) {
     const here = at;
     const w = words(c);
@@ -499,7 +538,7 @@ function fileReadWithin(toolName: string, input: unknown, cwd: string, roots: re
 /// A call that only reads and reaches nothing outside `roots`: a file read
 /// inside them, another read-only tool, a read-only MCP call, or a shell
 /// line `bashReadsOnlyUnder` accepts.
-export function readsOnlyWithin(toolName: string, input: unknown, cwd: string, roots: readonly string[]): boolean {
+export function readsOnlyWithin(toolName: string, input: unknown, cwd: string, roots: readonly string[], opts?: ReadOptions): boolean {
   let parsed = input;
   if (typeof input === 'string') {
     try {
@@ -513,7 +552,7 @@ export function readsOnlyWithin(toolName: string, input: unknown, cwd: string, r
   if (toolName.startsWith('mcp__')) return isReadOnlyMcpTool(toolName);
   if (toolName !== 'Bash') return false;
   const cmd = bashCommandOf(parsed);
-  return !!cmd && bashReadsOnlyUnder(cmd, cwd, roots);
+  return !!cmd && bashReadsOnlyUnder(cmd, cwd, roots, opts);
 }
 
 /// The file tools that write, and the input field naming what they write.

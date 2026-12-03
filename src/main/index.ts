@@ -226,8 +226,9 @@ import type { TeamEngine } from './flows/teamEngine';
 import { createTeamEngine, runDeliverablesFor } from './flows/teamWire';
 import { flushTeamTasks } from './flows/teamsStore';
 import { runHandoffOutputs, workerOrigin, type Worker } from '../shared/flows/worker';
-import { pickDrafterBackend, resolveProducerModel, resolveWorkerModel } from '../shared/flows/drafterBackend';
-import { capModel, workerModelCeiling } from '../shared/flows/modelCeiling';
+import { pickDrafterBackend, resolveProducerModel } from '../shared/flows/drafterBackend';
+import { workerModelCeiling } from '../shared/flows/modelCeiling';
+import { orgTierModelsFor, pickWorkerTurn } from '../shared/flows/tierModels';
 import { DEFAULT_TREASURY_USD, allocateTreasury } from '../shared/flows/treasury';
 import {
   draftWorkerFromPrompt,
@@ -788,18 +789,27 @@ export function registerIpc(): void {
     supervisorTurn: async ({ worker, prompt, cwd }) => {
       const settings = Store.load().settings;
       const healthy = await healthyBackends(settings.backendPaths);
-      const backend = pickDrafterBackend({
-        preferred: worker.heartbeatBackend ?? settings.preferredBackend,
-        isHealthy: (candidate) => healthy.has(candidate) || servedByBedrock(candidate, worker.heartbeatModel, codexReachesBedrock(settings.backendPaths?.codex)),
+      const bedrock = codexReachesBedrock(settings.backendPaths?.codex);
+      // The worker's model as its other turns get it (orchestrator.ts): held to
+      // its limit and the org's tier rows, and never lowered onto a model this
+      // machine can't run, such as Ergo onto an OpenAI one with no sign-in.
+      const turn = pickWorkerTurn({
+        backend: worker.heartbeatBackend,
+        model: worker.heartbeatModel,
+        preferredBackend: settings.preferredBackend,
+        isReady: (candidate, m) => healthy.has(candidate) || servedByBedrock(candidate, m, bedrock),
         isEnabled: (candidate) => settings.disabledBackends[candidate] !== true,
+        ceiling: workerModelCeiling(worker.id),
+        defaults: settings.flowModelDefaults,
+        tiers: orgTierModelsFor(worker.id),
       });
-      if (!backend) {
+      if (!turn) {
         return {
           ok: false,
           error: 'No signed-in model is available to answer the flow.',
         };
       }
-      const model = capModel(backend, resolveWorkerModel(backend, worker.heartbeatModel, settings.flowModelDefaults), workerModelCeiling(worker.id), settings.flowModelDefaults);
+      const { backend, model } = turn;
       return runner!.oneShot({
         backend,
         model,

@@ -16,7 +16,7 @@
 
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { collectKnownSecretValues, notePosted, redactPersonalData, redactSecrets, scrubOutbound, scrubOutboundFile, scrubOutboundText, setOutboundScrub, shannonEntropy } from './secretScrub';
+import { collectKnownSecretValues, notePosted, redactPersonalData, redactSecrets, scrubOutbound, scrubOutboundFile, scrubOutboundText, setOutboundScrub, shannonEntropy, withholdCode } from './secretScrub';
 
 const AKIA = 'AKIAIOSFODNN7EXAMPLE';
 const AWS_SECRET = 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY';
@@ -321,5 +321,43 @@ describe('personal data in outbound messages', () => {
   it('scrubs when it cannot tell whose message it is', () => {
     setOutboundScrub({ enabled: () => false, known: () => [], personal: () => { throw new Error('no roster'); } });
     expect(scrubOutboundText({ text: 'jo@acme.example.com' }).text).toBe('[REDACTED:email]');
+  });
+});
+
+describe('code in outbound messages', () => {
+  afterEach(() => setOutboundScrub(null));
+  const fence = (n: number, lang = 'ts') => '```' + lang + '\n' + Array.from({ length: n }, (_, i) => `const a${i} = ${i};`).join('\n') + '\n```';
+
+  it('keeps fenced code past the limit out, and the prose in', () => {
+    const text = `Here is the module:\n${fence(30)}\nand its test:\n${fence(15)}`;
+    const out = withholdCode(text, 40);
+    expect(out.withheld).toBe(45);
+    expect(out.text).toContain('Here is the module:');
+    expect(out.text).toContain('and its test:');
+    expect(out.text).toContain('[30 lines of code kept out of Slack');
+    expect(out.text).toContain('[15 lines of code kept out of Slack');
+    expect(out.text).not.toContain('const a0');
+  });
+
+  it('leaves a short snippet alone', () => {
+    const text = `Try:\n${fence(5)}`;
+    expect(withholdCode(text, 40)).toEqual({ text, withheld: 0 });
+  });
+
+  it('holds Slack messages to the org’s limit, with secrets off', () => {
+    setOutboundScrub({ enabled: () => false, known: () => [], codeLines: () => 10 });
+    const body = scrubOutboundText({ channel: 'C1', text: fence(20), blocks: [{ type: 'section', text: { type: 'mrkdwn', text: fence(20) } }] });
+    expect(body.text).toContain('kept out of Slack');
+    expect(JSON.stringify(body.blocks)).toContain('kept out of Slack');
+    setOutboundScrub({ enabled: () => false, known: () => [], codeLines: () => 0 });
+    expect(scrubOutboundText({ text: fence(20) }).text).toContain('const a19');
+  });
+
+  it('holds source files to it, but not diffs', () => {
+    setOutboundScrub({ enabled: () => false, known: () => [], codeLines: () => 10 });
+    const src = Buffer.from(Array.from({ length: 50 }, (_, i) => `line ${i}`).join('\n'));
+    expect(scrubOutboundFile('billing.ts', src).toString()).toContain('50 lines of code kept out of Slack');
+    expect(scrubOutboundFile('changes.diff', src)).toBe(src);
+    expect(scrubOutboundFile('short.ts', Buffer.from('one\ntwo'))).toEqual(Buffer.from('one\ntwo'));
   });
 });

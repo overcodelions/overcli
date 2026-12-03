@@ -22,7 +22,7 @@ import { healthyBackendsNow } from '../backendsNow';
 import { poolLimitsHere, type PoolLimits } from '../flows/pools';
 import { STARTER_ROLES, asCatalogRole, starterRole, type StarterRole } from '../../shared/org/starterRoles';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { isAdmin, parseOrgPolicy, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
+import { isAdmin, parseOrgPolicy, type Audience, type BedrockGuardrail, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
 import { isSlackUserId } from '../../shared/flows/worker';
 import { PREMIUM_MODELS, friendlyModelLabel, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
@@ -189,6 +189,7 @@ export const EDITABLE_RULES = [
   'allowedMcpServers', 'sharedMcpServers', 'teams', 'roles', 'orgBudgetUSD', 'alertAtPercent', 'prSavedMultiplier', 'prSavedMinHours', 'retentionDays', 'sso', 'people', 'fleet',
   'answersAtOnce', 'codeRunsAtOnce',
   'redactSecrets', 'sensitiveTools', 'providerModels', 'workerAccess', 'modelDefaults', 'workerModelCeiling', 'tierModels',
+  'repoAudiences', 'groundRules', 'slackCodeLines', 'externalSlackChannels', 'bedrockGuardrail',
 ] as const;
 
 export interface EditableRules {
@@ -226,6 +227,13 @@ export interface EditableRules {
   /// Tools whose output may hold customer data: a worker holding one is
   /// ephemeral (shared/org/ephemeral.ts). Set on Setup → Data protection.
   sensitiveTools: string[];
+  /// Who may see each repo's code (Setup → Data protection): a worker that
+  /// reads one answers only them, its manager and the admins.
+  repoAudiences: Record<string, Audience>;
+  groundRules: string;
+  slackCodeLines: number;
+  externalSlackChannels: boolean;
+  bedrockGuardrail: BedrockGuardrail | null;
   providerModels: Record<string, string>;
   /// Read only, for the Model ids page: the Claude models overcli offers, and
   /// which provider this server's environment sends them to.
@@ -790,6 +798,11 @@ export class AccessService {
         fleet: p.fleet,
         redactSecrets: p.redactSecrets,
         sensitiveTools: p.sensitiveTools ?? [],
+        repoAudiences: p.repoAudiences ?? {},
+        groundRules: p.groundRules ?? '',
+        slackCodeLines: p.slackCodeLines,
+        externalSlackChannels: p.externalSlackChannels,
+        bedrockGuardrail: p.bedrockGuardrail ?? null,
         providerModels: p.providerModels ?? {},
         claudeModels: [...PREMIUM_MODELS.claude],
         modelProvider: modelProvider(),

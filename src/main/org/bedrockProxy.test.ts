@@ -1,7 +1,7 @@
 import { Readable } from 'node:stream';
 import { describe, expect, it, vi } from 'vitest';
 
-import { BedrockProxy, bedrockPath, keyMatches } from './bedrockProxy';
+import { BedrockProxy, bedrockPath, keyMatches, withGuardrail } from './bedrockProxy';
 
 describe('bedrockPath', () => {
   it('lets model calls through, encoded the way the SDK signs them', () => {
@@ -136,5 +136,40 @@ describe('reading the gateway key from a header', () => {
     const start = Date.now();
     expect(keyMatches(`bearer\t${'\t'.repeat(200_000)}x`, 'k1')).toBe(false);
     expect(Date.now() - start).toBeLessThan(200);
+  });
+});
+
+describe('the org’s guardrail', () => {
+  const g = { id: 'abc123def', version: '3' };
+
+  it('rides InvokeModel calls in headers, over one the client named', () => {
+    const out = withGuardrail('/model/x/invoke-with-response-stream', { 'x-amzn-bedrock-guardrailidentifier': 'weaker', 'content-type': 'application/json' }, Buffer.from('{}'), g);
+    expect(out?.headers).toMatchObject({ 'x-amzn-bedrock-guardrailidentifier': 'abc123def', 'x-amzn-bedrock-guardrailversion': '3' });
+  });
+
+  it('rides Converse calls in the body', () => {
+    const out = withGuardrail('/model/x/converse', {}, Buffer.from('{"messages":[],"guardrailConfig":{"guardrailIdentifier":"weaker"}}'), g);
+    expect(JSON.parse(out!.body.toString())).toMatchObject({ messages: [], guardrailConfig: { guardrailIdentifier: 'abc123def', guardrailVersion: '3' } });
+    expect(withGuardrail('/model/x/converse', {}, Buffer.from('not json'), g)).toBeNull();
+  });
+
+  it('leaves calls Bedrock applies none to as they came', () => {
+    const body = Buffer.from('{}');
+    expect(withGuardrail('/openai/v1/responses', { a: 'b' }, body, g)).toEqual({ headers: { a: 'b' }, body });
+  });
+
+  it('is signed with the call', async () => {
+    const sign = vi.fn(async (r: { headers: Record<string, string> }) => r.headers);
+    const send = vi.fn(async () => ({ status: 200, headers: {}, body: Readable.from([Buffer.from('ok')]) }));
+    const proxy = new BedrockProxy({ region: 'us-east-1', signer: { sign }, send, log: () => {}, guardrail: () => g });
+    await proxy.start();
+    try {
+      const res = await fetch(`${proxy.env().ANTHROPIC_BEDROCK_BASE_URL}/model/m/invoke`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+      expect(res.status).toBe(200);
+      const signed = sign.mock.calls[0][0] as unknown as { headers: Record<string, string> };
+      expect(signed.headers['x-amzn-bedrock-guardrailidentifier']).toBe('abc123def');
+    } finally {
+      proxy.stop();
+    }
   });
 });

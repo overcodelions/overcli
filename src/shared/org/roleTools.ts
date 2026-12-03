@@ -32,7 +32,7 @@ export function workerRunTools(roleTools: readonly string[], own: readonly strin
 export const SERVER_TOOL = 'overgo';
 
 const ABOUT: Record<string, string> = {
-  'test-systems': 'open an app signed in on a ticket’s environment with open_system, then browse, check and take screenshots with its browser tools',
+  'test-systems': 'open an app signed in on a ticket’s environment with open_system, then browse, check and take screenshots with its browser tools, and call its API as that user with api_request',
   overdb: 'query the connected databases, read-only',
   atlassian: 'read and comment on Jira tickets and Confluence pages',
   playwright: 'a plain headless browser, with no sign-in',

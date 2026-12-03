@@ -29,7 +29,7 @@ import { TEST_SYSTEMS_FILE, TEST_SYSTEMS_VERSION, TEST_SYSTEMS_TOOL, type TestSy
 import { makeNotifyPerson, type NotifyPerson } from './notifyPerson';
 import { talkNotInPack } from '../../shared/flows/team';
 import type { AboutCard } from './aboutCards';
-import { isMissingScope, listPeople, unescapeSlack, downloadFile, fetchMessage, fetchRecent, openIm, fetchThread, deleteMessage, lookupByEmail, openView, permalink, postMessage, slackRead, updateMessage, uploadFile } from './slackApi';
+import { isMissingScope, setChannelGuard, slackConnectCheck, listPeople, unescapeSlack, downloadFile, fetchMessage, fetchRecent, openIm, fetchThread, deleteMessage, lookupByEmail, openView, permalink, postMessage, slackRead, updateMessage, uploadFile } from './slackApi';
 import { FrontDoor, namedWorker, type FrontDoorState, type FrontDoorWorker } from './frontDoor';
 import { isEmptyAudience } from '../../shared/org/policy';
 import { answerGeneral, routeRequest } from './frontDoorRoute';
@@ -46,7 +46,9 @@ import { workerFilesDir } from '../flows/workerFiles';
 import { teamTaskDir } from '../flows/teamsStore';
 import path from 'node:path';
 import { TriggerService, triggerFiles } from '../org/triggers';
-import { callTool } from '../org/mcpDirect';
+import { callTool, callToolEach } from '../org/mcpDirect';
+import { slugOf } from '../org/ciWatch';
+import type { ConnectedRepo } from '../org/repos';
 import { readClaudeMcpServers } from '../mcpConfig';
 import { serverToolConfig } from '../org/toolGateway';
 import { fileDigestState, orgDir } from '../org/orgStores';
@@ -130,7 +132,20 @@ export function createOrgControl(
     // An ephemeral worker's messages lose personal data too: posted under its
     // name, signed with it, or in a thread it is talking in.
     personal: (ctx) => isEphemeralMessage(ctx, engines.workerEngine.roster(), loadOrgPolicy().policy),
+    // No more code in one message than the org allows: the rest is in the
+    // console. The org's server only: the desktop's Slack is its owner's.
+    codeLines: () => (options.frontDoorOwner ? 0 : loadOrgPolicy().policy.slackCodeLines),
   });
+  // Nothing posted into a channel shared with another organisation unless
+  // the org allows it. The org's server only, as above.
+  setChannelGuard(
+    options.frontDoorOwner
+      ? null
+      : {
+          allowExternal: () => loadOrgPolicy().policy.externalSlackChannels,
+          isExternal: slackConnectCheck((message) => log('warn', 'slack', message)),
+        },
+  );
   // Model ids as the server's provider (Bedrock, Vertex) names them.
   setProviderModels(() => loadOrgPolicy().policy.providerModels);
   // Which model each tier means here (Setup → Models), over the machine's own settings.
@@ -503,6 +518,15 @@ export function createOrgControl(
       return config ? serverToolConfig(config) : null;
     },
     callTool,
+    callToolEach,
+    connectedRepos: () => {
+      const list = org.repoList({ name: 'overcli', admin: true });
+      if (!list.ok) return [];
+      return (list as { repos: ConnectedRepo[] }).repos.flatMap((r) => {
+        const slug = slugOf(r);
+        return slug ? [{ owner: slug.owner, name: slug.name }] : [];
+      });
+    },
     slack: {
       post: async (channel, text, threadTs, as) => {
         const bot = configuredSlackToken('bot');

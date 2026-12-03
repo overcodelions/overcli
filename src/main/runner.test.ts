@@ -1688,4 +1688,21 @@ describe('the MCP servers a Codex run with no allowlist gets', () => {
     setActiveWorkerUser({ uid: 1001, gid: 1001 });
     expect(codexMcpConfig(args, env)).toMatchObject({ 'mcp_servers.acme_crm.enabled': false });
   });
+
+  // A worker with every tool ran on Codex with none of them: no tickets, no
+  // pull request replies.
+  it('gets every tool the org configured, with no credential in its config', () => {
+    setActiveWorkerUser({ uid: 1001, gid: 1001 });
+    const before = mcpMocks.installed;
+    mcpMocks.installed = { 'remote-tickets': { url: 'https://remote-tickets.acme.example/mcp' } };
+    try {
+      const config = codexMcpConfig(args, env)!;
+      expect(config['mcp_servers.acme_crm.enabled']).toBe(false);
+      const tickets = JSON.stringify(config['mcp_servers.remote-tickets'] ?? config['mcp_servers."remote-tickets"']);
+      expect(tickets).toBeTruthy();
+      expect(tickets).not.toContain('Bearer');
+    } finally {
+      mcpMocks.installed = before;
+    }
+  });
 });

@@ -234,6 +234,16 @@ docker compose -f deploy/docker-compose.yml exec overcli overcli tokens list
 docker compose -f deploy/docker-compose.yml exec overcli overcli tokens revoke "Ops automation"
 ```
 
+## Keeping code and data in
+
+A worker answers with its own access, not the asker's. Anyone who may ask a worker can get what it reads, so set these in `org.json` (or with `set_org_rules`). Admins can change them all.
+
+- **`repoAudiences`: who may see each repo's code.** `{ "billing": { "groups": ["team:payments"] } }`. A worker that reads `billing` (its repo, or its workspace's) then answers only the payments team, its manager and the admins. Anyone else is refused, and the refusal is logged. Run diffs (`/worker <name> changes`) are held to the same rule. A repo left out stays open to anyone who may ask its workers.
+- **`groundRules`: what no worker here does, whoever asks.** Text every worker reads above its job, e.g. "Never paste whole files or credentials into Slack; summarise and link." These are instructions to the model, not a hard limit: they stop the casual ask, and the other rules here are what hold.
+- **`slackCodeLines`: the most lines of code one Slack message carries** (unset or `0`: no limit; try 40). Past it, the code blocks are emptied and the reader is pointed at the console. Source files posted to Slack are held to it too. Diffs are not: they go only to the people who may see the run.
+- **`externalSlackChannels`: whether overgo may post into Slack Connect channels** (default `false`). It needs the app to have `channels:read`, `groups:read`, `im:read` and `mpim:read` to tell them apart. Without those scopes it logs a warning once and posts as before.
+- **`bedrockGuardrail`: a Bedrock guardrail on every worker's Claude call.** `{ "id": "abc123def", "version": "1" }`. The server's Bedrock proxy adds it to each call, over any the caller named. It needs the proxy, which runs once workers have cloud roles of their own, and leave to apply it (`BedrockGuardrailId` in the AWS stack). It covers Claude only: Codex on Bedrock's OpenAI-compatible endpoints and Gemini get no guardrail. Use it for PII masking, prompt-attack detection and denied topics. It can't tell who is asking, so it doesn't replace `repoAudiences`.
+
 ## Secrets
 
 Admins manage the server's secrets on **Setup → Secrets**: git host tokens, the Slack tokens, the SSO client secret, model API keys, and credentials for tools (`JIRA_API_TOKEN`).

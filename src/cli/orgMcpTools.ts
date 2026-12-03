@@ -250,6 +250,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       description:
         'Give a worker you manage a trigger: when something happens, it does a task and delivers the result. ' +
         'kind "watch": every N minutes call one of the server\'s tools (e.g. a Jira search) and act once per NEW item — the first check only records what is already there. ' +
+        'A watch can ask once per repo: set watch.repos to "connected" (every connected Bitbucket/GitHub repo) or a list of names, and put {{repo}} (and {{owner}}) in the args where the repo goes, e.g. path "/repositories/acme/{{repo}}/pullrequests"; each item is told apart by its repo. ' +
         'kind "webhook": returns a secret URL path to post events to. kind "slack": a new message, a mention, or an emoji reaction in a channel. ' +
         'deliver: post to a Slack channel, reply in the Slack thread (slack triggers), or have the worker deliver it with its tools (e.g. "comment on the ticket"). ' +
         'Confirm the details with the person first.',
@@ -259,7 +260,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         kind: z.enum(['watch', 'webhook', 'slack']),
         instructions: z.string().describe('What to do with each event, in plain words. With slack on: listen, only extras (may be empty).'),
         watch: z
-          .object({ server: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()).optional(), everyMinutes: z.number().int().min(5).optional(), itemsPath: z.string().optional(), idPath: z.string().optional() })
+          .object({ server: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()).optional(), everyMinutes: z.number().int().min(5).optional(), itemsPath: z.string().optional(), idPath: z.string().optional(), repos: z.union([z.literal('connected'), z.array(z.string()).max(100)]).optional() })
           .optional(),
         slack: z.object({ channel: z.string(), on: z.enum(['message', 'mention', 'reaction', 'listen']).describe('listen: sit in the channel and answer only questions it can, in the thread; instructions are optional extras'), reaction: z.string().optional(), contains: z.string().optional() }).optional(),
         deliverToSlackChannel: z.string().optional().describe('A channel ID to post each result in.'),
@@ -280,7 +281,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
             ...(a.replyInThread ? [{ kind: 'thread' as const }] : []),
             ...(a.workerDelivers ? [{ kind: 'worker' as const, text: a.workerDelivers }] : []),
           ],
-          ...(a.watch ? { watch: { server: a.watch.server, tool: a.watch.tool, args: a.watch.args ?? {}, everyMinutes: a.watch.everyMinutes ?? 15, ...(a.watch.itemsPath ? { itemsPath: a.watch.itemsPath } : {}), ...(a.watch.idPath ? { idPath: a.watch.idPath } : {}) } } : {}),
+          ...(a.watch ? { watch: { server: a.watch.server, tool: a.watch.tool, args: a.watch.args ?? {}, everyMinutes: a.watch.everyMinutes ?? 15, ...(a.watch.itemsPath ? { itemsPath: a.watch.itemsPath } : {}), ...(a.watch.idPath ? { idPath: a.watch.idPath } : {}), ...(a.watch.repos ? { repos: a.watch.repos } : {}) } } : {}),
           ...(a.slack ? { slack: a.slack } : {}),
         }),
       ),
@@ -862,6 +863,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       description:
         "Have overgo write a change to one of a worker's flows from plain words (e.g. \"run the tests before you push\"). Returns the new flow and what changed; nothing is saved. " +
         'Pass yaml from an earlier draft to change that draft again. Then try_flow_change on a past run, or save_flow_change. ' +
+        'If other workers share the flow (worker_flows\' sharedWith), say before saving that it will become this worker\'s own copy. ' +
         'To have it post results to Slack, just say so ("post the top 10 to channel C…"): it adds a step that uses the server\'s notify call.',
       inputSchema: { worker: z.string(), flowId: z.string(), ask: z.string().min(1).max(2000), yaml: z.string().optional() },
     },
@@ -871,7 +873,10 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
   tool(
     'save_flow_change',
     {
-      description: "Save a drafted flow change, from draft_flow_change, so the worker works that way from its next run. everyone: change it for the other workers that share it too.",
+      description:
+        "Save a drafted flow change, from draft_flow_change, so the worker works that way from its next run. " +
+        "If other workers run the same flow (worker_flows' sharedWith), the worker gets its own copy and theirs is left as it was, unless everyone is set: " +
+        "then it changes for all of them, which needs you to manage them all or be an admin. Tell the person which happened: the result's said and copied.",
       inputSchema: { worker: z.string(), flowId: z.string(), yaml: z.string().min(1), everyone: z.boolean().optional() },
     },
     async ({ worker, flowId, yaml, everyone }) => out(org.saveFlowEdit(caller, worker, flowId, yaml, everyone === true)),
@@ -935,6 +940,9 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
           'retentionDays, answersAtOnce and codeRunsAtOnce (answers and runs in their own checkout every worker together may have going at once; null: what the machine can take), sso ({issuer, clientId, allowedDomains, required}), people ({email: Slack id}), fleet ([{name, url}]), ' +
           'redactSecrets (scrub credentials out of what workers say), sensitiveTools (tool names whose output may hold customer data: a worker holding one keeps nothing past its conversation, and personal data is scrubbed from what it posts), providerModels ({model id: Bedrock or Vertex id}), ' +
           'modelDefaults ({provider: {fast|standard|thinking|frontier: model id}}: which model each tier means here), workerModelCeiling ("fast", "standard" or "thinking": the highest tier a worker that doesn’t write code may run). ' +
+          'repoAudiences ({repo name: {people, groups ("team:<name>"), roles}}: who may see a repo’s code; a worker that reads it answers only them, its manager and admins), ' +
+          'groundRules (text every worker reads above its job: what no worker here does, whoever asks), slackCodeLines (most lines of code one Slack message may carry; 0 or unset: no limit), ' +
+          'externalSlackChannels (true lets overgo post in Slack Connect channels; default false), bedrockGuardrail ({id, version}: a Bedrock guardrail put on every worker’s Claude call). ' +
           'Read org_rules first, and confirm the change with the person.',
         inputSchema: { patch: z.record(z.string(), z.unknown()) },
       },

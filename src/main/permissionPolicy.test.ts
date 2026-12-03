@@ -73,6 +73,11 @@ describe('isReadOnlyBashCommand', () => {
     'grep -rIl --include=*.{js,ts} -i foo src | head -5',
     'sort -rn a.txt',
     'git log --oneline -n 5 --author "Pat" -- src',
+    "git log --format='%h %an %s' 8993e9f..dc63dd4",
+    "git log --pretty=format:'%h %s' master..HEAD",
+    'git log --format="%h %s" -5',
+    'git diff -w --ignore-cr-at-eol master...HEAD',
+    'git diff --ignore-space-at-eol --stat master...HEAD',
     'git diff --stat --cached',
     'git show --name-only HEAD',
     'git grep -n -e foo -- src',
@@ -145,6 +150,12 @@ describe('isReadOnlyBashCommand', () => {
     'echo x >&1foo',
     'echo x >/dev/nullfoo',
     "rg --p''re=sh x .",
+    "'git' diff'--output'='/tmp/x'",
+    "git diff x--output='/tmp/x'",
+    "git diff --output='/tmp/x'",
+    'git log --format="$(touch x)"',
+    'git log --format="a\\$b"',
+    "git fetch origin master",
     'rg --p\\re=sh x .',
     'rg --pre=sh x .',
     'sort --out=F a',
@@ -501,5 +512,34 @@ describe('safeForRestOfTurn', () => {
     expect(safeForRestOfTurn('Read', { file_path: '/repo/a.ts' }, '/repo')).toBe(true);
     expect(safeForRestOfTurn('mcp__acme__list_issues', {}, '/repo')).toBe(true);
     expect(safeForRestOfTurn('Write', { file_path: '/repo/a.ts' }, '/repo')).toBe(true);
+  });
+});
+
+describe('git fetch, where a read check allows it', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'fetchread-'));
+  it('is off unless asked for', () => {
+    expect(bashReadsOnlyUnder('git fetch origin master', root, [root])).toBe(false);
+  });
+  it.each([
+    'git fetch origin master',
+    'git fetch -q origin refs/pull-requests/26640/from',
+    'git fetch --no-tags origin master:refs/remotes/origin/master',
+    'git fetch origin master && git diff origin/master...FETCH_HEAD --stat',
+    'git fetch --prune',
+  ])('fetches: %s', (cmd) => {
+    expect(bashReadsOnlyUnder(cmd, root, [root], { fetches: true })).toBe(true);
+  });
+  it.each([
+    'git fetch --upload-pack=sh origin',
+    "git fetch 'ext::sh -c touch% /tmp/x' master",
+    'git fetch https://example.invalid/r.git master',
+    'git fetch ../other master',
+    'git fetch origin master:master',
+    'git fetch origin +master:refs/heads/x',
+    'git fetch -f origin master',
+    'git -c core.sshCommand=sh fetch origin',
+    'git fetch origin master && git push',
+  ])('refuses: %s', (cmd) => {
+    expect(bashReadsOnlyUnder(cmd, root, [root], { fetches: true })).toBe(false);
   });
 });

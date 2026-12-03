@@ -18,7 +18,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 
 import { TEST_SYSTEMS_VERSION, type TestSystem, type TestSystemsFile } from '../../shared/testSystems';
-import { NO_BROWSER, TestSystemsSession, browserMissing, resultValue, type BrowserChild, type ToolResult } from './testSystemsSession';
+import { NO_BROWSER, TestSystemsSession, browserMissing, resultValue, type ApiCallLog, type BrowserChild, type ToolResult } from './testSystemsSession';
 import { HEALTH_PATHS, discoverScript, planFromScan, type Discovered, type ScreenScan } from './testSystemsDiscover';
 import { startBrowserProxy } from './browserProxy';
 
@@ -181,6 +181,27 @@ export function readSystemsFile(file: string): TestSystem[] {
   }
 }
 
+/// The test-systems log, beside the apps' file (org/test-systems.json):
+/// one JSON line per API call a worker makes. Never a body or a header.
+export function callLogFile(systemsFile: string): string {
+  return path.join(path.dirname(systemsFile), 'test-systems-calls.jsonl');
+}
+
+/// The log is trimmed to its newest half once it passes this.
+export const MAX_CALL_LOG_BYTES = 5_000_000;
+
+export function appendCallLog(file: string, entry: ApiCallLog): void {
+  try {
+    fs.appendFileSync(file, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    if (fs.statSync(file).size > MAX_CALL_LOG_BYTES) {
+      const lines = fs.readFileSync(file, 'utf-8').split('\n').filter(Boolean);
+      fs.writeFileSync(file, `${lines.slice(Math.floor(lines.length / 2)).join('\n')}\n`, { mode: 0o600 });
+    }
+  } catch {
+    // A log that can't be written never stops a test.
+  }
+}
+
 function scratch(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-test-systems-'));
 }
@@ -268,6 +289,8 @@ async function main(): Promise<void> {
     ...(process.env.OVERCLI_WORKER ? { worker: process.env.OVERCLI_WORKER } : {}),
     ...(process.env.OVERCLI_WORKER_FORMER ? { formerNames: process.env.OVERCLI_WORKER_FORMER.split('\n').filter(Boolean) } : {}),
     ...(process.env.OVERCLI_RUN_FILES ? { filesDir: process.env.OVERCLI_RUN_FILES } : {}),
+    ...(process.env.OVERCLI_CONVERSATION ? { run: process.env.OVERCLI_CONVERSATION } : {}),
+    log: (entry) => appendCallLog(callLogFile(file), entry),
     startBrowser: () => startPlaywright(dir, () => readSystemsFile(file)),
     tempDir: () => dir,
   });

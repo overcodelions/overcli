@@ -10,7 +10,7 @@
 
 import type { Backend } from '../types';
 import { friendlyModelLabel, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../modelCatalog';
-import { pickDrafterBackend, resolveWorkerModel } from './drafterBackend';
+import { modelAtTier, pickDrafterBackend, resolveWorkerModel } from './drafterBackend';
 import { capModel, type ModelCeiling } from './modelCeiling';
 import type { Flow, FlowModelRef } from './schema';
 
@@ -144,6 +144,15 @@ export function pickWorkerTurn(args: {
   if (tiers) {
     const to = onOrgTier({ backend, model }, tiers);
     if (to.backend === backend || (args.isEnabled(to.backend) && args.isReady(to.backend, to.model))) return to;
+  }
+  // Held to its ceiling, a model can land on one this server can't run: Ergo
+  // (a Thinking model) under a Fast ceiling became Codex's Fast model, an
+  // OpenAI one, on a Codex with no OpenAI sign-in, and the turn failed. The
+  // ceiling's tier on a backend that can run it instead.
+  if (model !== own && !args.isReady(backend, model)) {
+    const at = (b: Backend) => (args.ceiling && modelAtTier(b, args.ceiling, args.defaults)) || capModel(b, resolveWorkerModel(b, undefined, args.defaults), args.ceiling, args.defaults);
+    const other = pickDrafterBackend({ preferred: args.preferredBackend, isHealthy: (b) => b !== backend && args.isReady(b, at(b)), isEnabled: args.isEnabled });
+    if (other) return { backend: other, model: at(other) };
   }
   return { backend, model };
 }

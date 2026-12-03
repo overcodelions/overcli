@@ -101,23 +101,75 @@ export function unwrapResult(structured: unknown): unknown {
 
 export async function callTool(config: McpServerConfig, tool: string, args: Record<string, unknown>): Promise<ToolCall> {
   try {
-    const res = await withClient(config, (c) => c.callTool({ name: tool, arguments: args }));
-    const parts = Array.isArray(res.content) ? (res.content as Array<{ type?: string; text?: string }>) : [];
-    const text = parts.filter((p) => p.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
-    if (res.isError) return { ok: false, error: text.slice(0, 500) || 'The tool reported an error.' };
-    const structured = unwrapResult((res as { structuredContent?: unknown }).structuredContent);
-    let json: unknown = structured ?? null;
-    if (json === null && text) {
-      try {
-        json = JSON.parse(text);
-      } catch {
-        json = null;
-      }
-    }
-    return { ok: true, text, json };
+    return answerOf(await withClient(config, (c) => c.callTool({ name: tool, arguments: args })));
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
+}
+
+/// The same tool asked once per set of arguments, over one connection: a
+/// watch across 34 repos is one server start a poll, not 34. Each call has
+/// its own minute. `stop`: after an answer that says to (the host is
+/// rate-limiting), the rest aren't asked and come back as `skipped`.
+export async function callToolEach(
+  config: McpServerConfig,
+  tool: string,
+  argsList: Array<Record<string, unknown>>,
+  stop: (call: ToolCall) => boolean = () => false,
+): Promise<Array<ToolCall | { ok: false; error: string; skipped: true }>> {
+  const out: Array<ToolCall | { ok: false; error: string; skipped: true }> = [];
+  let client: Client | null = null;
+  const timed = <T>(p: Promise<T>): Promise<T> => {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    return Promise.race([p, new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error('The tool did not answer within a minute.')), CALL_TIMEOUT_MS)))]).finally(() => {
+      if (timer) clearTimeout(timer);
+    });
+  };
+  try {
+    try {
+      client = await timed(connect(config));
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err);
+      return argsList.map(() => ({ ok: false as const, error }));
+    }
+    let halted = false;
+    for (const args of argsList) {
+      halted ||= out.length > 0 && stop(out[out.length - 1]);
+      if (halted) {
+        out.push({ ok: false, error: 'Not asked this time: the host asked to slow down.', skipped: true });
+        continue;
+      }
+      try {
+        out.push(answerOf(await timed(client.callTool({ name: tool, arguments: args }))));
+      } catch (err) {
+        out.push({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      }
+    }
+    return out;
+  } finally {
+    try {
+      await (client as Client | null)?.close();
+    } catch {
+      // already gone
+    }
+  }
+}
+
+function answerOf(raw: unknown): ToolCall {
+  const res = (raw ?? {}) as { content?: unknown; isError?: unknown; structuredContent?: unknown };
+  const parts = Array.isArray(res.content) ? (res.content as Array<{ type?: string; text?: string }>) : [];
+  const text = parts.filter((p) => p.type === 'text' && typeof p.text === 'string').map((p) => p.text).join('\n');
+  if (res.isError) return { ok: false, error: text.slice(0, 500) || 'The tool reported an error.' };
+  const structured = unwrapResult(res.structuredContent);
+  let json: unknown = structured ?? null;
+  if (json === null && text) {
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = null;
+    }
+  }
+  return { ok: true, text, json };
 }
 
 /// The new items in a tool's answer. A list is found at `itemsPath`, or as

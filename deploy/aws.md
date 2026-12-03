@@ -115,6 +115,15 @@ The role overgo runs as (instance role or task role) needs this on its prefix. D
 
 With a customer-managed KMS key, add `kms:Decrypt` and `kms:GenerateDataKey` on it. overgo reads the secrets at start and every five minutes, so one rotated in Secrets Manager applies without a redeploy.
 
+## A Bedrock guardrail on workers' calls
+
+To put a [Bedrock guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) on every worker's Claude call, make the guardrail in the Bedrock region, then:
+
+1. Set `BedrockGuardrailId` on the stack. That gives the server's role `bedrock:ApplyGuardrail` on it.
+2. Set `bedrockGuardrail` in `org.json`, e.g. `{ "id": "abc123def", "version": "1" }`.
+
+The server's Bedrock proxy adds the guardrail to each InvokeModel call in headers (and to Converse calls in the body), over any guardrail the worker named. See [README.md](README.md#keeping-code-and-data-in) for what it covers and what it doesn't.
+
 ## Workers' AWS roles
 
 Workers never use the instance or task role: that one reads the org's secrets. Each worker gets a role of its own, which the server assumes for its runs and hands out per run, with the worker's name as the session name in CloudTrail. See [Security](docs/security.md#workers-aws-access) for how.

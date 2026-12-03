@@ -69,6 +69,11 @@ export interface WorkerTrigger {
     /// Only these items, by id: "track this ticket". `{{ids}}` in the tool's
     /// arguments is replaced with them, comma-separated.
     tracked?: string[];
+    /// Ask once per repo, with `{{repo}}` and `{{owner}}` in the tool's
+    /// arguments filled in for each: one trigger for open pull requests in
+    /// every repo. `connected`: the org's connected Bitbucket and GitHub
+    /// repos, as they come and go. An item is told apart by its repo too.
+    repos?: 'connected' | string[];
   };
   /// Just say what changed, with a link: no worker turn, so nothing to pay
   /// for while it's quiet. The worker only runs when asked to do more.
@@ -95,6 +100,10 @@ export interface WorkerTrigger {
   /// switching a trigger on never floods a worker with the backlog.
   seen?: string[];
   seeded?: boolean;
+  /// Watch across repos: the repos whose items are already recorded. A repo
+  /// connected later is recorded on its first answer, the way the first
+  /// poll is, so its open backlog doesn't fire.
+  seededRepos?: string[];
   /// Listen: the threads it has answered in, as `channel:ts`. What a person
   /// says there next may be a follow-up for it, so it hears those too.
   threads?: string[];
@@ -161,6 +170,12 @@ export interface TriggerDeps {
     | { ok: false; error: string };
   toolConfig(name: string): McpServerConfig | null;
   callTool(config: McpServerConfig, tool: string, args: Record<string, unknown>): Promise<ToolCall>;
+  /// The same tool once per set of arguments, over one connection. Absent:
+  /// one `callTool` each.
+  callToolEach?(config: McpServerConfig, tool: string, argsList: Array<Record<string, unknown>>, stop?: (call: ToolCall) => boolean): Promise<Array<ToolCall | Skipped>>;
+  /// The org's connected Bitbucket and GitHub repos, for a watch on
+  /// `repos: 'connected'`. Absent: none.
+  connectedRepos?(): RepoRef[];
   slack?: {
     /// `as`: post under the worker's name and face, as the front door does.
     post(channel: string, text: string, threadTs?: string, as?: { name: string; iconUrl?: string }): Promise<boolean>;
@@ -216,6 +231,10 @@ export interface TriggerDeps {
 
 export const MIN_WATCH_MINUTES = 5;
 const MAX_PER_POLL = 10;
+/// The most repos one watch asks about in a poll.
+export const MAX_WATCH_REPOS = 100;
+/// The repos "Test it" asks: enough to see the shape, quick to answer.
+const TEST_REPOS = 5;
 const MAX_SEEN = 5000;
 const MAX_THREADS = 1000;
 
@@ -273,6 +292,13 @@ export class TriggerService {
       if (w.changes !== undefined && !/^[A-Za-z0-9_.-]{1,120}$/.test(w.changes)) return 'Name the field to watch as a path, e.g. fields.status.name.';
       if (t.notifyOnly && !w.changes) return 'A plain notice is for changes: pick the field to watch.';
       if (!Number.isFinite(w.everyMinutes) || w.everyMinutes < MIN_WATCH_MINUTES) return `Check at most every ${MIN_WATCH_MINUTES} minutes.`;
+      if (w.repos !== undefined) {
+        if (w.repos !== 'connected' && (!Array.isArray(w.repos) || !w.repos.length)) return 'Name the repos to ask about, or ask about every connected repo.';
+        if (Array.isArray(w.repos) && w.repos.length > MAX_WATCH_REPOS) return `At most ${MAX_WATCH_REPOS} repos in one watch.`;
+        if (Array.isArray(w.repos) && !w.repos.every((r) => typeof r === 'string' && REPO_REF_RE.test(r))) return 'Name each repo as name or owner/name.';
+        if (!JSON.stringify(w.args ?? {}).includes('{{repo}}')) return 'Put {{repo}} in the tool\'s arguments where the repo goes, e.g. /repositories/acme/{{repo}}/pullrequests.';
+        if (w.tracked) return 'Tracking items by id works on one repo\'s watch, not across repos.';
+      }
     } else if (t.kind === 'slack') {
       const s = t.slack;
       if (!s?.channel || !/^[CG][A-Z0-9]{6,}$/.test(s.channel)) return 'Give the Slack channel ID (it looks like C012AB3CD; in Slack: channel details → bottom).';
@@ -324,6 +350,7 @@ export class TriggerService {
     if (patch.watch && query(patch.watch) !== query(all[i].watch)) {
       next.seen = [];
       next.seeded = false;
+      next.seededRepos = [];
       next.states = {};
     }
     const invalid = this.validate(next);
@@ -356,12 +383,60 @@ export class TriggerService {
     return this.deps.callTool(config, tool, args);
   }
 
-  async test(watch: NonNullable<WorkerTrigger['watch']>): Promise<{ ok: true; items: WatchItem[] } | { ok: false; error: string }> {
+  async test(watch: NonNullable<WorkerTrigger['watch']>): Promise<{ ok: true; items: WatchItem[]; note?: string } | { ok: false; error: string }> {
     const config = this.deps.toolConfig(watch.server);
     if (!config) return { ok: false, error: `${watch.server} isn't installed on this server. Install it on Setup → Tools.` };
-    const res = await this.deps.callTool(config, watch.tool, argsFor(watch));
+    if (watch.repos && !JSON.stringify(watch.args ?? {}).includes('{{repo}}')) return { ok: false, error: 'Put {{repo}} in the tool\'s arguments where the repo goes, e.g. "path": "/repositories/acme/{{repo}}/pullrequests". The arguments are empty or name one repo.' };
+    const res = await this.ask(config, watch, TEST_REPOS);
     if (!res.ok) return res;
-    return { ok: true, items: itemsFrom(res, watch) };
+    return { ok: true, items: res.answers.flatMap((a) => a.items), ...(res.note ? { note: res.note } : {}) };
+  }
+
+  /// The repos a watch asks about, or null for a watch on one question.
+  reposFor(watch: NonNullable<WorkerTrigger['watch']>): RepoRef[] | null {
+    if (!watch.repos) return null;
+    const refs = watch.repos === 'connected' ? (this.deps.connectedRepos?.() ?? []) : watch.repos.map(repoRef);
+    const seen = new Set<string>();
+    return refs.filter((r) => !seen.has(repoLabel(r)) && seen.add(repoLabel(r))).slice(0, MAX_WATCH_REPOS);
+  }
+
+  /// A watch's question, asked once, or once per repo. `answers`: what each
+  /// repo that answered holds (`repo` absent for a single question).
+  /// `note`: the repos that couldn't be read, said plainly. Fails only when
+  /// nothing answered.
+  private async ask(config: McpServerConfig, watch: NonNullable<WorkerTrigger['watch']>, limit?: number): Promise<{ ok: true; answers: Array<{ repo?: string; items: WatchItem[] }>; note?: string; asked?: string[] } | { ok: false; error: string }> {
+    const all = this.reposFor(watch);
+    if (!all) {
+      const res = await this.deps.callTool(config, watch.tool, argsFor(watch));
+      return res.ok ? { ok: true, answers: [{ items: itemsFrom(res, watch) }] } : res;
+    }
+    if (!all.length) return { ok: false, error: watch.repos === 'connected' ? 'No Bitbucket or GitHub repos are connected yet. Connect them on Setup → Repos.' : 'No repos to ask about.' };
+    const repos = limit ? all.slice(0, limit) : all;
+    const argsList = repos.map((r) => argsFor(watch, r));
+    const calls: Array<ToolCall | Skipped> = this.deps.callToolEach ? await this.deps.callToolEach(config, watch.tool, argsList, rateLimited) : await eachInTurn(argsList, (a) => this.deps.callTool(config, watch.tool, a), rateLimited);
+    const answers: Array<{ repo: string; items: WatchItem[] }> = [];
+    // Failures by what was said: the same refusal from every repo is said once.
+    const failed = new Map<string, string[]>();
+    let failures = 0;
+    let skipped = 0;
+    calls.forEach((res, i) => {
+      const label = repoLabel(repos[i]);
+      if (res.ok) answers.push({ repo: label, items: itemsFrom(res, watch).map((x) => fromRepo(x, repos[i])) });
+      else if ('skipped' in res) skipped++;
+      else {
+        failures++;
+        const why = res.error.split('\n')[0].slice(0, 240);
+        failed.set(why, [...(failed.get(why) ?? []), label]);
+      }
+    });
+    const why = [...failed].slice(0, 3).map(([error, labels]) => (labels.length === failures && failures > 1 ? error : `${labels.slice(0, 3).join(', ')}${labels.length > 3 ? ` and ${labels.length - 3} more` : ''}: ${error}`));
+    const parts = [
+      failures ? `${failures === repos.length ? `None of the ${repos.length} repos could be read` : `${failures} of ${repos.length} repos couldn't be read`}: ${why.join('; ')}${failed.size > 3 ? '; …' : ''}.` : '',
+      skipped ? `The host is rate-limiting: ${skipped} repo${skipped === 1 ? '' : 's'} wait for the next check. Check less often if this keeps happening.` : '',
+      limit && all.length > limit ? `A test asks the first ${limit} of ${all.length} repos; the watch asks them all.` : '',
+    ].filter(Boolean);
+    if (!answers.length) return { ok: false, error: parts.join(' ') || 'No repo answered.' };
+    return { ok: true, answers, ...(parts.length ? { note: parts.join(' ') } : {}), asked: repos.map(repoLabel) };
   }
 
   // ---- WATCH ---------------------------------------------------------------
@@ -404,25 +479,37 @@ export class TriggerService {
         this.patchState(id, { lastPolledAt: this.now(), lastError: undefined });
         return;
       }
-      const res = await this.deps.callTool(config, t.watch.tool, argsFor(t.watch));
+      const res = await this.ask(config, t.watch);
       if (!res.ok) {
         this.patchState(id, { lastPolledAt: this.now(), lastError: res.error });
         return;
       }
-      const items = itemsFrom(res, t.watch);
+      const lastError = res.note;
       const fresh = this.get(id);
       if (!fresh) return;
-      if (fresh.watch?.changes) return this.changed(fresh, items);
+      if (fresh.watch?.changes) return this.changed(fresh, res.answers.flatMap((a) => a.items), lastError);
       const seen = new Set(fresh.seen ?? []);
       if (!fresh.seeded) {
-        this.patchState(id, { seen: items.map((x) => x.id).slice(-MAX_SEEN), seeded: true, lastPolledAt: this.now(), lastError: undefined });
+        const items = res.answers.flatMap((a) => a.items);
+        this.patchState(id, { seen: items.map((x) => x.id).slice(-MAX_SEEN), seeded: true, ...(res.asked ? { seededRepos: answered(res.answers) } : {}), lastPolledAt: this.now(), lastError });
         this.deps.log(`triggers: ${fresh.name} is watching; ${items.length} item${items.length === 1 ? '' : 's'} already there are skipped.`);
         return;
       }
+      // A repo answering for the first time (connected since, or unreadable
+      // until now): what it already has is recorded, not fired.
+      const known = new Set(fresh.seededRepos ?? []);
+      const newcomers = res.asked ? res.answers.filter((a) => a.repo && !known.has(a.repo)) : [];
+      const quiet = newcomers.flatMap((a) => a.items.map((x) => x.id));
+      if (newcomers.length) this.deps.log(`triggers: ${fresh.name} now asks ${newcomers.map((a) => a.repo).join(', ')}; ${quiet.length} item${quiet.length === 1 ? '' : 's'} already there are skipped.`);
+      const quietSet = new Set(quiet);
+      const items = res.answers.flatMap((a) => a.items).filter((x) => !quietSet.has(x.id));
       const brandNew = items.filter((x) => !seen.has(x.id));
       const firing = brandNew.slice(0, MAX_PER_POLL);
       const backlog = brandNew.length - firing.length;
-      this.patchState(id, { seen: [...seen, ...firing.map((x) => x.id)].slice(-MAX_SEEN), lastPolledAt: this.now(), lastError: undefined });
+      // Kept: the repos still asked about, so one disconnected and connected
+      // again is recorded afresh.
+      const seededRepos = res.asked ? [...new Set([...(fresh.seededRepos ?? []).filter((r) => res.asked!.includes(r)), ...answered(res.answers)])] : undefined;
+      this.patchState(id, { seen: [...seen, ...quiet, ...firing.map((x) => x.id)].slice(-MAX_SEEN), ...(seededRepos ? { seededRepos } : {}), lastPolledAt: this.now(), lastError });
       if (backlog > 0) this.deps.log(`triggers: ${fresh.name} has ${backlog} more new item${backlog === 1 ? '' : 's'}; they fire on the next polls.`);
       for (const item of firing) this.fire(fresh, item);
     } finally {
@@ -433,7 +520,7 @@ export class TriggerService {
   /// Changes: compare each item's field with what it was last time. An item
   /// seen for the first time is only recorded, so tracking one more ticket
   /// doesn't announce where it already stands.
-  private changed(t: WorkerTrigger, items: WatchItem[]): void {
+  private changed(t: WorkerTrigger, items: WatchItem[], lastError?: string): void {
     const field = t.watch!.changes!;
     const states = { ...(t.states ?? {}) };
     const moves: Array<{ item: WatchItem; from: string; to: string }> = [];
@@ -448,7 +535,7 @@ export class TriggerService {
     // Keep only what is still asked about (and a cap), so the record doesn't grow forever.
     const tracked = t.watch!.tracked ? new Set(t.watch!.tracked) : null;
     const keep = Object.fromEntries(Object.entries(states).filter(([k]) => !tracked || tracked.has(k)).slice(-MAX_SEEN));
-    this.patchState(t.id, { states: keep, seeded: true, lastPolledAt: this.now(), lastError: undefined });
+    this.patchState(t.id, { states: keep, seeded: true, lastPolledAt: this.now(), lastError });
     for (const m of moves.slice(0, MAX_PER_POLL)) {
       const item = { ...m.item, title: `${m.item.title} moved from ${m.from} to ${m.to}`, data: { change: { field, from: m.from, to: m.to }, item: m.item.data } };
       if (t.notifyOnly) void this.notice(t, m.item, m.from, m.to);
@@ -1127,12 +1214,58 @@ function moveText(item: WatchItem, from: string, to: string): string {
   return `*${escapeMrkdwn(item.title)}* moved from _${escapeMrkdwn(from)}_ to *${escapeMrkdwn(to)}*${link}`;
 }
 
-/// The tool's arguments, with `{{ids}}` in any string replaced by the tracked ids.
-export function argsFor(watch: NonNullable<WorkerTrigger['watch']>): Record<string, unknown> {
+/// The tool's arguments, with `{{ids}}` in any string replaced by the
+/// tracked ids, and `{{repo}}` / `{{owner}}` by the repo asked about.
+export function argsFor(watch: NonNullable<WorkerTrigger['watch']>, repo?: RepoRef): Record<string, unknown> {
   const ids = (watch.tracked ?? []).join(', ');
+  const fill = (v: string) => {
+    const out = v.replace(/\{\{ids\}\}/g, ids);
+    return repo ? out.replace(/\{\{repo\}\}/g, repo.name).replace(/\{\{owner\}\}/g, repo.owner) : out;
+  };
   const swap = (v: unknown): unknown =>
-    typeof v === 'string' ? v.replace(/\{\{ids\}\}/g, ids) : Array.isArray(v) ? v.map(swap) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x)])) : v;
+    typeof v === 'string' ? fill(v) : Array.isArray(v) ? v.map(swap) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, swap(x)])) : v;
   return swap(watch.args ?? {}) as Record<string, unknown>;
+}
+
+/// A repo a watch asks about. `owner` is empty when only the name was given.
+export interface RepoRef {
+  owner: string;
+  name: string;
+}
+
+const REPO_REF_RE = /^(?:[A-Za-z0-9_.-]{1,100}\/)?[A-Za-z0-9_.-]{1,100}$/;
+
+export function repoRef(s: string): RepoRef {
+  const [a, b] = s.trim().split('/');
+  return b === undefined ? { owner: '', name: a } : { owner: a, name: b };
+}
+
+export const repoLabel = (r: RepoRef): string => (r.owner ? `${r.owner}/${r.name}` : r.name);
+
+/// An item from one repo of many: its id carries the repo, since pull
+/// request 42 is in more than one; its title says which; the worker sees it.
+function fromRepo(item: WatchItem, repo: RepoRef): WatchItem {
+  const label = repoLabel(repo);
+  const data = item.data && typeof item.data === 'object' && !Array.isArray(item.data) ? { repo: label, ...(item.data as Record<string, unknown>) } : { repo: label, item: item.data };
+  return { ...item, id: `${label}#${item.id}`, title: `${repo.name}: ${item.title}`.slice(0, 160), data };
+}
+
+const answered = (answers: Array<{ repo?: string }>): string[] => answers.flatMap((a) => (a.repo ? [a.repo] : []));
+
+/// The host saying to slow down: the rest of the repos wait for the next check.
+const rateLimited = (call: ToolCall): boolean => !call.ok && /\b429\b|rate.?limit|too many requests/i.test(call.error);
+
+/// A repo not asked this poll, because the host asked to slow down.
+export type Skipped = { ok: false; error: string; skipped: true };
+
+async function eachInTurn(argsList: Array<Record<string, unknown>>, call: (a: Record<string, unknown>) => Promise<ToolCall>, stop: (c: ToolCall) => boolean): Promise<Array<ToolCall | Skipped>> {
+  const out: Array<ToolCall | Skipped> = [];
+  let halted = false;
+  for (const a of argsList) {
+    halted ||= out.length > 0 && stop(out[out.length - 1]);
+    out.push(halted ? { ok: false, error: 'Not asked this time: the host asked to slow down.', skipped: true } : await call(a));
+  }
+  return out;
 }
 
 /// What a listening worker is told before each message: the part a manager
