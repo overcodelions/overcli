@@ -347,6 +347,24 @@ describe('following up on a question', () => {
     expect(await call('check_question', { askId: asked.askId })).toMatchObject({ work: want });
   });
 
+  it('gives each new question a conversation of its own, and a follow-up the same one', async () => {
+    const conversations: Array<string | undefined> = [];
+    const { org } = setup({
+      errand: async (_id, _text, _attachments, conversation) => {
+        conversations.push(conversation);
+        return { ok: true, result: { orchestrationId: 'o', count: 0, queued: 0, launchedNothing: true, reply: 'Done.' } as never };
+      },
+    });
+    const call = await connect(org, pat);
+    const first = await call('ask_worker', { worker: 'Mario', message: 'Which acme orders failed today?' });
+    await call('ask_worker', { worker: 'Mario', message: 'Something else entirely.' });
+    await call('ask_worker', { followUpOn: first.askId, message: 'Retry the second one.' });
+    expect(conversations[0]).toMatch(/^mcp:/);
+    expect(conversations[1]).toMatch(/^mcp:/);
+    expect(conversations[1]).not.toBe(conversations[0]);
+    expect(conversations[2]).toBe(conversations[0]);
+  });
+
   it('carries on from an earlier answer, to the same worker, quoting it', async () => {
     const { org, prompts } = asking();
     const call = await connect(org, pat);

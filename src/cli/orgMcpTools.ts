@@ -7,6 +7,8 @@
 // and Claude walks the hire through these tools; the rules are the same as in
 // Slack and the console because they all call the same service.
 
+import { randomUUID } from 'node:crypto';
+
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -132,7 +134,15 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         }
         target = ask.workerId;
         replyTo = `ask:${ask.id}`;
-        conversation = ask.conversation;
+        // An ask from before MCP asks had their own conversation went to the
+        // desk; carry on from it in one of its own, the quote above is enough.
+        conversation = ask.conversation ?? `mcp:${ask.id}`;
+      } else {
+        // A conversation of its own, like a Slack thread. Without one it would
+        // join the worker's desk thread for the day: shared with whoever else
+        // asks there, and every unrelated question paying to re-read the
+        // ones before it. A follow-up carries this key on.
+        conversation = `mcp:${randomUUID()}`;
       }
       if (!target) return failure('Say which worker, or pass followUpOn.');
       const started = org.startAsk(caller, target, message, 'mcp', undefined, replyTo, conversation);
