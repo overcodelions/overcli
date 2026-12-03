@@ -57,3 +57,44 @@ describe('permission broker inherited credentials', () => {
     expect(handler).not.toHaveBeenCalled();
   });
 });
+
+describe('answers go back to the connection that asked', () => {
+  it('keeps two parallel hook calls on one run apart, whatever order they are answered in', async () => {
+    const { launchEnv } = await broker.registerHookSession('codex-conv' as UUID);
+    const first = await socketFor(launchEnv);
+    const second = await socketFor(launchEnv);
+    const lines = (socket: net.Socket) => createInterface({ input: socket })[Symbol.asyncIterator]();
+    const firstLines = lines(first);
+    const secondLines = lines(second);
+    first.write(JSON.stringify({ type: 'approval', requestId: 'r1', toolName: 'Bash', toolInput: { command: 'rg a' } }) + '\n');
+    second.write(JSON.stringify({ type: 'approval', requestId: 'r2', toolName: 'Bash', toolInput: { command: 'rg b' } }) + '\n');
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+    expect(broker.resolve('codex-conv' as UUID, 'r2', { behavior: 'deny', message: 'no' })).toBe(true);
+    expect(broker.resolve('codex-conv' as UUID, 'r1', { behavior: 'allow' })).toBe(true);
+    expect(JSON.parse(String((await firstLines.next()).value))).toMatchObject({ type: 'decision', requestId: 'r1', behavior: 'allow' });
+    expect(JSON.parse(String((await secondLines.next()).value))).toMatchObject({ type: 'decision', requestId: 'r2', behavior: 'deny' });
+  });
+});
+
+// RRW-codex-card-outlives-hook: a hook that gives up closes its connection.
+describe('a call whose asker gave up', () => {
+  it('is reported once its connection closes unanswered, and not once answered', async () => {
+    const abandoned = vi.fn();
+    const own = new ClaudePermissionBroker(handler, abandoned);
+    try {
+      const { launchEnv } = await own.registerHookSession('codex-conv' as UUID);
+      const waited = await socketFor(launchEnv);
+      const answered = await socketFor(launchEnv);
+      waited.write(JSON.stringify({ type: 'approval', requestId: 'r1', toolName: 'Bash', toolInput: { command: 'rg a' } }) + '\n');
+      answered.write(JSON.stringify({ type: 'approval', requestId: 'r2', toolName: 'Bash', toolInput: { command: 'rg b' } }) + '\n');
+      await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+      own.resolve('codex-conv' as UUID, 'r2', { behavior: 'allow' });
+      answered.destroy();
+      waited.destroy();
+      await vi.waitFor(() => expect(abandoned).toHaveBeenCalledWith('codex-conv', 'r1'));
+      expect(abandoned).toHaveBeenCalledTimes(1);
+    } finally {
+      own.shutdown();
+    }
+  });
+});

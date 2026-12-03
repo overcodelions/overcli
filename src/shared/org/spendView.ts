@@ -76,22 +76,7 @@ const personKey = (p: { by: string; slackUserId?: string }) => p.slackUserId ?? 
 /// Each worker's month by who caused it, biggest first. Runs traced to nobody
 /// aren't listed: they're what's left of the worker's total.
 export function usersByWorker(runs: readonly RunCost[], asks: readonly SpendAsk[], teamRuns: readonly SpendTeamRun[]): Map<string, WorkerUser[]> {
-  const trace = runTracer(asks, teamRuns);
-  const out = new Map<string, Map<string, WorkerUser>>();
-  for (const r of runs) {
-    const t = trace(r);
-    if (t.source === 'other') continue;
-    const by = t.by ?? 'someone';
-    const who = { by, ...(t.slackUserId ? { slackUserId: t.slackUserId } : {}) };
-    const key = t.teamName ? `team:${t.teamName}:${personKey(who)}` : personKey(who);
-    const users = out.get(r.workerId) ?? new Map<string, WorkerUser>();
-    const row = users.get(key) ?? { label: t.teamName ? `${t.teamName}, for ${by}` : by, ...who, ...(t.teamName ? { teamName: t.teamName } : {}), spentUSD: 0, bySource: {} };
-    row.spentUSD += r.costUSD;
-    row.bySource[t.source] = (row.bySource[t.source] ?? 0) + r.costUSD;
-    users.set(key, row);
-    out.set(r.workerId, users);
-  }
-  return new Map([...out].map(([id, users]) => [id, [...users.values()].sort((a, b) => b.spentUSD - a.spentUSD)]));
+  return usersByWorkerTraced(runs, runTracer(asks, teamRuns));
 }
 
 /// What one person has cost one worker this month, across their asks and the
@@ -208,6 +193,12 @@ export interface DatedRunCost {
   at: number;
   id?: string;
   parentOrchestrationId?: string;
+  /// A flow run, or a turn outside one (an answer, planning).
+  kind?: 'run' | 'turn';
+  /// The flow's name for a run; the turn's kind for a turn.
+  name?: string;
+  /// The cost by model, where it was kept.
+  models?: Record<string, number>;
 }
 
 export interface SpendDay {
@@ -269,4 +260,119 @@ export function spendByDay(runs: readonly DatedRunCost[], from: string, to: stri
     const bySource = SPEND_SOURCES.flatMap((source) => (per.sources.has(source) ? [{ source, costUSD: per.sources.get(source)! }] : []));
     return { date, totalUSD: byWorker.reduce((n, w) => n + w.costUSD, 0), byWorker, bySource };
   });
+}
+
+/// One slice of a breakdown, biggest first.
+export interface SpendSlice {
+  key: string;
+  costUSD: number;
+  /// Runs and turns in it.
+  count: number;
+}
+
+/// A range's spend, every way the Reports page splits it.
+export interface SpendBreakdown {
+  totalUSD: number;
+  runs: number;
+  turns: number;
+  runsUSD: number;
+  turnsUSD: number;
+  byWorker: Array<{ workerId: string; spentUSD: number; runs: number; turns: number; bySource: Partial<Record<SpendSource, number>>; users: WorkerUser[]; otherUSD: number }>;
+  /// By model; spend with no model kept is under the empty key.
+  byModel: SpendSlice[];
+  /// By process (flow), runs only.
+  byFlow: SpendSlice[];
+  /// By who asked; spend traced to no one is under the empty key.
+  byPerson: Array<SpendSlice & { slackUserId?: string }>;
+  /// The costliest runs in the range, what fell in it.
+  topRuns: Array<{ id: string; workerId: string; name: string; costUSD: number; lastAt: number; source: SpendSource; by?: string }>;
+}
+
+const TOP_RUNS = 10;
+
+/// Split a range's rows by worker, model, process, person and run.
+export function spendBreakdown(rows: readonly DatedRunCost[], trace: (r: DatedRunCost) => RunTrace): SpendBreakdown {
+  const add = (m: Map<string, SpendSlice>, key: string, usd: number, count = 1) => {
+    const s = m.get(key) ?? { key, costUSD: 0, count: 0 };
+    s.costUSD += usd;
+    s.count += count;
+    m.set(key, s);
+  };
+  const models = new Map<string, SpendSlice>();
+  const flows = new Map<string, SpendSlice>();
+  const people = new Map<string, SpendSlice & { slackUserId?: string }>();
+  const workers = new Map<string, SpendBreakdown['byWorker'][number]>();
+  const runs = new Map<string, SpendBreakdown['topRuns'][number]>();
+  const runIdsByWorker = new Map<string, Set<string>>();
+  let totalUSD = 0, runsUSD = 0, turnsUSD = 0, turns = 0;
+  for (const r of rows) {
+    if (!(r.costUSD > 0)) continue;
+    const isTurn = r.kind === 'turn' || (r.id ?? '').startsWith('turn:');
+    const t = trace(r);
+    totalUSD += r.costUSD;
+    // A run spread over several days is several rows but one run.
+    const runKey = r.id ?? `${r.workerId}:${r.at}`;
+    const firstOfRun = isTurn || !runs.has(runKey);
+    if (isTurn) { turnsUSD += r.costUSD; turns += 1; } else runsUSD += r.costUSD;
+    let split = 0;
+    for (const [m, v] of Object.entries(r.models ?? {})) { add(models, m, v, firstOfRun ? 1 : 0); split += v; }
+    if (r.costUSD - split > 0.000_001) add(models, '', r.costUSD - split, split ? 0 : firstOfRun ? 1 : 0);
+    if (!isTurn) {
+      add(flows, r.name || '', r.costUSD, firstOfRun ? 1 : 0);
+      const run = runs.get(runKey) ?? { id: runKey, workerId: r.workerId, name: r.name || '', costUSD: 0, lastAt: 0, source: t.source, ...(t.by ? { by: t.by } : {}) };
+      run.costUSD += r.costUSD;
+      run.lastAt = Math.max(run.lastAt, r.at);
+      runs.set(runKey, run);
+    }
+    const pKey = t.source === 'other' ? '' : t.slackUserId ?? `name:${(t.by ?? 'someone').trim().toLowerCase()}`;
+    const person = people.get(pKey) ?? { key: pKey ? t.by ?? 'someone' : '', costUSD: 0, count: 0, ...(t.slackUserId ? { slackUserId: t.slackUserId } : {}) };
+    person.costUSD += r.costUSD;
+    person.count += firstOfRun ? 1 : 0;
+    people.set(pKey, person);
+    const w = workers.get(r.workerId) ?? { workerId: r.workerId, spentUSD: 0, runs: 0, turns: 0, bySource: {}, users: [], otherUSD: 0 };
+    w.spentUSD += r.costUSD;
+    if (isTurn) w.turns += 1;
+    else {
+      const ids = runIdsByWorker.get(r.workerId) ?? new Set<string>();
+      if (!ids.has(runKey)) { ids.add(runKey); w.runs += 1; }
+      runIdsByWorker.set(r.workerId, ids);
+    }
+    w.bySource[t.source] = (w.bySource[t.source] ?? 0) + r.costUSD;
+    if (t.source === 'other') w.otherUSD += r.costUSD;
+    workers.set(r.workerId, w);
+  }
+  const users = usersByWorkerTraced(rows, trace);
+  for (const w of workers.values()) w.users = users.get(w.workerId) ?? [];
+  const desc = <T extends { costUSD: number }>(xs: Iterable<T>) => [...xs].sort((a, b) => b.costUSD - a.costUSD);
+  return {
+    totalUSD,
+    runs: runs.size,
+    turns,
+    runsUSD,
+    turnsUSD,
+    byWorker: [...workers.values()].sort((a, b) => b.spentUSD - a.spentUSD),
+    byModel: desc(models.values()),
+    byFlow: desc(flows.values()),
+    byPerson: desc(people.values()),
+    topRuns: desc(runs.values()).slice(0, TOP_RUNS),
+  };
+}
+
+/// `usersByWorker` with a tracer already made.
+function usersByWorkerTraced<R extends { workerId: string; costUSD: number; id?: string; parentOrchestrationId?: string }>(rows: readonly R[], trace: (r: R) => RunTrace): Map<string, WorkerUser[]> {
+  const out = new Map<string, Map<string, WorkerUser>>();
+  for (const r of rows) {
+    const t = trace(r);
+    if (t.source === 'other' || !(r.costUSD > 0)) continue;
+    const by = t.by ?? 'someone';
+    const who = { by, ...(t.slackUserId ? { slackUserId: t.slackUserId } : {}) };
+    const key = t.teamName ? `team:${t.teamName}:${personKey(who)}` : personKey(who);
+    const users = out.get(r.workerId) ?? new Map<string, WorkerUser>();
+    const row = users.get(key) ?? { label: t.teamName ? `${t.teamName}, for ${by}` : by, ...who, ...(t.teamName ? { teamName: t.teamName } : {}), spentUSD: 0, bySource: {} };
+    row.spentUSD += r.costUSD;
+    row.bySource[t.source] = (row.bySource[t.source] ?? 0) + r.costUSD;
+    users.set(key, row);
+    out.set(r.workerId, users);
+  }
+  return new Map([...out].map(([id, users]) => [id, [...users.values()].sort((a, b) => b.spentUSD - a.spentUSD)]));
 }

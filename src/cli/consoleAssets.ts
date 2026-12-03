@@ -1759,6 +1759,19 @@ label.field > input, label.field > select, label.field > textarea { font-weight:
 .sp-of .faint { font-size: 12px; }
 table.data td.sp-hot { color: var(--need); font-weight: 600; }
 table.data td.sp-users { white-space: normal; min-width: 200px; max-width: 360px; font-size: 13px; color: var(--muted); }
+/* Spend report: a grid of what the money went on, each a ranked list with a
+   bar against the biggest. */
+.sp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr)); gap: 22px; }
+.sp-rank { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.sp-rank li { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.sp-rank-top { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; font-size: 13.5px; }
+.sp-rank-l { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.sp-rank-l > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sp-rank-top b { font-family: var(--mono); font-size: 13px; font-variant-numeric: tabular-nums; }
+.sp-rank-bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.sp-rank-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--go); }
+.sp-rank-n { font-size: 12px; color: var(--faint); }
+.sp-rank li.sp-rank-more { display: block; font-size: 12.5px; color: var(--faint); }
 table.sp-split { border-collapse: collapse; font-size: 13px; }
 table.sp-split td { padding: 4px 16px 4px 0; border: 0; white-space: nowrap; vertical-align: middle; }
 table.sp-split td.r { text-align: right; font-family: var(--mono); font-size: 12.5px; }
@@ -8401,11 +8414,15 @@ export const CONSOLE_JS = String.raw`
                 h('option', { value: 'yes', text: 'Writes code: its own checkout and a pull request per run', selected: w.writesCode === true }),
                 h('option', { value: 'no', text: 'Only reads code: works in the repos as they are', selected: w.writesCode === false }));
               var said = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
-              sel.disabled = !w.youManage;
+              // A coder skips the model ceiling and takes the coders' tier row: an admin's call.
+              sel.disabled = !state.me.admin;
+              if (!state.me.admin) said.textContent = 'An admin sets this.';
+              var was = sel.value;
               sel.onchange = function () {
                 sel.disabled = true;
                 api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { writesCode: sel.value === '' ? null : sel.value === 'yes' } }).then(function (x) {
                   sel.disabled = false; said.textContent = ''; said.appendChild(msg(x, 'Saved. It applies from its next run.'));
+                  if (x.ok !== false) was = sel.value; else sel.value = was;
                 });
               };
               return h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap' }, sel, said);
@@ -8413,20 +8430,35 @@ export const CONSOLE_JS = String.raw`
           planning: w.planning ? section('Conversation model', 'How it talks and decides what to do: answers, replies, and picking which flow to run. The work itself runs in its flows’ steps, each on its own model (below). Fast suits most workers; every change is on its History, to Restore.',
             (function () {
               var p = w.planning;
+              // Its choices come with this worker's own view, not the list.
+              var choices = p.choices || [];
               var TIER = { fast: 'Fast', standard: 'Standard', thinking: 'Thinking', frontier: 'Frontier' };
               var said = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
-              if (!p.choices.length) return h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: p.model + ' on ' + p.backend + '.' });
-              var known = p.choices.some(function (c) { return c.id === p.model; });
+              if (!choices.length) return h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: p.model + ' on ' + p.backend + '.' });
+              // Grouped by backend, valued backend|model: picking a model on
+              // another backend (Codex, for Ergo on Bedrock) moves it there.
+              var keyOf = function (b, id) { return b + '|' + id; };
+              var current = keyOf(p.backend, p.model);
+              var known = choices.some(function (c) { return keyOf(c.backend || p.backend, c.id) === current; });
+              var groups = [];
+              choices.forEach(function (c) {
+                var b = c.backend || p.backend;
+                var g = groups.filter(function (x) { return x.b === b; })[0];
+                if (!g) { g = { b: b, opts: [] }; groups.push(g); }
+                g.opts.push(h('option', { value: keyOf(b, c.id), text: (c.label || c.id) + ' · ' + (TIER[c.tier] || c.tier), selected: keyOf(b, c.id) === current }));
+              });
               var sel = h('select', { 'aria-label': 'Conversation model', style: 'max-width:420px', disabled: !w.youManage },
-                (known ? [] : [h('option', { value: p.model, text: p.model + ' (no longer offered)', selected: true })]).concat(p.choices.map(function (c) {
-                  return h('option', { value: c.id, text: c.id + ' · ' + (TIER[c.tier] || c.tier), selected: c.id === p.model });
+                (known ? [] : [h('option', { value: current, text: p.model + ' (no longer offered)', selected: true })]).concat(groups.map(function (g) {
+                  return h('optgroup', { label: ({ claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot' })[g.b] || g.b }, g.opts);
                 })));
               sel.onchange = function () {
-                var was = p.model;
+                var was = current;
+                var cut = sel.value.indexOf('|');
+                var nb = sel.value.slice(0, cut), nm = sel.value.slice(cut + 1);
                 sel.disabled = true;
-                api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { heartbeatModel: sel.value } }).then(function (x) {
+                api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: nb === p.backend ? { heartbeatModel: nm } : { heartbeatBackend: nb, heartbeatModel: nm } }).then(function (x) {
                   sel.disabled = false; said.textContent = ''; said.appendChild(msg(x, 'Saved. Its next turn uses it.'));
-                  if (x.ok !== false) p.model = sel.value; else sel.value = was;
+                  if (x.ok !== false) { p.model = nm; p.backend = nb; current = sel.value; } else sel.value = was;
                 });
               };
               // Its flows' steps and their models, read only: where the work runs.
@@ -14927,27 +14959,48 @@ export const CONSOLE_JS = String.raw`
 
       // Which model each tier means here, and the most a worker that doesn't
       // write code may run. Over each machine's own Settings → Flows.
-      var md = R.modelDefaults || {}, choices = R.modelChoices || [];
+      // One model per tier, from any provider this server can run. A tier set
+      // here moves every step and worker turn at it onto its model; Auto
+      // leaves each step on the model its flow names.
+      var md = R.modelDefaults || {}, tm = R.tierModels || {}, tierChoices = R.tierChoices || [];
+      var PROVIDER = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot' };
       var TIER_ROWS = [
         ['fast', 'Fast', 'Routing, quick answers, workers’ planning turns, pull request descriptions.'],
         ['standard', 'Standard', 'Mid-weight steps, and reviewing a worker’s work.'],
         ['thinking', 'Thinking', 'Planning, and the reviews that judge it.'],
         ['frontier', 'Frontier', 'Only a step that names it. The most expensive models.']];
+      // Two rows: workers that write code (and runs no worker started), and
+      // everyone else. A worker's Writes code decides which it takes.
       var tierSelects = [];
-      var providerTiers = function (c) {
-        var mine = md[c.backend] || {};
+      var tierRowFor = function (kind) {
+        var row = tm[kind] || {};
         return h('div', { class: 'grid2' }, TIER_ROWS.map(function (t) {
-          var auto = c.auto[t[0]];
-          var autoText = auto ? 'Auto (' + auto + ')' : 'Auto (same as ' + (t[0] === 'frontier' ? 'Thinking' : 'Fast') + ')';
-          var sel = h('select', { 'aria-label': c.backend + ' ' + t[1] }, [h('option', { value: '', text: autoText, selected: !mine[t[0]] })].concat(c.models.map(function (m) {
-            return h('option', { value: m.id, text: m.id + (m.tier !== t[0] ? ' (' + m.tier + ')' : ''), selected: mine[t[0]] === m.id });
+          var mine = row[t[0]];
+          var current = mine ? mine.backend + '|' + mine.model : '';
+          var sel = h('select', { 'aria-label': (kind === 'code' ? 'Coders ' : 'Everyone else ') + t[1] + ' model' }, [h('option', { value: '', text: 'Auto: as each flow names it', selected: !current })].concat(tierChoices.map(function (c) {
+            return h('optgroup', { label: PROVIDER[c.backend] || c.backend }, c.models.map(function (m) {
+              var v = c.backend + '|' + m.id;
+              return h('option', { value: v, text: (m.label || m.id) + (m.tier !== t[0] ? ' (' + m.tier + ')' : ''), selected: v === current });
+            }));
           })));
-          tierSelects.push({ backend: c.backend, tier: t[0], sel: sel });
+          tierSelects.push({ kind: kind, tier: t[0], sel: sel });
           return h('label', { class: 'field' }, h('span', null, t[1], h('span', { class: 'faint', style: 'font-size:12.5px;font-weight:400', text: ' · ' + t[2] })), sel);
         }));
       };
-      var claudeChoice = choices.filter(function (c) { return c.backend === 'claude'; })[0];
-      var otherChoices = choices.filter(function (c) { return c.backend !== 'claude'; });
+      var tierRow = h('div', { class: 'stack', style: 'gap:16px' },
+        h('div', { class: 'stack', style: 'gap:8px' },
+          h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Workers that write code' }),
+          h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'Also every run no worker started, such as a person running a flow from the library.' }),
+          tierRowFor('code')),
+        h('div', { class: 'stack', style: 'gap:8px' },
+          h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Everyone else' }),
+          h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'Workers that only read: research, answers, digests, triage. A worker’s Writes code setting decides which row it takes.' }),
+          tierRowFor('other')));
+      // Per-provider tier models set before this page had one row: still in
+      // force for those providers' Auto, shown so they aren't invisible.
+      var legacy = Object.keys(md).filter(function (b) { return md[b] && Object.keys(md[b]).length; });
+      var clearLegacy = legacy.length ? h('input', { type: 'checkbox' }) : null;
+      var legacyNote = legacy.length ? h('label', { class: 'row', style: 'gap:8px;font-size:13px' }, clearLegacy, h('span', { class: 'faint', text: 'Clear the per-provider tier models set before: ' + legacy.map(function (b) { return (PROVIDER[b] || b) + ' ' + Object.keys(md[b]).map(function (t) { return t + ' ' + md[b][t]; }).join(', '); }).join('; ') + '.' })) : null;
       var preview = R.ceilingPreview;
       var ceil = h('select', { 'aria-label': 'Model limit', style: 'max-width:520px' },
         [['', 'No limit: each step runs the model its flow names'], ['thinking', 'Up to Thinking (no Frontier)'], ['standard', 'Up to Standard'], ['fast', 'Fast only: every step and turn on the fast model']].map(function (o) {
@@ -14959,20 +15012,24 @@ export const CONSOLE_JS = String.raw`
         ceilNote.textContent = !v ? 'Nothing is held back.' : !preview ? '' : preview[v] ? plural(preview[v], 'worker', 'workers') + ' that don’t write code would run a cheaper model somewhere under this limit.' : 'No worker that doesn’t write code runs anything above it now.';
       };
       ceil.onchange = syncCeil; syncCeil();
-      var tiers = ruleSection('Which model does what', 'Each tier’s model on this server. Auto follows the catalog, so newer models arrive by themselves. This applies over each machine’s own Settings → Flows.',
+      var tiers = ruleSection('Which model does what', 'Each tier’s model on this server, from the models it can run. Every step and worker turn at a tier set here runs on its model, whatever its flow names. Auto leaves each step on the model its flow names.',
         h('div', { class: 'stack', style: 'gap:18px' },
-          claudeChoice ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Claude' }), providerTiers(claudeChoice)) : null,
-          otherChoices.length ? h('details', null, h('summary', { text: 'Other providers' }), h('div', { class: 'stack', style: 'gap:14px;padding-top:10px' }, otherChoices.map(function (c) {
-            return h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'margin:0;font-size:15px;font-weight:650;text-transform:capitalize', text: c.backend }), providerTiers(c));
-          }))) : null,
+          tierChoices.length ? tierRow : h('p', { class: 'faint', style: 'margin:0', text: 'No model CLI is signed in on this server yet.' }),
+          legacyNote,
           h('div', { class: 'stack', style: 'gap:8px;padding-top:18px;border-top:1px solid var(--line)' },
             h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Most expensive model for workers that don’t write code' }),
             h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'A research, digest or triage worker’s planning and review steps otherwise run on the Thinking model. Under a limit, a step or turn above it runs at the limit instead. Workers that write code are never limited, and an admin can tick Can use any model on one worker’s Where it works page.' }),
             ceil, ceilNote)),
         function () {
           var out = {};
-          tierSelects.forEach(function (t) { if (t.sel.value) (out[t.backend] = out[t.backend] || {})[t.tier] = t.sel.value; });
-          return { modelDefaults: Object.keys(out).length ? out : null, workerModelCeiling: ceil.value || null };
+          tierSelects.forEach(function (t) {
+            if (!t.sel.value) return;
+            var cut = t.sel.value.indexOf('|');
+            (out[t.kind] = out[t.kind] || {})[t.tier] = { backend: t.sel.value.slice(0, cut), model: t.sel.value.slice(cut + 1) };
+          });
+          var patch = { tierModels: Object.keys(out).length ? out : null, workerModelCeiling: ceil.value || null };
+          if (clearLegacy && clearLegacy.checked) patch.modelDefaults = null;
+          return patch;
         });
 
       var signin = ssoSection(R)[0], servers = fleetSection(R)[0];
@@ -16396,14 +16453,11 @@ export const CONSOLE_JS = String.raw`
     var m = [1, 2, 2.5, 5, 10].filter(function (x) { return x * e >= v - 1e-9; })[0];
     return m * e;
   }
-  /// Month to date first and by default, so the chart's total agrees with the
-  /// month's spend above it; the rolling windows move a day at a time, and
-  /// their total drops as old days fall out.
-  var SPEND_PRESETS = [['month', 'Month to date'], ['7', '7 days'], ['30', '30 days'], ['90', '90 days']];
   /// What the chart's total covers, said beside it.
   function spendRangeLabel(r) {
     if (r.preset === 'month') return 'month to date';
     if (r.preset === 'custom') return null;
+    if (r.preset === '365') return 'last 12 months';
     return 'last ' + (Number(r.preset) || 30) + ' days';
   }
   /// The days a range choice covers, in the viewer's calendar.
@@ -16415,52 +16469,45 @@ export const CONSOLE_JS = String.raw`
     return { from: ymd(new Date(today.getFullYear(), today.getMonth(), today.getDate() - (n - 1))), to: to };
   }
 
-  /// Spend per day over a range, for the workers the spend page shows or one
-  /// of them. Built at once and filled as it loads.
-  function spendOverTime(all) {
-    if (!state.spendRange) state.spendRange = { preset: 'month' };
-    var today = ymd(new Date());
-    var cur = spendRange(state.spendRange);
-    var fromIn = h('input', { type: 'date', 'aria-label': 'From', value: cur.from, max: today, style: 'width:auto;min-height:32px;padding:4px 8px;font-size:13px' });
-    var toIn = h('input', { type: 'date', 'aria-label': 'To', value: cur.to, max: today, style: 'width:auto;min-height:32px;padding:4px 8px;font-size:13px' });
-    var segBtns = SPEND_PRESETS.map(function (o) {
-      return h('button', { type: 'button', text: o[1], onclick: function () {
-        state.spendRange = { preset: o[0] };
-        var c = spendRange(state.spendRange); fromIn.value = c.from; toIn.value = c.to;
-        syncSeg(); draw();
-      } });
-    });
-    var syncSeg = function () { segBtns.forEach(function (b, i) { b.setAttribute('aria-pressed', state.spendRange.preset === SPEND_PRESETS[i][0] ? 'true' : 'false'); }); };
-    syncSeg();
-    var pickDates = function () {
-      if (!fromIn.value || !toIn.value) return;
-      if (fromIn.value > toIn.value) { var t = fromIn.value; fromIn.value = toIn.value; toIn.value = t; }
-      state.spendRange = { preset: 'custom', from: fromIn.value, to: toIn.value };
-      syncSeg(); draw();
-    };
-    fromIn.onchange = pickDates; toIn.onchange = pickDates;
-    var who = h('select', { class: 'select-sm', 'aria-label': 'Whose spend' }, h('option', { value: '', text: all ? 'Every worker' : 'All my workers' }));
-    who.onchange = function () { state.spendWorker = who.value; draw(); };
-    var controls = h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:center' },
-      h('div', { class: 'seg', role: 'group', 'aria-label': 'Range' }, segBtns),
-      h('div', { class: 'row', style: 'gap:6px;align-items:center;font-size:13px' }, fromIn, h('span', { class: 'faint', text: 'to' }), toIn),
-      who);
-    var body = h('div', null, h('p', { class: 'faint', text: 'Loading…' }));
-    var seq = 0;
-    var draw = function () {
-      var mine = ++seq;
-      var rg = spendRange(state.spendRange);
-      var q = '?from=' + rg.from + '&to=' + rg.to + '&tz=' + new Date(rg.to + 'T12:00:00').getTimezoneOffset() + (all ? '&all=1' : '') + (state.spendWorker ? '&worker=' + encodeURIComponent(state.spendWorker) : '');
-      api('GET', '/api/spend/days' + q).then(function (s) {
-        if (mine !== seq) return;
-        if (s.ok === false) { fill(body, [msg(s)]); return; }
-        if (who.options.length === 1) s.workers.forEach(function (w) { who.appendChild(h('option', { value: w.id, text: w.name })); });
-        who.value = state.spendWorker || '';
-        fill(body, spendDaysChart(s, spendRangeLabel(state.spendRange)));
-      }, function (e) { if (mine === seq) fill(body, [msg({ ok: false, error: String((e && e.message) || e) })]); });
-    };
-    draw();
-    return card('spenddays', 'Spend by day', null, h('div', { class: 'stack', style: 'gap:14px' }, controls, body));
+  /// One worker or all of them, for the spend report's header. Redraws the
+  /// whole report.
+  function spendWorkerPick(all, workers) {
+    var who = h('select', { class: 'select-sm', 'aria-label': 'Whose spend' }, h('option', { value: '', text: all ? 'Every worker' : 'All my workers' }),
+      workers.map(function (w) { return h('option', { value: w.id, text: w.name }); }));
+    who.value = state.spendWorker || '';
+    who.onchange = function () { state.spendWorker = who.value; reportsRedraw(); };
+    return who;
+  }
+
+  /// The Reports range (reportRange) as the days the spend report covers.
+  /// All time is the last year: the longest the chart draws.
+  function spendRangeOf(days) {
+    if (days === 'month') return { preset: 'month' };
+    return { preset: String(days || 365) };
+  }
+
+  /// Share of a total, said plainly: "34%", "under 1%".
+  function shareText(part, total) {
+    if (!(total > 0) || !(part > 0)) return '';
+    var p = (part / total) * 100;
+    return p < 1 ? 'under 1%' : Math.round(p) + '%';
+  }
+
+  /// A ranked list of where the money went, biggest first, each with a bar
+  /// against the biggest and its share of the whole. Six shown, the rest
+  /// summed.
+  function spendRanked(items, total, empty) {
+    if (!items.length) return h('p', { class: 'muted', style: 'margin:0', text: empty });
+    var max = items[0].costUSD || 1, shown = items.slice(0, 6), rest = items.slice(6);
+    var restUSD = rest.reduce(function (n, x) { return n + x.costUSD; }, 0);
+    return h('ol', { class: 'sp-rank' }, shown.map(function (x) {
+      return h('li', null,
+        h('div', { class: 'sp-rank-top' },
+          h('span', { class: 'sp-rank-l', title: x.label }, x.color ? h('i', { class: 'sd-key', style: 'background:' + x.color }) : null, h('span', { text: x.label })),
+          h('b', { text: money(x.costUSD) })),
+        h('div', { class: 'sp-rank-bar', 'aria-hidden': 'true' }, h('span', { style: 'width:' + Math.max(1, (x.costUSD / max) * 100).toFixed(1) + '%' + (x.color ? ';background:' + x.color : '') })),
+        h('span', { class: 'sp-rank-n', text: [shareText(x.costUSD, total), x.sub].filter(Boolean).join(' · ') }));
+    }), rest.length ? h('li', { class: 'sp-rank-more', text: plural(rest.length, 'more', 'more') + ', ' + money(restUSD) }) : null);
   }
 
   /// Where spend came from (shared/org/spendView.ts SpendSource): a label and
@@ -16483,14 +16530,6 @@ export const CONSOLE_JS = String.raw`
     return ' (' + keys.map(function (k) { return SPEND_SOURCE[k][0] + ' ' + money(bySource[k]); }).join(', ') + ')';
   }
 
-  /// A worker's spend by where it came from, people's and the untraced rest.
-  function workerSources(w) {
-    var out = {};
-    w.users.forEach(function (u) { Object.keys(u.bySource || {}).forEach(function (k) { out[k] = (out[k] || 0) + u.bySource[k]; }); });
-    if (w.otherUSD >= 0.005) out.other = (out.other || 0) + w.otherUSD;
-    return out;
-  }
-
   /// A thin bar of spend by source, in the chart's colours.
   function sourceBar(bySource, total, wide) {
     var keys = SPEND_SOURCE_ORDER.filter(function (k) { return (bySource[k] || 0) >= 0.005; });
@@ -16510,12 +16549,14 @@ export const CONSOLE_JS = String.raw`
     return out.sort(function (a, b) { return b.spentUSD - a.spentUSD; });
   }
 
-  /// By worker, one line each: what it spent of its budget, its pace, where
-  /// the spend came from and who it went on. A row opens the full split.
-  function spendWorkerTable(workers) {
+  /// By worker, one line each: what it spent in the range and on how many
+  /// runs and answers, its month against its budget and its pace, where the
+  /// spend came from and who it went on. A row opens the full split.
+  /// Each of the workers joins its month (/api/spend) with the range's breakdown.
+  function spendWorkerTable(workers, rangeLabel) {
     var SORTS = {
       spent: function (w) { return w.spentUSD; },
-      share: function (w) { return w.capUSD > 0 ? w.spentUSD / w.capUSD : 0; },
+      share: function (w) { return w.capUSD > 0 ? w.monthUSD / w.capUSD : 0; },
       pace: function (w) { return w.capUSD > 0 && w.paceUSD != null ? w.paceUSD / w.capUSD : -1; },
     };
     var tbody = h('tbody'), headRow = h('tr');
@@ -16532,27 +16573,28 @@ export const CONSOLE_JS = String.raw`
       });
       if (w.otherUSD >= 0.005) rows.push(h('tr', { class: 'faint' }, h('td', { text: 'Untraced' }), h('td', { class: 'r', text: money(w.otherUSD) }), h('td', null, sourceBar({ other: w.otherUSD }, w.otherUSD, true)), h('td', { text: 'Its schedule, its manager’s own work, or runs from before asks were recorded' })));
       return h('div', { class: 'stack', style: 'gap:10px' },
-        rows.length ? h('table', { class: 'sp-split' }, h('tbody', null, rows)) : h('span', { class: 'faint', text: 'Nothing spent yet this month.' }),
+        rows.length ? h('table', { class: 'sp-split' }, h('tbody', null, rows)) : h('span', { class: 'faint', text: 'Nothing spent in this range.' }),
         h('div', null, h('button', { class: 'btn small', text: 'Open ' + w.name, onclick: function (e) { e.stopPropagation(); go('worker', { workerId: w.id, workerTab: 'settings' }); } })));
     };
     var draw = function () {
-      fill(headRow, [th(null, 'Worker'), th('spent', 'Spent', 'r'), th('share', 'Of budget'), th('pace', 'On pace for', 'r'), th(null, 'Where it came from'), th(null, 'Who used it')]);
+      fill(headRow, [th(null, 'Worker'), th('spent', 'Spent' + (rangeLabel ? ', ' + rangeLabel : ''), 'r'), th(null, 'Runs · answers', 'r'), th('share', 'This month, of budget'), th('pace', 'On pace for', 'r'), th(null, 'Where it came from'), th(null, 'Who used it')]);
       var by = SORTS[key()];
       var rows = workers.slice().sort(function (a, b) { return by(b) - by(a) || a.name.localeCompare(b.name); });
       fill(tbody, rows.map(function (w) {
         var hot = w.capUSD > 0 && w.paceUSD != null && w.paceUSD > w.capUSD;
-        var pct = w.capUSD > 0 ? Math.min(100, (w.spentUSD / w.capUSD) * 100) : 0;
+        var pct = w.capUSD > 0 ? Math.min(100, (w.monthUSD / w.capUSD) * 100) : 0;
         var users = spendUsers(w), shownUsers = users.slice(0, 2);
-        var detail = h('tr', { class: 'run-detail', hidden: true }, h('td', { colspan: '6' }, detailOf(w)));
+        var detail = h('tr', { class: 'run-detail', hidden: true }, h('td', { colspan: '7' }, detailOf(w)));
         var toggle = function () { detail.hidden = !detail.hidden; row.setAttribute('aria-expanded', detail.hidden ? 'false' : 'true'); };
         var row = h('tr', { class: 'link', tabindex: '0', 'aria-expanded': 'false', onclick: toggle, onkeydown: function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); } } },
           h('td', null, h('div', { class: 'who' }, avatar(w.id, w.name, 's'), h('div', { style: 'min-width:0' }, h('b', { text: w.name }),
             h('span', { class: 'sub', text: [w.manager ? w.manager + (w.managerOnSlack ? '' : ' (not on Slack)') : null, w.enabled ? null : 'Paused'].filter(Boolean).join(' · ') || ' ' })))),
           h('td', { class: 'r', text: money(w.spentUSD) }),
-          h('td', null, h('div', { class: 'sp-of' }, h('div', { class: 'meter' + (w.capUSD > 0 && w.spentUSD >= w.capUSD ? ' high' : '') }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })), h('span', { class: 'faint', text: 'of ' + money(w.capUSD) }))),
+          h('td', { class: 'r faint', text: w.runs || w.turns ? w.runs + ' · ' + w.turns : '–' }),
+          h('td', null, h('div', { class: 'sp-of' }, h('div', { class: 'meter' + (w.capUSD > 0 && w.monthUSD >= w.capUSD ? ' high' : '') }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })), h('span', { class: 'faint', text: money(w.monthUSD) + ' of ' + money(w.capUSD) }))),
           h('td', { class: 'r' + (hot ? ' sp-hot' : ''), title: hot ? 'Over its budget at this rate' : null, text: w.paceUSD != null ? (hot ? '▲ ' : '') + money(w.paceUSD) : '–' }),
-          h('td', null, sourceBar(workerSources(w), w.spentUSD)),
-          h('td', { class: 'sp-users' }, users.length ? [shownUsers.map(function (u) { return u.label + ' ' + money(u.spentUSD); }).join(', '), users.length > 2 ? h('span', { class: 'faint', text: ' +' + (users.length - 2) }) : null] : h('span', { class: 'faint', text: w.spentUSD >= 0.005 ? 'Untraced only' : 'Nothing yet' })));
+          h('td', null, sourceBar(w.bySource, w.spentUSD)),
+          h('td', { class: 'sp-users' }, users.length ? [shownUsers.map(function (u) { return u.label + ' ' + money(u.spentUSD); }).join(', '), users.length > 2 ? h('span', { class: 'faint', text: ' +' + (users.length - 2) }) : null] : h('span', { class: 'faint', text: w.spentUSD >= 0.005 ? 'Untraced only' : '–' })));
         return [row, detail];
       }));
     };
@@ -16560,7 +16602,9 @@ export const CONSOLE_JS = String.raw`
     return h('div', { class: 'tscroll' }, h('table', { class: 'data' }, h('thead', null, headRow), tbody));
   }
 
-  function spendDaysChart(s, rangeLabel) {
+  /// The chart, with its total and average over it unless the page's tiles
+  /// already say them (bare).
+  function spendDaysChart(s, rangeLabel, bare) {
     var days = s.days, n = days.length;
     var names = {};
     s.workers.forEach(function (w) { names[w.id] = w.name; });
@@ -16571,7 +16615,7 @@ export const CONSOLE_JS = String.raw`
         h('span', { class: 'big', style: 'font-size:20px;font-family:var(--sans);font-weight:700', text: money(s.totalUSD) }),
         rangeLabel ? h('span', { style: 'font-size:14px;font-weight:600', text: rangeLabel }) : null),
       h('span', { class: 'faint', text: [spendDay(s.from) + ' to ' + spendDay(s.to) + ' (' + plural(n, 'day', 'days') + ')', 'about ' + money(s.totalUSD / n) + ' a day', spentDays ? 'most on ' + spendDay(peak.date) + ', ' + money(peak.totalUSD) : null].filter(Boolean).join(' · ') }));
-    if (!spentDays) return [summary, h('p', { class: 'muted', style: 'margin:10px 0 0', text: 'Nothing spent in this range.' })];
+    if (!spentDays) return [bare ? null : summary, h('p', { class: 'muted', style: 'margin:10px 0 0', text: 'Nothing spent in this range.' })];
     // Where the range's spend came from, in the bars' colours.
     var legend = h('div', { class: 'sd-legend' }, SPEND_SOURCE_ORDER.filter(function (k) { return (s.bySource || {})[k] >= 0.005; }).map(function (k) {
       return h('span', null, h('i', { class: 'sd-key', style: 'background:' + SPEND_SOURCE[k][1] }), SPEND_SOURCE[k][0] + ' ' + money(s.bySource[k]));
@@ -16635,35 +16679,112 @@ export const CONSOLE_JS = String.raw`
             h('td', { class: 'faint', text: (d.bySource || []).map(function (x) { return SPEND_SOURCE[x.source][0] + ' ' + money(x.costUSD); }).join(' · ') }),
             h('td', { class: 'faint', text: w ? (names[w.workerId] || 'A worker no longer here') + ' ' + money(w.costUSD) : '' }));
         }))));
-    return [summary, legend, h('div', { class: 'sd-wrap' }, plot, xs), table];
+    return [bare ? null : summary, legend, h('div', { class: 'sd-wrap' }, plot, xs), table];
   }
 
   /// Spend this month: how much, whether it fits, where it's heading, and for
   /// each worker who used it. Costs land on the worker that ran the work.
-  function viewSpend() {
+  /// Spend over a range: the filters at the top, then how much and how it
+  /// compares, the month against the budget, the days, what it went on
+  /// (model, process, person, source), the costliest runs, and each worker.
+  /// Everything below the filters follows them.
+  function viewSpend(days) {
     var all = !!state.spendAll;
-    return api('GET', '/api/spend' + (all ? '?all=1' : '')).then(function (s) {
-      if (s.ok === false) return [msg(s)];
-      var rate = function (spent, cap) { return cap > 0 && spent >= cap ? ' high' : ''; };
-      var bar = function (spent, cap) {
-        return h('div', { class: 'meter' + rate(spent, cap), role: 'img', 'aria-label': money(spent) + ' of ' + money(cap) }, h('span', { style: 'width:' + (cap > 0 ? Math.min(100, (spent / cap) * 100) : 0).toFixed(0) + '%' }));
-      };
+    var picked = spendRangeOf(days);
+    var rg = spendRange(picked);
+    var rangeLabel = spendRangeLabel(picked);
+    var q = '?from=' + rg.from + '&to=' + rg.to + '&tz=' + new Date(rg.to + 'T12:00:00').getTimezoneOffset() + (all ? '&all=1' : '') + (state.spendWorker ? '&worker=' + encodeURIComponent(state.spendWorker) : '');
+    return Promise.all([api('GET', '/api/spend' + (all ? '?all=1' : '')), api('GET', '/api/spend/days' + q)]).then(function (got) {
+      var s = got[0], d = got[1];
       var isOrg = s.scope === 'all';
-      var seg = h('div', { class: 'page-actions' }, reportSwitch(), s.canSeeAll ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Whose workers' }, [[false, 'My workers'], [true, 'Everyone’s']].map(function (o) {
-        return h('button', { 'aria-pressed': isOrg === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.spendAll = o[0]; state.spendWorker = ''; pressSeg(e.currentTarget); reportsRedraw(); } });
-      })) : null);
-      var over = s.budgetUSD && s.capsUSD > s.budgetUSD;
-      var top = card('spendtop', isOrg ? 'Org spend, month to date' : 'My workers, month to date', null, h('div', { class: 'stack', style: 'gap:8px' },
-        h('span', { class: 'big', style: 'font-size:20px;font-family:var(--sans);font-weight:700', text: money(s.spentUSD) + (s.budgetUSD ? ' of ' + money(s.budgetUSD) : '') }),
-        s.budgetUSD ? bar(s.spentUSD, s.budgetUSD) : null,
-        h('span', { class: 'faint', text: [s.paceUSD != null ? 'On pace for ' + money(s.paceUSD) : null, 'Worker budgets add up to ' + money(s.capsUSD)].filter(Boolean).join(' · ') }),
-        over ? h('p', { class: 'msg need', style: 'margin:0', text: 'Worker budgets add up to ' + money(s.capsUSD - s.budgetUSD) + ' more than ' + (isOrg ? 'the org budget' : 'your allowance') + '. Lower one on its Settings tab if that isn’t what you want.' }) : null,
-        s.budgetUSD ? null : (isOrg ? null : h('span', { class: 'faint', text: 'You have no allowance set, so there’s no total to compare against.' }))));
-      var list = spendWorkerTable(s.workers);
+      // The header the other reports have: which report, its range, then
+      // whose workers and which one.
+      var actions = function (workers) {
+        return h('div', { class: 'page-actions' }, reportSwitch(), reportRange(days),
+          s.canSeeAll ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Whose workers' }, [[false, 'My workers'], [true, 'Everyone’s']].map(function (o) {
+            return h('button', { 'aria-pressed': isOrg === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.spendAll = o[0]; state.spendWorker = ''; pressSeg(e.currentTarget); reportsRedraw(); } });
+          })) : null,
+          workers ? spendWorkerPick(isOrg, workers) : null);
+      };
+      var sub = 'Where your workers’ money went, what it went on, and where the month is heading.';
+      var top = function (workers) { return head('Reports', sub, actions(workers), 'Workspace'); };
+      if (s.ok === false) return [top(null), msg(s)];
+      // A worker picked under the other scope, or no longer here.
+      if (d.ok === false && state.spendWorker) { state.spendWorker = ''; return viewSpend(days); }
+      if (d.ok === false) return [top(s.workers), msg(d)];
+      var b = d.breakdown, n = d.days.length;
+      var one = state.spendWorker ? s.workers.filter(function (w) { return w.id === state.spendWorker; })[0] : null;
+
+      // The tiles: the range, the month, a day, a run.
+      var change = d.previous.totalUSD >= 0.005 ? (d.totalUSD - d.previous.totalUSD) / d.previous.totalUSD : null;
+      var before = 'the ' + plural(n, 'day', 'days') + ' before';
+      var vsText = change != null
+        ? (Math.abs(change) < 0.005 ? 'Same as ' + before : (change > 0 ? '▲ ' : '▼ ') + Math.round(Math.abs(change) * 100) + '% on ' + before + ' (' + money(d.previous.totalUSD) + ')')
+        : (d.totalUSD >= 0.005 ? 'Nothing spent ' + before : '');
+      var month = one ? { spent: one.spentUSD, budget: one.capUSD, pace: one.paceUSD } : { spent: s.spentUSD, budget: s.budgetUSD, pace: s.paceUSD };
+      var monthHot = month.budget > 0 && month.pace != null && month.pace > month.budget;
+      var peak = d.days.reduce(function (x, y) { return !x || y.totalUSD > x.totalUSD ? y : x; }, null);
+      var uses = b.runs + b.turns;
+      var kpis = h('div', { class: 'kpis' },
+        h('div', { class: 'kpi' }, kpiIcon('bars'), h('span', { class: 'k', text: 'Spent' + (rangeLabel ? ', ' + rangeLabel : '') }), h('span', { class: 'v', text: money(d.totalUSD) }),
+          h('span', { class: 'n', text: vsText || spendDay(d.from) + ' to ' + spendDay(d.to) })),
+        h('div', { class: 'kpi' }, kpiIcon('up', monthHot ? 'need' : null), h('span', { class: 'k', text: 'This month' + (one ? ', ' + one.name : '') }),
+          h('span', { class: 'v' + (monthHot ? ' need' : ''), text: money(month.spent) + (month.budget ? ' of ' + money(month.budget) : '') }),
+          h('span', { class: 'n', text: [month.pace != null ? (monthHot ? 'Over budget at this rate: ' : 'On pace for ') + money(month.pace) : 'Pace shows after two days', !one ? 'worker budgets ' + money(s.capsUSD) : null].filter(Boolean).join(' · ') })),
+        h('div', { class: 'kpi' }, kpiIcon('clock'), h('span', { class: 'k', text: 'A day, on average' }), h('span', { class: 'v', text: money(d.totalUSD / Math.max(1, n)) }),
+          h('span', { class: 'n', text: peak && peak.totalUSD >= 0.005 ? 'Most on ' + spendDay(peak.date) + ', ' + money(peak.totalUSD) : 'Nothing spent yet' })),
+        h('div', { class: 'kpi' }, kpiIcon('bolt'), h('span', { class: 'k', text: 'Runs and answers' }), h('span', { class: 'v', text: String(uses) }),
+          h('span', { class: 'n', text: [b.runs ? money(b.runsUSD / b.runs) + ' a run' : null, b.turns ? money(b.turnsUSD / b.turns) + ' an answer or plan' : null].filter(Boolean).join(' · ') || 'None in this range' })));
+      var over = !one && s.budgetUSD && s.capsUSD > s.budgetUSD;
+      var overNote = over ? h('p', { class: 'msg need', style: 'margin:0', text: 'Worker budgets add up to ' + money(s.capsUSD - s.budgetUSD) + ' more than ' + (isOrg ? 'the org budget' : 'your allowance') + '. Lower one on its Settings tab if that isn’t what you want.' }) : null;
+
+      // What it went on.
+      var models = b.byModel.map(function (m) { return { label: m.label, costUSD: m.costUSD }; });
+      var onlyUnrecorded = b.byModel.length && b.byModel.every(function (m) { return !m.key; });
+      var processes = b.byFlow.map(function (f) { return { label: f.key || 'A process no longer here', costUSD: f.costUSD, sub: plural(f.count, 'run', 'runs') }; });
+      if (b.turnsUSD >= 0.005) processes.push({ label: 'Answers and planning', costUSD: b.turnsUSD, sub: plural(b.turns, 'turn', 'turns') });
+      processes.sort(function (x, y) { return y.costUSD - x.costUSD; });
+      var people = b.byPerson.map(function (p) { return { label: p.key || 'No one asked: schedules and own work', costUSD: p.costUSD, sub: plural(p.count, 'run or answer', 'runs and answers') }; });
+      var sources = SPEND_SOURCE_ORDER.filter(function (k) { return (d.bySource || {})[k] >= 0.005; }).map(function (k) { return { label: SPEND_SOURCE[k][0], costUSD: d.bySource[k], color: SPEND_SOURCE[k][1] }; })
+        .sort(function (x, y) { return y.costUSD - x.costUSD; });
+      var nothing = 'Nothing spent in this range.';
+      var split = h('div', { class: 'sp-grid' },
+        card('spmodel', 'By model', null, h('div', { class: 'stack', style: 'gap:10px' }, spendRanked(models, d.totalUSD, nothing),
+          onlyUnrecorded ? h('p', { class: 'faint', style: 'margin:0;font-size:12.5px', text: 'Models are recorded from this version on, so older spend has none.' }) : null)),
+        card('spflow', 'By process', null, spendRanked(processes, d.totalUSD, nothing)),
+        card('spperson', 'Who asked', null, spendRanked(people, d.totalUSD, nothing)),
+        card('spsource', 'Where it came from', null, spendRanked(sources, d.totalUSD, nothing)));
+
+      // The costliest runs.
+      var names = {};
+      d.workers.forEach(function (w) { names[w.id] = w.name; });
+      var topRuns = b.topRuns.length ? h('div', { class: 'tscroll' }, h('table', { class: 'data' },
+        h('thead', null, h('tr', null, h('th', { text: 'Process' }), h('th', { text: 'Worker' }), h('th', { text: 'Asked by' }), h('th', { text: 'Last spent' }), h('th', { class: 'r', text: 'Cost' }), h('th', { class: 'r', text: 'Share' }))),
+        h('tbody', null, b.topRuns.map(function (r) {
+          return h('tr', { class: 'link', tabindex: '0', onclick: function () { openRun(r.id); }, onkeydown: function (e) { if (e.key === 'Enter') openRun(r.id); } },
+            h('td', null, h('b', { text: r.name || 'A process no longer here' })),
+            h('td', null, h('div', { class: 'who' }, avatar(r.workerId, names[r.workerId] || '?', 's'), h('span', { text: names[r.workerId] || 'A worker no longer here' }))),
+            h('td', { class: 'faint', text: (r.by || (r.source === 'other' ? 'No one' : 'Someone')) + (r.source !== 'other' ? ' · ' + SPEND_SOURCE[r.source][0] : '') }),
+            h('td', { class: 'faint', text: new Date(r.lastAt).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) }),
+            h('td', { class: 'r', text: money(r.costUSD) }),
+            h('td', { class: 'r faint', text: shareText(r.costUSD, d.totalUSD) }));
+        })))) : h('p', { class: 'muted', style: 'padding:12px 18px;margin:0', text: 'No runs in this range.' });
+
+      // Each worker: the range joined with its month and budget.
+      var byId = {};
+      b.byWorker.forEach(function (x) { byId[x.workerId] = x; });
+      var rows = s.workers.filter(function (w) { return !one || w.id === one.id; }).map(function (w) {
+        var x = byId[w.id] || { spentUSD: 0, runs: 0, turns: 0, bySource: {}, users: [], otherUSD: 0 };
+        return { id: w.id, name: w.name, manager: w.manager, managerOnSlack: w.managerOnSlack, enabled: w.enabled, capUSD: w.capUSD, paceUSD: w.paceUSD, monthUSD: w.spentUSD,
+          spentUSD: x.spentUSD, runs: x.runs, turns: x.turns, bySource: x.bySource, users: x.users, otherUSD: x.otherUSD };
+      });
       var limit = s.limitUSD === null ? 'No limit on people using a worker that isn’t theirs.' : 'Someone using a worker that isn’t theirs is warned at ' + s.alertAtPercent + '% of ' + money(s.limitUSD) + ' a month, per worker, and stopped at the limit, unless People gives them a limit of their own.';
-      return [head('Reports', 'Who your workers’ budgets went on, and where the month is heading.', seg), top, spendOverTime(isOrg),
-        card('spendlist', 'By worker · ' + s.workers.length, null, s.workers.length ? list : h('p', { class: 'muted', style: 'padding:12px 18px', text: 'You don’t manage any workers yet.' }), true),
-        h('p', { class: 'faint', text: limit + ' Spend is finished runs’ model cost, charged to the worker that ran them. Planning and chat turns aren’t included, so short answers cost more than this shows. Untraced is spend no one asked for: a worker’s schedule, its manager’s own work, or runs from before asks were recorded.' })];
+      return [top(d.workers), kpis, overNote,
+        card('spenddays', 'Spend by day', null, h('div', { class: 'stack', style: 'gap:14px' }, spendDaysChart(d, rangeLabel, true))),
+        split,
+        card('sptop', 'Costliest runs', null, topRuns, true),
+        card('spendlist', 'By worker · ' + rows.length, null, rows.length ? spendWorkerTable(rows, rangeLabel) : h('p', { class: 'muted', style: 'padding:12px 18px', text: 'You don’t manage any workers yet.' }), true),
+        h('p', { class: 'faint', text: limit + ' Spend is the model cost of runs and of answers and planning, charged to the worker that did them. Untraced is spend no one asked for: a worker’s schedule, its manager’s own work, or runs from before asks were recorded.' })];
     });
   }
 
@@ -16685,7 +16806,7 @@ export const CONSOLE_JS = String.raw`
   /// The report the tab and range pick, as the page's nodes.
   function reportPage() {
     var days = state.reportDays == null ? 30 : state.reportDays;
-    if (state.reportView === 'spend') return viewSpend();
+    if (state.reportView === 'spend') return viewSpend(days);
     // Slack counts whole days back from today: this month is the date's worth.
     if (state.reportView === 'slack') return viewSlackReport(days === 'month' ? new Date().getDate() : days, days);
     // Built at once, its rows filled as they load; handed back like the rest.

@@ -13,15 +13,17 @@ import type { CheckTrial } from './repoSetup';
 import { collectKnownSecretValues, redactSecrets, scrubOutbound } from '../secretScrub';
 import type { LoginResult } from './toolLogin';
 import { draftPrompt, generalize, readDraft, readShape, readToolCall, setupPrompt } from './watchSetup';
-import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
+import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendBreakdown, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendBreakdown, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
 import { randomUUID } from 'node:crypto';
 import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import { pickDrafterBackend } from '../../shared/flows/drafterBackend';
+import { ergoReachable, isErgoModel } from '../backends/ergo';
 import { PREMIUM_MODELS, canonicalizePremiumModel, friendlyModelLabel, isSupportedPremiumModel, modelSpeed, newestInFamily, type FlowModelDefaults } from '../../shared/modelCatalog';
 import type { RunChanges } from './runChanges';
 import { ticketFlowId, ticketFlowYaml, trackerOf } from './ticketFollowUp';
+import type { WorkerSpendItem } from '../flows/runSummaryLog';
 import { flowRunTitle, resolveRunStepModel, resolveStepModel } from '../../shared/flows/schema';
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
 import { stepLabel } from './flowEdit';
@@ -293,9 +295,10 @@ export interface WorkerSummary {
   writesCode?: boolean;
   /// Above the org's model ceiling (Worker.aboveModelCeiling).
   aboveModelCeiling?: boolean;
-  /// The model it plans its work on, and the ones its backend offers to
-  /// pick from (none for a local model, typed by hand).
-  planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> };
+  /// The model it plans its work on, and on one worker's own view the ones
+  /// it may pick from (none for a local model, typed by hand). A list of
+  /// workers leaves the choices out.
+  planning?: { backend: Backend; model: string; choices?: Array<{ backend: Backend; id: string; tier: string; label: string }> };
   /// The org's model limit (Setup → Models), when one is set.
   modelLimit?: ModelCeiling;
   /// Its cloud role (Worker.cloudRole): absent for the default, `none`, or a name.
@@ -942,6 +945,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     /// Runs' costs and when they finished, in [fromMs, toMs). Absent: no
     /// spend-by-day chart.
     runCostsBetween?(fromMs: number, toMs: number): DatedRunCost[];
+    /// One worker's spend in [fromMs, toMs), run by run and turn by turn
+    /// (`runSummaryLog.workerSpendItems`). Absent: no itemised spend.
+    spendItems?(workerId: UUID, fromMs: number, toMs?: number): WorkerSpendItem[];
     workerNames(): string[];
   };
   runs: {
@@ -1149,6 +1155,11 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     flows(ids: string[]): Flow[];
     save(flow: Flow): Result;
     healthy(): Promise<Backend[]>;
+    /// The last `healthy` answer, for what must answer at once; undefined
+    /// before the first.
+    healthyNow?(): Backend[] | undefined;
+    /// Whether Codex here runs Ergo on Bedrock with no OpenAI sign-in.
+    codexBedrock?(): boolean;
     /// What a run here falls back on: the preferred backend and model
     /// defaults, so the card names what the run would actually use.
     fallback?(): { preferredBackend?: Backend; modelDefaults?: FlowModelDefaults };
@@ -1679,6 +1690,9 @@ export class OrgService {
       return { kind: 'folder', name: dir.split(/[\\/]/).filter(Boolean).pop() ?? dir };
     };
     const cloudRoles = this.deps.workers.cloudRoles?.();
+    // The models a worker may plan on: read once, and only for one worker's
+    // own page (the one place they're picked), not on every list.
+    const offer = onlyId ? { healthy: this.deps.models?.healthyNow?.(), codexBedrock: this.deps.models?.codexBedrock?.() ?? false } : undefined;
     return shown
       .map((w) => {
         const manager = managerFor(roster, w.id);
@@ -1749,7 +1763,7 @@ export class OrgService {
           ...((this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w)) ? { coding: true } : {}),
           ...(w.writesCode !== undefined ? { writesCode: w.writesCode } : {}),
           ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
-          ...planningOf(w),
+          ...planningOf(w, offer),
           ...(policy.workerModelCeiling ? { modelLimit: policy.workerModelCeiling } : {}),
           ...(w.cloudRole ? { cloudRole: w.cloudRole } : {}),
           ...(cloudRoles ? { cloudRoles } : {}),
@@ -2429,6 +2443,10 @@ export class OrgService {
     bySource: Partial<Record<SpendSource, number>>;
     days: SpendDay[];
     workers: Array<{ id: UUID; name: string }>;
+    /// The range split by worker, model, process, person and run.
+    breakdown: SpendBreakdown & { byModel: Array<SpendBreakdown['byModel'][number] & { label: string }> };
+    /// The same number of days just before, for comparison.
+    previous: { from: string; to: string; totalUSD: number };
   }> {
     const win = spendDayWindow(opts.from, opts.to, opts.tzOffsetMin);
     if (!win) return { ok: false, error: 'Pick a start and end date, the start first, at most a year apart.' };
@@ -2439,7 +2457,12 @@ export class OrgService {
     const ids = new Set(opts.workerId ? [opts.workerId] : shown.map((w) => w.id));
     const { asks, teamRuns } = this.spendTrace();
     const trace = runTracer(asks, teamRuns);
-    const days = spendByDay(read(win.fromMs, win.toMs).filter((r) => ids.has(r.workerId)), opts.from, opts.to, opts.tzOffsetMin, (r) => trace(r).source);
+    const rows = read(win.fromMs, win.toMs).filter((r) => ids.has(r.workerId));
+    const days = spendByDay(rows, opts.from, opts.to, opts.tzOffsetMin, (r) => trace(r).source);
+    const split = spendBreakdown(rows, trace);
+    const span = win.toMs - win.fromMs;
+    const before = read(win.fromMs - span, win.fromMs).filter((r) => ids.has(r.workerId));
+    const ymdOf = (ms: number) => new Date(ms - opts.tzOffsetMin * 60_000).toISOString().slice(0, 10);
     const bySource: Partial<Record<SpendSource, number>> = {};
     for (const d of days) for (const x of d.bySource) bySource[x.source] = (bySource[x.source] ?? 0) + x.costUSD;
     return {
@@ -2451,6 +2474,61 @@ export class OrgService {
       bySource,
       days,
       workers: shown.map((w) => ({ id: w.id, name: w.name })).sort((a, b) => a.name.localeCompare(b.name)),
+      breakdown: { ...split, byModel: split.byModel.map((m) => ({ ...m, label: spendModelLabel(m.key) })) },
+      previous: { from: ymdOf(win.fromMs - span), to: ymdOf(win.fromMs - 1), totalUSD: before.reduce((n, r) => n + r.costUSD, 0) },
+    };
+  }
+
+  /// What one worker's spend this month (or from `from`) is made of: each
+  /// run charged to it with its whole cost beside what fell in the window,
+  /// when it started and ended and the days it spent on, and each turn
+  /// outside a run, biggest first. For the worker's manager and admins, the
+  /// same people its spend page shows it to. A run whose record has been
+  /// evicted still appears, by its flow's name. Only the biggest `limit`
+  /// rows (50 unless asked, at most 500) come back; `omitted` says how many
+  /// more there were and what they came to. The totals count every row.
+  workerSpend(caller: OrgCaller, idOrName: string, opts: { from?: number; to?: number; limit?: number } = {}): Result<{
+    worker: string;
+    from: number;
+    to?: number;
+    budgetUSDPerMonth: number;
+    spentThisMonthUSD: number;
+    chargedUSD: number;
+    runsUSD: number;
+    turnsUSD: number;
+    items: Array<WorkerSpendItem & { title?: string; state?: string }>;
+    omitted?: { count: number; chargedUSD: number };
+  }> {
+    const w = this.resolve(caller, idOrName);
+    if (!w) return { ok: false, error: NOT_FOUND };
+    const { shown, admin } = this.spendScope(caller, true);
+    if (!admin && !shown.some((x) => x.id === w.id)) return { ok: false, error: 'Only its manager and admins can see what a worker spent.' };
+    const items = this.deps.workers.spendItems;
+    if (!items) return { ok: false, error: 'Itemised spend is not available on this server.' };
+    const d = new Date(this.now());
+    const from = opts.from ?? new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const all = items(w.id, from, opts.to);
+    const sum = (k: 'run' | 'turn') => all.filter((r) => r.kind === k).reduce((n, r) => n + r.chargedUSD, 0);
+    // Biggest first (as `spendItems` sorts them), so the cut keeps what matters.
+    const limit = Math.min(WORKER_SPEND_ROWS_MAX, Math.max(1, Math.floor(opts.limit ?? WORKER_SPEND_ROWS)));
+    const rest = all.slice(limit);
+    const live = new Map(this.deps.runs.listRuns().map((r) => [r.id, r]));
+    const rows = all.slice(0, limit).map((it) => {
+      const run = it.kind === 'run' ? live.get(it.id) : undefined;
+      return run ? { ...it, title: flowRunTitle(run), state: run.state.kind } : it;
+    });
+    return {
+      ok: true,
+      worker: w.name,
+      from,
+      ...(opts.to !== undefined ? { to: opts.to } : {}),
+      budgetUSDPerMonth: w.budgetUSDPerMonth,
+      spentThisMonthUSD: this.deps.workers.spentThisMonth().get(w.id) ?? 0,
+      chargedUSD: sum('run') + sum('turn'),
+      runsUSD: sum('run'),
+      turnsUSD: sum('turn'),
+      items: rows,
+      ...(rest.length ? { omitted: { count: rest.length, chargedUSD: rest.reduce((n, r) => n + r.chargedUSD, 0) } } : {}),
     };
   }
 
@@ -4217,6 +4295,8 @@ export class OrgService {
       writesCode?: boolean | null;
       /// The model it plans on, on its own backend.
       heartbeatModel?: string;
+      /// The backend it plans on. Only with `heartbeatModel`, a model of it.
+      heartbeatBackend?: Backend;
       /// Above the org's model ceiling; null to hold it to the ceiling again. An admin's call.
       aboveModelCeiling?: boolean | null;
       /// Its cloud role by name, `none`, or null for the default. An admin's call.
@@ -4346,13 +4426,24 @@ export class OrgService {
       if (patch.audience === null || isEmptyAudience(patch.audience)) delete next.audience;
       else next.audience = patch.audience;
     }
-    if (patch.heartbeatModel !== undefined && patch.heartbeatModel.trim() !== w.heartbeatModel) {
-      const b = w.heartbeatBackend ?? 'claude';
+    if (patch.heartbeatBackend !== undefined) {
+      // Moving to another backend names a model on it: the old one wouldn't run there.
+      if (!(patch.heartbeatBackend in PREMIUM_MODELS)) return { ok: false, error: `${patch.heartbeatBackend} isn\u2019t a backend its conversations can run on.` };
+      if (patch.heartbeatModel === undefined) return { ok: false, error: 'Pick a model on that backend too.' };
+    }
+    const heartbeatBackend = patch.heartbeatBackend ?? w.heartbeatBackend ?? 'claude';
+    if (patch.heartbeatModel !== undefined && (patch.heartbeatModel.trim() !== w.heartbeatModel || heartbeatBackend !== (w.heartbeatBackend ?? 'claude'))) {
+      const b = heartbeatBackend;
       const id = b === 'ollama' ? patch.heartbeatModel.trim() : canonicalizePremiumModel(b, patch.heartbeatModel.trim());
       if (!id || (b !== 'ollama' && !isSupportedPremiumModel(b, id))) return { ok: false, error: `${patch.heartbeatModel} isn\u2019t a ${b} model this server offers.` };
       next.heartbeatModel = id;
+      if (patch.heartbeatBackend !== undefined) next.heartbeatBackend = patch.heartbeatBackend;
     }
     if (patch.writesCode !== undefined) {
+      // A coder is held to no model ceiling and takes the coders' tier row:
+      // an admin says, like lifting the ceiling. Saving what it has is no change.
+      const to = patch.writesCode === null ? undefined : patch.writesCode === true;
+      if (!admin && to !== w.writesCode) return { ok: false, error: 'Only an admin can change whether a worker writes code.' };
       if (patch.writesCode === null) delete next.writesCode;
       else next.writesCode = patch.writesCode === true;
     }
@@ -4530,9 +4621,10 @@ export class OrgService {
     if (!saved.ok) return saved;
     this.version(caller, w, next);
     if (renamedFrom) this.record(caller, `Renamed ${renamedFrom} to ${next.name}. Asking for ${renamedFrom} still finds it.`);
-    const rest = Object.keys(patch).filter((k) => k !== 'name');
+    // A backend move is said with its model.
+    const rest = Object.keys(patch).filter((k) => k !== 'name' && k !== 'heartbeatBackend');
     const said = (k: string) =>
-      k === 'heartbeatModel' ? `its conversation model to ${next.heartbeatModel}`
+      k === 'heartbeatModel' ? `its conversation model to ${friendlyModelLabel(next.heartbeatBackend ?? 'claude', next.heartbeatModel ?? '')}`
         : k === 'aboveModelCeiling' ? (next.aboveModelCeiling ? 'let it use any model' : 'held it to the model limit')
           : k;
     if (rest.length) this.record(caller, `Changed ${next.name}: ${rest.map(said).join(', ')}.`);
@@ -7327,6 +7419,7 @@ export class OrgService {
       ...(w.caps.prCommentAuthors?.length ? { prCommentAuthors: [...w.caps.prCommentAuthors] } : {}),
       ...(w.caps.alwaysAllow?.length ? { alwaysAllow: [...w.caps.alwaysAllow] } : {}),
       ...(w.heartbeatModel ? { heartbeatModel: w.heartbeatModel } : {}),
+      ...(w.heartbeatModel && w.heartbeatBackend ? { heartbeatBackend: w.heartbeatBackend } : {}),
       ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
     };
   }
@@ -7340,10 +7433,10 @@ export class OrgService {
       jobDescription: 'its job', tagline: 'its tagline', mcpServers: 'its tools', toolScopes: 'how much of its tools', trust: 'its trust', visibility: 'who can ask it',
       budgetUSDPerMonth: 'its budget', cadence: 'when it runs', preferredFlowId: 'its usual flow', answersAtOnce: 'answers at once',
       skipCheckpoints: 'checkpoints', continueOpenPrs: 'the team\u2019s pull requests', anyoneMayStart: 'who may start its work', startAudience: 'who may start its work', approvers: 'who approves its work', prAuthors: 'whose pull requests', prCommentAuthors: 'whose review comments', alwaysAllow: 'what it may always do',
-      heartbeatModel: 'its conversation model', aboveModelCeiling: 'the model limit',
+      heartbeatModel: 'its conversation model', heartbeatBackend: 'its conversation model', aboveModelCeiling: 'the model limit',
     };
     const keys = [...new Set([...Object.keys(was), ...Object.keys(now)])] as Array<keyof WorkerConfig>;
-    const changed = keys.filter((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null)).map((k) => WORDS[k]);
+    const changed = [...new Set(keys.filter((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null)).map((k) => WORDS[k]))];
     if (!changed.length) return;
     const all = this.versionList();
     const mine = all.filter((v) => v.workerId === after.id);
@@ -7449,7 +7542,8 @@ export class OrgService {
       prAuthors: c.prAuthors ?? [],
       prCommentAuthors: c.prCommentAuthors ?? [],
       alwaysAllow: c.alwaysAllow ?? [],
-      ...(c.heartbeatModel ? { heartbeatModel: c.heartbeatModel } : {}),
+      // A version kept before the backend was is on the backend it has now.
+      ...(c.heartbeatModel ? { heartbeatModel: c.heartbeatModel, heartbeatBackend: (c.heartbeatBackend ?? found.worker.heartbeatBackend ?? 'claude') as Backend } : {}),
       ...(isAdmin(this.policy(), caller) ? { aboveModelCeiling: c.aboveModelCeiling === true ? true : null } : {}),
     });
     if (!res.ok) return res;
@@ -10790,9 +10884,44 @@ function stepCostsOf(run: FlowRun): Array<{ stepId: string; role: string; backen
 
 /// A worker's conversation model (`heartbeatModel`) for its settings page,
 /// with its backend's models.
-function planningOf(w: Worker): { planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> } } {
+/// The models of every backend signed in here are offered, so a worker can
+/// move to another one (Codex, for Ergo on Bedrock). Its own backend is
+/// always listed, and is all there is until the first sign-in check lands;
+/// Ergo only where the server can reach Bedrock. One on a local Ollama model
+/// keeps it. With no `offer` (a list of workers), just the model.
+function planningOf(w: Worker, offer: { healthy: Backend[] | undefined; codexBedrock: boolean } | undefined, env: NodeJS.ProcessEnv = process.env): Pick<WorkerSummary, 'planning'> {
   if (!w.heartbeatModel) return {};
   const backend = w.heartbeatBackend ?? 'claude';
-  const choices = backend === 'ollama' ? [] : PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id) }));
+  if (!offer) return { planning: { backend, model: w.heartbeatModel } };
+  const { healthy, codexBedrock } = offer;
+  const signedIn = new Set<Backend>(healthy ?? []);
+  // Codex with no OpenAI sign-in still runs Ergo, on Bedrock: offered alone.
+  const here = new Set<Backend>([backend, ...signedIn, ...(codexBedrock ? (['codex'] as Backend[]) : [])]);
+  const bedrock = ergoReachable(env);
+  const offered = (b: Backend, id: string) =>
+    id === w.heartbeatModel || (isErgoModel(id) ? bedrock && (signedIn.has(b) || codexBedrock) : signedIn.has(b) || b === backend);
+  const choices = backend === 'ollama'
+    ? []
+    : (Object.keys(PREMIUM_MODELS) as Array<Exclude<Backend, 'ollama'>>)
+        .filter((b) => here.has(b))
+        .flatMap((b) => PREMIUM_MODELS[b].filter((id) => offered(b, id)).map((id) => ({ backend: b as Backend, id, tier: modelSpeed(id), label: friendlyModelLabel(b, id) })));
   return { planning: { backend, model: w.heartbeatModel, choices } };
+}
+
+/// Rows a worker's itemised spend returns unless asked for more, and the most it will.
+export const WORKER_SPEND_ROWS = 50;
+export const WORKER_SPEND_ROWS_MAX = 500;
+
+const SPEND_BACKENDS: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot', ollama: 'Ollama' };
+
+/// A model as Reports names it: its id as pickers show it, a backend's
+/// default by the backend, and cost from before models were kept as such.
+export function spendModelLabel(key: string): string {
+  if (!key) return 'Model not recorded';
+  if (SPEND_BACKENDS[key]) return `${SPEND_BACKENDS[key]}, its default model`;
+  const backend = /^(claude-|opus|sonnet|haiku|fable)/i.test(key) ? 'claude'
+    : /^gemini-/i.test(key) ? 'gemini'
+    : /^(gpt-|ergo-|o\d|codex)/i.test(key) ? 'codex'
+    : 'ollama';
+  return friendlyModelLabel(backend, /^claude-/i.test(key) || backend !== 'claude' ? key : `claude-${key}`);
 }

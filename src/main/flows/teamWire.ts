@@ -2,6 +2,8 @@
 // `overcli serve`, so a team task runs the same on a desktop and on the org's
 // box. Moved out of index.ts, unchanged, for that reason.
 
+import { orgTierModelsFor, pickWorkerTurn } from '../../shared/flows/tierModels';
+import { codexReachesBedrock, servedByBedrock } from '../backends/ergo';
 import { runEvidenceFiles } from './runEvidence';
 import os from 'node:os';
 import type { MainToRendererEvent, UUID } from '../../shared/types';
@@ -170,15 +172,22 @@ export function createTeamEngine(deps: {
     memberTurn: async ({ worker, prompt, cancelKey, onProgress, attachments }) => {
       const settings = Store.load().settings;
       const healthy = await healthyBackends(settings.backendPaths);
-      const backend = pickDrafterBackend({
-        preferred: worker.heartbeatBackend ?? settings.preferredBackend,
-        isHealthy: (candidate) => healthy.has(candidate),
-        isEnabled: (candidate) => settings.disabledBackends[candidate] !== true,
+      const bedrock = codexReachesBedrock(settings.backendPaths?.codex);
+      const turn = pickWorkerTurn({
+        backend: worker.heartbeatBackend,
+        model: worker.heartbeatModel,
+        preferredBackend: settings.preferredBackend,
+        isReady: (b, m) => healthy.has(b) || servedByBedrock(b, m, bedrock),
+        isEnabled: (b) => settings.disabledBackends[b] !== true,
+        ceiling: workerModelCeiling(worker.id),
+        defaults: settings.flowModelDefaults,
+        tiers: orgTierModelsFor(worker.id),
       });
-      if (!backend) return { ok: false, error: `No signed-in model is available for ${worker.name}.` };
+      if (!turn) return { ok: false, error: `No signed-in model is available for ${worker.name}.` };
+      const backend = turn.backend;
       const res = await runner.oneShot({
         backend,
-        model: capModel(backend, resolveWorkerModel(backend, worker.heartbeatModel, settings.flowModelDefaults), workerModelCeiling(worker.id), settings.flowModelDefaults),
+        model: turn.model,
         prompt,
         costTag: { kind: 'team', workerId: worker.id },
         ...(attachments?.length ? { attachments } : {}),

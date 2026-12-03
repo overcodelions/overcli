@@ -39,7 +39,7 @@ Trust is how much a worker does without a check. It applies to what **you** ask,
 | **Anyone else who can ask it** | waits for an approver | waits for an approver | waits for an approver |
 | **Anyone, when it only reads** | starts | starts | starts |
 
-¹ A trusted worker that doesn't write code starts up to two things at a time; one that writes code starts them all, since what it makes is a branch for someone to review.
+¹ A trusted worker that doesn't write code starts up to two things at a time; one that writes code starts them all, since what it makes is a branch for someone to review. Whether it writes code is its **Writes code** setting, which only an admin can change (it also lifts the model ceiling and picks the coders' tier models), so on your workers it shows disabled; ask an admin to change it.
 
 A worker **only reads** when none of its flows can change anything: no ticket, message or push, and it isn't on its own. Then anyone who can ask it gets an answer straight away, since nothing it does needs your say.
 

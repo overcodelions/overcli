@@ -166,6 +166,15 @@ COPY --from=build /src/src/renderer/fonts ./src/renderer/fonts
 # The docs, served at /docs: the same pages GitHub shows, for this version.
 COPY deploy/docs ./deploy/docs
 COPY deploy/README.md deploy/aws.md deploy/gcp.md ./deploy/
+# Codex held call by call like Claude (src/main/codexGate.ts): a managed
+# PreToolUse hook Codex runs for every shell command and MCP call, which asks
+# overcli. Root's, so no worker can edit or remove it; managed, so it needs no
+# one's trust and nothing can turn it off.
+# (Plain COPY then chmod: `COPY --chmod` also gives the directories it creates
+# that mode, and a 644 /etc/codex is one no Codex run can read.)
+COPY deploy/codex/requirements.toml /etc/codex/requirements.toml
+COPY deploy/codex/codex-hook.sh /opt/overcli/codex-hook
+RUN chmod 755 /etc/codex /opt/overcli && chmod 644 /etc/codex/requirements.toml && chmod 755 /opt/overcli/codex-hook
 # overdb's headless MCP server; Setup → Databases installs the overdb tool on it.
 COPY --from=overdb /overdb /opt/overdb
 # overapi's CLI, when the build was given a checkout; Setup → APIs installs a

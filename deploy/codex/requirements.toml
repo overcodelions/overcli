@@ -1,0 +1,18 @@
+# overcli-codex-gate
+# Codex's managed requirements in the server image (/etc/codex/requirements.toml).
+# One PreToolUse hook sees every shell command and MCP call any Codex run makes
+# and asks overcli about it (src/main/codexGate.ts): managed, so it runs without
+# anyone trusting it, and no user, repo or plugin hook can replace or turn it off.
+allow_managed_hooks_only = true
+
+[features]
+hooks = true
+
+[[hooks.PreToolUse]]
+matcher = "*"
+
+[[hooks.PreToolUse.hooks]]
+type = "command"
+command = "/opt/overcli/codex-hook"
+# The wrapper gives up (and refuses) well before this.
+timeout = 600

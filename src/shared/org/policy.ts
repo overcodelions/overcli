@@ -10,6 +10,7 @@
 // see workers that are visible to everyone and manage the ones they manage —
 // and nobody can hire. Opening hiring is a decision someone writes down.
 
+import type { OrgTierModels, TierModels } from '../flows/tierModels';
 import { ACCESS_LEVELS, commandGrant, type AccessLevel, type WorkerAccess } from './access';
 import type { UUID } from '../types';
 import type { Worker, WorkerVisibility } from '../flows/worker';
@@ -130,6 +131,10 @@ export interface OrgPolicy {
   /// The highest tier a worker that doesn't write code may run: a step or turn
   /// above it runs at it instead (shared/flows/modelCeiling.ts). Absent: none.
   workerModelCeiling?: ModelCeiling;
+  /// The org's model for each tier, from any provider the server can run
+  /// (shared/flows/tierModels.ts): a step or worker turn at a tier set here
+  /// runs on it, whatever its flow names. Absent or a tier left out: Auto.
+  tierModels?: OrgTierModels;
   /// What every worker together may cost in a month. Past it, scheduled runs
   /// stop until the month turns or someone raises it. Absent: no org cap,
   /// only each worker's own budget.
@@ -437,6 +442,7 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
         return Object.keys(out).length ? { providerModels: out } : {};
       })(),
       ...parseModelDefaults(r.modelDefaults, warnings),
+      ...parseTierModels(r.tierModels, warnings),
       ...(() => {
         if (r.workerModelCeiling === undefined) return {};
         if (isModelCeiling(r.workerModelCeiling)) return { workerModelCeiling: r.workerModelCeiling };
@@ -487,6 +493,60 @@ function parseModelDefaults(raw: unknown, warnings: string[]): { modelDefaults?:
     }
   }
   return Object.keys(out).length ? { modelDefaults: out } : {};
+}
+
+/// One row of org.json's `tierModels`: tiers overcli knows, each on a model
+/// its provider offers.
+function parseTierRow(raw: unknown, where: string, warnings: string[]): TierModels {
+  const out: TierModels = {};
+  if (raw === undefined || raw === null) return out;
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    warnings.push(`${where} must map a tier to a model, like { "fast": { "backend": "claude", "model": "claude-sonnet-5-5" } }.`);
+    return out;
+  }
+  for (const [tier, ref] of Object.entries(raw as Record<string, unknown>)) {
+    if (!MODEL_TIERS.includes(tier as ModelSpeed)) {
+      warnings.push(`${where}: there is no "${tier}" tier (fast, standard, thinking or frontier).`);
+      continue;
+    }
+    if (ref === null) continue;
+    const r = ref as { backend?: unknown; model?: unknown };
+    const backend = typeof r?.backend === 'string' ? r.backend : '';
+    if (!(backend in PREMIUM_MODELS)) {
+      warnings.push(`${where}: ${tier} needs a provider (claude, codex, gemini or copilot).`);
+      continue;
+    }
+    const b = backend as keyof typeof PREMIUM_MODELS;
+    const id = typeof r.model === 'string' ? canonicalizePremiumModel(b, r.model.trim()) : '';
+    if (!isSupportedPremiumModel(b, id)) warnings.push(`${where}: ${tier} "${String(r.model)}" is not a ${backend} model overcli offers.`);
+    else out[tier as ModelSpeed] = { backend: b, model: id };
+  }
+  return out;
+}
+
+/// org.json's `tierModels`: `{ code, other }`, a row each. A single row (the
+/// shape before there were two) applies to both.
+function parseTierModels(raw: unknown, warnings: string[]): { tierModels?: OrgTierModels } {
+  if (raw === undefined || raw === null) return {};
+  if (typeof raw !== 'object' || Array.isArray(raw)) {
+    warnings.push('tierModels must be { "code": { tier: model }, "other": { tier: model } }.');
+    return {};
+  }
+  const keys = Object.keys(raw as Record<string, unknown>);
+  if (keys.some((k) => MODEL_TIERS.includes(k as ModelSpeed))) {
+    const row = parseTierRow(raw, 'tierModels', warnings);
+    return Object.keys(row).length ? { tierModels: { code: row, other: row } } : {};
+  }
+  const out: OrgTierModels = {};
+  for (const k of keys) {
+    if (k !== 'code' && k !== 'other') {
+      warnings.push(`tierModels: "${k}" is not a row (code or other).`);
+      continue;
+    }
+    const row = parseTierRow((raw as Record<string, unknown>)[k], `tierModels.${k}`, warnings);
+    if (Object.keys(row).length) out[k] = row;
+  }
+  return Object.keys(out).length ? { tierModels: out } : {};
 }
 
 export function isAdmin(policy: OrgPolicy, caller: OrgCaller): boolean {

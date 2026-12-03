@@ -1,7 +1,8 @@
 // Build the org control plane over the engines — shared by the app and
 // `overcli serve`, like the Slack bridge, so both enforce one set of rules.
 
-import { workerRunCostsBetween, workerRunCostsSince } from '../flows/runSummaryLog';
+import { noteHealthyBackends } from '../backendsNow';
+import { workerRunCostsBetween, workerRunCostsSince, workerSpendItems } from '../flows/runSummaryLog';
 import os from 'node:os';
 import { checkoutHealth, discardCheckouts, folderBytes, keptCheckouts, sweepWorktrees, volumeOf } from './worktreeSweep';
 import type { StorageReport } from './orgService';
@@ -20,6 +21,8 @@ import { loadRunSummaries } from '../flows/runSummaryLog';
 import { workerTurnCostsBetween } from '../flows/turnCostLog';
 import { buildWorkerShare, importWorkerYaml } from '../flows/workerShare';
 import { appendWorkerJournalEntry } from '../flows/workerJournal';
+import type { Backend } from '../../shared/types';
+import { codexReachesBedrock } from '../backends/ergo';
 import { healthyBackends, resolveBackendPath } from '../health';
 import { Store } from '../store';
 import { isEverydayProject } from '../../shared/everydayProjects';
@@ -126,12 +129,22 @@ export function scheduleCheckoutSweep(
 
 /// Which model CLIs are signed in, re-checked every few minutes — a probe
 /// spawns each CLI, far too slow to run on every console load.
+/// The last answer, kept for what must answer at once: the worker page's
+/// model list. Undefined until the first probe lands.
+let lastHealthy: Backend[] | undefined;
+function noteHealthy(healthy: Iterable<Backend>): Backend[] {
+  const disabled = Store.load().settings.disabledBackends ?? {};
+  lastHealthy = [...healthy].filter((b) => disabled[b] !== true);
+  noteHealthyBackends(lastHealthy);
+  return [...healthy];
+}
+
 function backendProbe(): () => HealthItem {
   let last: HealthItem = { name: 'Models', ok: null, detail: 'Checking which models are signed in…' };
   const refresh = () => {
     void healthyBackends(Store.load().settings.backendPaths)
       .then((healthy) => {
-        const names = [...healthy];
+        const names = noteHealthy(healthy);
         last = names.length
           ? { name: 'Models', ok: true, detail: `Signed in: ${names.join(', ')}.` }
           : { name: 'Models', ok: false, detail: 'No model CLI is signed in on this server, so workers cannot run. See deploy/README.md.' };
@@ -369,6 +382,7 @@ export function createOrgService(
         return workerRunCostsSince(new Date(d.getFullYear(), d.getMonth(), 1).getTime());
       },
       runCostsBetween: (fromMs, toMs) => workerRunCostsBetween(fromMs, toMs),
+      spendItems: (workerId, fromMs, toMs) => workerSpendItems(workerId, fromMs, toMs),
       workerNames: () => workerEngine.workerNames(),
     },
     runs: {
@@ -613,7 +627,12 @@ export function createOrgService(
         const saved = saveFlow({ flow, target: flow.source, ...(projectPath ? { projectPath } : {}) });
         return saved.ok ? { ok: true } : saved;
       },
-      healthy: async () => [...(await healthyBackends(Store.load().settings.backendPaths))],
+      healthy: async () => noteHealthy(await healthyBackends(Store.load().settings.backendPaths)),
+      healthyNow: () => lastHealthy,
+      codexBedrock: () => {
+        const settings = Store.load().settings;
+        return settings.disabledBackends?.codex !== true && codexReachesBedrock(settings.backendPaths?.codex);
+      },
       fallback: () => {
         const s = Store.load().settings;
         return { preferredBackend: s.preferredBackend, modelDefaults: s.flowModelDefaults };

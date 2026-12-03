@@ -137,6 +137,10 @@ export interface AssistantEventInfo {
   /// non-partial `assistant` event will do once anyway. The renderer still
   /// shows partial events — that's the whole point.
   isPartial?: boolean;
+  /// Progress narration ("I'll trace…", "Now checking…") rather than the
+  /// answer. Codex marks its messages this way; a hidden turn's reply leaves
+  /// them out.
+  commentary?: boolean;
   /// Token usage reported on this assistant message. Pulled from the
   /// CLI's `message.usage` block on the consolidated `assistant` line
   /// (not on per-token deltas). The SubagentDrawer's inline card sums

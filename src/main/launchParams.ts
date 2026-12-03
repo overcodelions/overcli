@@ -20,6 +20,10 @@ export interface LaunchParams {
   launchAllowedTools: string;
   launchMcpFingerprint?: string;
   launchModel: string;
+  /// Who serves the model when it isn't the backend's own provider: `bedrock`
+  /// for Ergo on codex (backends/ergo.ts), empty otherwise. Codex fixes the
+  /// provider when the process and thread start.
+  launchProvider: string;
   launchTurbo: boolean;
   launchArtifacts: boolean;
   launchChrome: boolean;
@@ -42,6 +46,7 @@ export const LAUNCH_PARAM_KEYS = [
   'launchAllowedTools',
   'launchMcpFingerprint',
   'launchModel',
+  'launchProvider',
   'launchTurbo',
   'launchArtifacts',
   'launchChrome',

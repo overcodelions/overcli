@@ -47,13 +47,19 @@ export interface CodexAppServerStartOptions {
   /// MCP servers added for this thread only, on top of the user's config
   /// (`mcp_servers.<name>` overrides): overgo through the run tool relay.
   mcpServers?: Record<string, { command: string; args: string[]; env: Record<string, string> }>;
+  /// Config overrides as dotted keys: the provider for a model another one
+  /// serves (Ergo on Bedrock, backends/ergo.ts), and the run's MCP servers in
+  /// place of Codex's own (backends/codexMcp.ts).
+  configOverrides?: Record<string, unknown>;
 }
 
 /// The thread's config overrides: each added MCP server by its dotted key,
-/// so the user's own `mcp_servers` table is kept rather than replaced.
+/// so the user's own `mcp_servers` table is kept rather than replaced, and
+/// the provider keys the same way.
 function threadConfig(opts: CodexAppServerStartOptions): Record<string, unknown> {
-  const entries = Object.entries(opts.mcpServers ?? {});
-  return entries.length ? { config: Object.fromEntries(entries.map(([name, s]) => [`mcp_servers.${name}`, { command: s.command, args: s.args, env: s.env }])) } : {};
+  const config: Record<string, unknown> = { ...(opts.configOverrides ?? {}) };
+  for (const [name, s] of Object.entries(opts.mcpServers ?? {})) config[`mcp_servers.${name}`] = { command: s.command, args: s.args, env: s.env };
+  return Object.keys(config).length ? { config } : {};
 }
 
 export interface CodexAppServerTurnOptions {
@@ -68,6 +74,8 @@ export interface CodexAppServerTurnOptions {
   networkAccess?: boolean;
   /// See CodexAppServerStartOptions.mcpServers. Read when the thread starts.
   mcpServers?: CodexAppServerStartOptions['mcpServers'];
+  /// See CodexAppServerStartOptions.configOverrides. Read when the thread starts.
+  configOverrides?: CodexAppServerStartOptions['configOverrides'];
 }
 
 interface CodexAppServerNotificationEvent {

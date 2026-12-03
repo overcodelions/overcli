@@ -7,11 +7,13 @@
 // and Claude walks the hire through these tools; the rules are the same as in
 // Slack and the console because they all call the same service.
 
+import { randomUUID } from 'node:crypto';
+
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import type { OrgService } from '../main/org/orgService';
+import { WORKER_SPEND_ROWS, WORKER_SPEND_ROWS_MAX, type OrgService } from '../main/org/orgService';
 import type { AccessService } from '../main/org/accessService';
 import { parseAudience, type Audience, type OrgCaller } from '../shared/org/policy';
 import { SERVER_TOOL } from '../shared/org/roleTools';
@@ -132,7 +134,15 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         }
         target = ask.workerId;
         replyTo = `ask:${ask.id}`;
-        conversation = ask.conversation;
+        // An ask from before MCP asks had their own conversation went to the
+        // desk; carry on from it in one of its own, the quote above is enough.
+        conversation = ask.conversation ?? `mcp:${ask.id}`;
+      } else {
+        // A conversation of its own, like a Slack thread. Without one it would
+        // join the worker's desk thread for the day: shared with whoever else
+        // asks there, and every unrelated question paying to re-read the
+        // ones before it. A follow-up carries this key on.
+        conversation = `mcp:${randomUUID()}`;
       }
       if (!target) return failure('Say which worker, or pass followUpOn.');
       const started = org.startAsk(caller, target, message, 'mcp', undefined, replyTo, conversation);
@@ -511,6 +521,30 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       const at = since ? Date.parse(since) : NaN;
       if (since && !Number.isFinite(at)) return failure('since should be a date, like 2026-11-01.');
       return out(org.recentRuns(caller, { ...(worker ? { worker } : {}), ...(since ? { since: at } : {}), ...(state ? { state } : {}), ...(limit ? { limit } : {}) }));
+    },
+  );
+
+  tool(
+    'worker_spend',
+    {
+      description:
+        "What a worker's spend is made of, for its manager or an admin: the runs charged to it this month (or from `from`), biggest first, " +
+        'with its whole cost beside what was charged to the window, when it started and ended, and the days it spent on; and each planning, ' +
+        'desk or Slack turn outside a run. Includes runs whose records are gone, by flow name. Returns the biggest `limit` rows (default ' +
+        `${WORKER_SPEND_ROWS}); \`omitted\` gives how many more there were and their cost, and the totals count every row. ` +
+        'Use it when a worker\'s spend jumps or it hits its budget.',
+      inputSchema: {
+        worker: z.string().describe('Worker name or id.'),
+        from: z.string().optional().describe('ISO date or time, e.g. 2026-11-01. Default: the 1st of this month.'),
+        to: z.string().optional().describe('ISO date or time, exclusive.'),
+        limit: z.number().int().min(1).max(WORKER_SPEND_ROWS_MAX).optional().describe(`Rows to return, biggest first. Default ${WORKER_SPEND_ROWS}, at most ${WORKER_SPEND_ROWS_MAX}.`),
+      },
+    },
+    async ({ worker, from, to, limit }) => {
+      const f = from ? Date.parse(from) : NaN;
+      const t = to ? Date.parse(to) : NaN;
+      if ((from && !Number.isFinite(f)) || (to && !Number.isFinite(t))) return failure('from and to should be dates, like 2026-11-01.');
+      return out(org.workerSpend(caller, worker, { ...(from ? { from: f } : {}), ...(to ? { to: t } : {}), ...(limit ? { limit } : {}) }));
     },
   );
 
@@ -912,7 +946,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
 const READ_ONLY = new Set([
   'worker_tuning', 'worker_flows', 'draft_flow_change', 'flow_trial',
   'whoami', 'list_workers', 'get_worker', 'org_chart', 'list_waiting', 'list_hires', 'today', 'list_work',
-  'list_roles', 'list_teams', 'list_team_tasks', 'find_people', 'list_runs', 'get_run', 'pr_watch', 'org_people', 'org_health', 'decision_log', 'list_proposals', 'org_rules', 'check_question', 'my_asks', 'list_tools', 'list_triggers', 'library', 'list_repos', 'list_secrets',
+  'list_roles', 'list_teams', 'list_team_tasks', 'find_people', 'list_runs', 'worker_spend', 'get_run', 'pr_watch', 'org_people', 'org_health', 'decision_log', 'list_proposals', 'org_rules', 'check_question', 'my_asks', 'list_tools', 'list_triggers', 'library', 'list_repos', 'list_secrets',
 ]);
 
 function annotationsFor(name: string): Record<string, boolean> {

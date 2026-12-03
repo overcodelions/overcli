@@ -261,19 +261,26 @@ export function finishedText(workerName: string, p: ErrandProgress, library: str
 ///
 /// `as`: post it as the worker itself, under its name and picture.
 ///
-/// `hold`: a written document (Markdown, text) is returned too, for a button
-/// that opens it in a pop-up. It is still attached: someone who can't press
-/// a button (an assistant posting for a person, a guest from another
-/// workspace) had no way to it but asking the worker to paste it.
-export async function deliverText(io: DeliverIo, channel: string, threadTs: string, workerName: string, text: string, filename: string, workerId?: string, as?: PostAs, hold = false): Promise<Array<{ path: string; name: string }>> {
+/// A written document (Markdown, text) the reply names isn't attached: the
+/// reply is the answer, and the write-up behind it is there when someone asks
+/// for it. `asked`: what the person asked; when it asks for the document, it
+/// goes up. Other files (data, images, a folder) are what was asked for, and
+/// go up as before.
+///
+/// `hold`: those documents are returned, for a button that opens one in a
+/// pop-up.
+export async function deliverText(io: DeliverIo, channel: string, threadTs: string, workerName: string, text: string, filename: string, workerId?: string, as?: PostAs, hold = false, asked?: string): Promise<Array<{ path: string; name: string }>> {
   const found = workerId && io.workerFile
     ? pathsInReply(text).slice(0, MAX_UPLOADS).flatMap((p) => {
         const bytes = io.workerFile!(workerId, p, MAX_UPLOAD_BYTES);
         return bytes ? [{ path: p, name: p.split('/').pop() ?? 'file', bytes }] : [];
       })
     : [];
-  const held = hold ? found.filter((f) => WRITTEN.test(f.name)) : [];
-  const files = [...found];
+  const written = found.filter((f) => WRITTEN.test(f.name));
+  const held = hold ? written : [];
+  // Named, not sent: the documents nobody asked for.
+  const kept = asked && ASKED_FOR_DOCUMENT.test(asked) ? [] : written;
+  const files = found.filter((f) => !kept.includes(f));
   let body = text.trim() || 'Done.';
   // A folder is a package, not a write-up of the answer: it goes up whole,
   // whatever `hold` says about a single document.
@@ -296,6 +303,15 @@ export async function deliverText(io: DeliverIo, channel: string, threadTs: stri
     }
   }
   for (const f of files) body = body.split(f.path).join(`${f.name} (attached)`);
+  // A line that only points at a write-up nobody asked for ("Full write-up:
+  // …md") is left out, as if the reply hadn't named it; one that says more
+  // keeps the document's name. A reply that is nothing but the pointer keeps it.
+  if (kept.length) {
+    const pointsOnly = (line: string) => kept.some((f) => line.includes(f.path) && line.split(f.path).join('').replace(/[^\p{L}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean).length <= 4);
+    const without = body.split('\n').filter((line) => !pointsOnly(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    if (without) body = without;
+  }
+  for (const f of kept) body = body.split(f.path).join(f.name);
   // Whatever it names that couldn't go up (another worker's file, one since
   // moved, a folder outside its own) is a path nobody in Slack can open.
   body = withoutPaths(body);
@@ -312,6 +328,10 @@ export async function deliverText(io: DeliverIo, channel: string, threadTs: stri
   if (leftOut > 0) await io.post(channel, `_${leftOut === 1 ? '1 more file' : `${leftOut} more files`} on ${workerName}'s Files tab._`, threadTs, as);
   return held.map((f) => ({ path: f.path, name: f.name }));
 }
+
+/// A question that asks for the document itself: the write-up, the file, the
+/// markdown, an attachment.
+const ASKED_FOR_DOCUMENT = /\bwrite-?ups?\b|\bmarkdown\b|\.md\b|\battach(ment|ed)?\b|\bdownload\b|\b(send|share|upload|post|give)\b[^.?!\n]{0,40}\b(file|doc|document|report|write-?up|it|that|them)\b|\b(full|whole) (answer|report|version|document|doc)\b/i;
 
 /// Into the thread under the finished message: the answer itself (the last
 /// artifact), then the files the work wrote — a rendered report, its data.

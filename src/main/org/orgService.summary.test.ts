@@ -182,7 +182,10 @@ describe("one worker's summary", () => {
           continue;
         }
         if (!one.ok) throw new Error(one.error);
-        expect(one.worker).toEqual(line);
+        // Only its own page carries the models it may plan on.
+        const { planning, ...rest } = one.worker;
+        expect(line.planning?.choices).toBeUndefined();
+        expect({ ...rest, ...(planning ? { planning: { backend: planning.backend, model: planning.model } } : {}) }).toEqual(line);
       }
     }
     // The fixture reaches every input: waiting runs and proposals, places,

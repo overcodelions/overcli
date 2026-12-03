@@ -46,8 +46,8 @@ export const KNOWN_SECRETS: KnownSecret[] = [
     name: 'AWS_BEARER_TOKEN_BEDROCK',
     group: 'model',
     label: 'Bedrock API key, for a server using Bedrock without an AWS role (not on AWS, say)',
-    why: 'Workers use Claude on Bedrock from a server that has no AWS role, such as one not running on AWS.',
-    how: 'AWS console → Amazon Bedrock → API keys → Generate. The server also needs CLAUDE_CODE_USE_BEDROCK=1 and AWS_REGION in its environment. On AWS, give the instance or task role Bedrock access instead and skip this.',
+    why: 'Workers use Claude on Bedrock, or Amazon Ergo through Codex, from a server that has no AWS role, such as one not running on AWS. Workers can read this key.',
+    how: 'AWS console → Amazon Bedrock → API keys → Generate. For Claude the server also needs CLAUDE_CODE_USE_BEDROCK=1 and AWS_REGION in its environment. Ergo needs only Codex in the image (INSTALL_CODEX=1); with this key AWS_REGION picks its Region (us-east-1 when unset). On AWS, give the instance or task role Bedrock access instead and skip this: Ergo on a role needs AWS_REGION, which starts the signing gateway.',
   },
   {
     name: 'OPENAI_API_KEY',

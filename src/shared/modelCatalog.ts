@@ -38,7 +38,10 @@ export const PREMIUM_MODELS: Record<Exclude<Backend, 'ollama'>, string[]> = {
   // trails it as the not-rolled-out-yet fallback. `gpt-6.1-terra` (Oct
   // 2026) is the standard-tier default; `gpt-5.6-terra` trails it for the
   // same reason as the Sol pair.
-  codex: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini'],
+  // `ergo-1.0` is Amazon's open-weights Ergo (Dec 1 2026), run by Codex on
+  // Bedrock rather than OpenAI (src/main/backends/ergo.ts). Last, so no tier
+  // default ever lands on a model that needs Bedrock access.
+  codex: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'ergo-1.0'],
   // Gemini's Flash line iterates far faster than its Pro line — 3.7 Flash
   // shipped while 3.1 Pro is still the newest Pro id. Pro leads the list so
   // it stays the auto-pick + drafter default (first entry = strongest).
@@ -243,6 +246,8 @@ const MODEL_SPEED: Record<string, ModelSpeed> = {
   'gpt-5.5': 'thinking',
   'gpt-5.4': 'standard',
   'gpt-5.4-mini': 'fast',
+  // Always reasons (its effort can't be turned off).
+  'ergo-1.0': 'thinking',
   // Gemini. Flash is the mid tier and Flash-Lite the cheap one — the same
   // full-vs-lite split as gpt-5.4 / gpt-5.4-mini above, which finally gives
   // the gemini backend a real 'standard' model for critic loops.
@@ -293,6 +298,7 @@ export function friendlyModelLabel(backend: Backend, model: string): string {
     return titleCaseClaude(model);
   }
   if (backend === 'codex') {
+    if (model === 'ergo-1.0') return 'Amazon Ergo 1.0 (Codex, Bedrock)';
     return formatGptId(model) + ' (Codex)';
   }
   if (backend === 'gemini') {

@@ -8,6 +8,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import { JSONRPCMessageSchema, type JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import { isReadOnlyMcpTool } from '../../shared/flows/mcpTools';
 import type { McpServerConfig } from '../mcpConfig';
 import { sandboxedCommand } from '../sandbox/seatbeltProfile';
 import { stripSecrets } from './secrets';
@@ -132,6 +133,29 @@ export interface RelayCallGuard {
 
 let callGuard: RelayCallGuard | null = null;
 
+/// Runs whose relayed tools only read: their lists show the read-only tools
+/// alone and every other call is refused, with the names a run must not call
+/// at all. For a turn whose CLI can't ask before a call (Codex in a worker's
+/// conversation), by the rule Claude's turn applies call by call
+/// (`isReadOnlyMcpTool`, permissionPolicy.ts).
+const readOnlyRuns = new Map<string, Set<string>>();
+
+export function setRunToolsReadOnly(conversationId: string, denied: string[] | null): void {
+  if (denied === null) readOnlyRuns.delete(conversationId);
+  else readOnlyRuns.set(conversationId, new Set(denied));
+}
+
+/// Whether a read-only run may see and call `name` on `tool`. Undefined when
+/// the run isn't read-only.
+export function readOnlyRunAllows(conversationId: string, tool: string, name: string): boolean | undefined {
+  const denied = readOnlyRuns.get(conversationId);
+  if (!denied) return undefined;
+  const full = `mcp__${tool}__${name}`;
+  return isReadOnlyMcpTool(full) && !denied.has(full);
+}
+
+const READ_ONLY_REFUSAL = 'Refused by policy: while working out an answer this turn may only read, and this tool can change things. Propose a run for work that needs it.';
+
 export function setRelayCallGuard(guard: RelayCallGuard | null): void {
   callGuard = guard;
 }
@@ -203,6 +227,7 @@ function serve(socket: net.Socket): void {
     if (!result || !Array.isArray(result.tools)) return reply;
     const tools = result.tools as Array<{ name?: unknown; annotations?: { readOnlyHint?: unknown } }>;
     for (const t of tools) if (typeof t.name === 'string' && t.annotations?.readOnlyHint === true) readOnly.add(t.name);
+    if (readOnlyRuns.has(conv)) return { ...reply, result: { ...result, tools: tools.filter((t) => typeof t.name === 'string' && readOnlyRunAllows(conv, tool, t.name) === true) } } as JSONRPCMessage;
     if (callGuard?.listMode({ conversationId: conv, tool }) !== 'readOnly') return reply;
     return { ...reply, result: { ...result, tools: tools.filter((t) => typeof t.name === 'string' && readOnly.has(t.name)) } } as JSONRPCMessage;
   };
@@ -264,6 +289,13 @@ function serve(socket: net.Socket): void {
           // guard first, when one covers this tool: it may ask the person, or
           // refuse. Read-only calls and every other tool go straight on.
           const name = 'method' in rpc && rpc.method === 'tools/call' && 'id' in rpc ? String((rpc as { params?: { name?: unknown } }).params?.name ?? '') : null;
+          // A read-only run's call is decided here, before any guard: by name,
+          // whatever the server says of the tool.
+          if (name !== null && readOnlyRunAllows(conv, tool, name) === false) {
+            const line = framed({ jsonrpc: '2.0', id: (rpc as { id: string | number }).id, result: { content: [{ type: 'text', text: READ_ONLY_REFUSAL }], isError: true } });
+            if (line) socket.write(line + '\n');
+            continue;
+          }
           const check = name !== null && !readOnly.has(name) ? callGuard?.checkCall({ conversationId: conv, tool, name, args: ((rpc as { params?: { arguments?: unknown } }).params)?.arguments }) : null;
           if (check) {
             void check.then(

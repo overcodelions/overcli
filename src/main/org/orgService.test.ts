@@ -6,7 +6,7 @@ import type { FlowRun } from '../../shared/flows/schema';
 import type { Worker } from '../../shared/flows/worker';
 import type { Team, TeamTask } from '../../shared/flows/team';
 import { DEFAULT_ORG_POLICY, type OrgCaller, type OrgPolicy } from '../../shared/org/policy';
-import { OrgService, type PendingHire } from './orgService';
+import { OrgService, spendModelLabel, type PendingHire } from './orgService';
 import { portraitOf } from '../../shared/flows/avatars';
 import type { DraftedHire } from './hireDraft';
 
@@ -694,12 +694,20 @@ describe('OrgService manage', () => {
     expect(svc.restoreWorker(pat, 'mine', first.id)).toMatchObject({ ok: false });
   });
 
-  it('says whether a worker writes code, from its flows unless set', () => {
+  it('says whether a worker writes code, from its flows unless an admin sets it', () => {
+    const robin: OrgCaller = { slackUserId: 'U0ADMIN', name: 'Robin', admin: true };
     const { svc } = harness({ roster: [worker('mine', { manager: { name: 'Pat', slackUserId: PAT } })] });
     expect((svc.getWorker(pat, 'mine') as { worker: { coding?: boolean } }).worker.coding).toBeUndefined();
-    expect(svc.update(pat, 'mine', { writesCode: true })).toMatchObject({ ok: true, worker: { coding: true, writesCode: true } });
-    expect(svc.update(pat, 'mine', { writesCode: null })).toMatchObject({ ok: true });
+    // A coder escapes the model ceiling and takes the coders' tier row: its manager can't say so.
+    expect(svc.update(pat, 'mine', { writesCode: true })).toMatchObject({ ok: false, error: expect.stringMatching(/admin/) });
+    expect(svc.update(robin, 'mine', { writesCode: true })).toMatchObject({ ok: true, worker: { coding: true, writesCode: true } });
+    // Saving what it already has is no change, so its manager may.
+    expect(svc.update(pat, 'mine', { writesCode: true, budgetUSDPerMonth: 1 })).toMatchObject({ ok: true });
+    expect(svc.update(pat, 'mine', { writesCode: false })).toMatchObject({ ok: false, error: expect.stringMatching(/admin/) });
+    expect(svc.update(pat, 'mine', { writesCode: null })).toMatchObject({ ok: false, error: expect.stringMatching(/admin/) });
+    expect(svc.update(robin, 'mine', { writesCode: null })).toMatchObject({ ok: true });
     expect((svc.getWorker(pat, 'mine') as { worker: { writesCode?: boolean } }).worker.writesCode).toBeUndefined();
+    expect(svc.update(pat, 'mine', { writesCode: null })).toMatchObject({ ok: true });
   });
 
   it('lets only an admin change a worker\'s cloud role, and only to one set up', () => {
@@ -709,7 +717,7 @@ describe('OrgService manage', () => {
     expect(svc.update(robin, 'mine', { cloudRole: 'devops' })).toMatchObject({ ok: false, error: expect.stringMatching(/OVERGO_AWSWORKER_ROLE_DEVOPS/) });
     expect(svc.update(robin, 'mine', { cloudRole: 'qa' })).toMatchObject({ ok: true, worker: { cloudRole: 'QA', cloudRoles: ['default', 'QA'] } });
     // Saving the role it already has is no change, so its manager may.
-    expect(svc.update(pat, 'mine', { cloudRole: 'QA', writesCode: true })).toMatchObject({ ok: true });
+    expect(svc.update(pat, 'mine', { cloudRole: 'QA', budgetUSDPerMonth: 1 })).toMatchObject({ ok: true });
     expect(svc.update(robin, 'mine', { cloudRole: 'none' })).toMatchObject({ ok: true, worker: { cloudRole: 'none' } });
     expect(svc.update(robin, 'mine', { cloudRole: null })).toMatchObject({ ok: true });
     expect((svc.getWorker(pat, 'mine') as { worker: { cloudRole?: string } }).worker.cloudRole).toBeUndefined();
@@ -1530,6 +1538,18 @@ describe('spend by day', () => {
     expect(h.svc.spendDaysView(boss, { ...range, all: true, workerId: 'c' })).toMatchObject({ ok: true, totalUSD: 5 });
   });
 
+  it('compares with the days before, and splits the range', () => {
+    const h = setUp();
+    const deps = (h.svc as unknown as { deps: { workers: { runCostsBetween: (a: number, b: number) => unknown[] } } }).deps.workers;
+    const inRange = deps.runCostsBetween(0, 0);
+    deps.runCostsBetween = (fromMs) => (fromMs < Date.parse('2026-11-01T00:00:00Z') ? [{ workerId: 'a', costUSD: 4, at: Date.parse('2026-10-30T12:00:00Z') }] : inRange);
+    const view = h.svc.spendDaysView(boss, { ...range, all: true });
+    if (!view.ok) throw new Error(view.error);
+    expect(view.previous).toEqual({ from: '2026-10-29', to: '2026-10-31', totalUSD: 4 });
+    expect(view.breakdown.byWorker.map((w) => [w.workerId, w.spentUSD])).toEqual([['c', 5], ['a', 2]]);
+    expect(view.breakdown.byModel).toEqual([{ key: '', costUSD: 7, count: 2, label: 'Model not recorded' }]);
+  });
+
   it('won’t show a worker that isn’t theirs, or a bad range', () => {
     const h = setUp();
     expect(h.svc.spendDaysView(pat, { ...range, workerId: 'c' }).ok).toBe(false);
@@ -1844,5 +1864,16 @@ describe('telling a running run something, and stopping it', () => {
     expect(svc.stopRun(kim, 'r1' as never)).toMatchObject({ ok: false });
     expect(svc.stopRun(pat, 'r1' as never)).toMatchObject({ ok: true });
     expect(stopped).toEqual(['r1']);
+  });
+});
+
+describe('spendModelLabel', () => {
+  it('names models as the pickers do, and a backend’s default by the backend', () => {
+    expect(spendModelLabel('ergo-1.0')).toBe('Amazon Ergo 1.0 (Codex, Bedrock)');
+    expect(spendModelLabel('claude-opus-4-7')).toBe('Claude Opus 4.7');
+    expect(spendModelLabel('opus')).toBe('Claude Opus');
+    expect(spendModelLabel('gpt-5.5')).toBe('GPT-5.5 (Codex)');
+    expect(spendModelLabel('claude')).toBe('Claude, its default model');
+    expect(spendModelLabel('')).toBe('Model not recorded');
   });
 });

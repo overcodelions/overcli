@@ -12,6 +12,7 @@ import { resolveStepModel, type Flow, type FlowModelRef } from '../../shared/flo
 import { lintFlow } from '../../shared/flows/lint';
 import { isSupportedPremiumModel } from '../../shared/modelCatalog';
 import { probeBackendHealth } from '../health';
+import { codexReachesBedrock, isErgoModel, servedByBedrock } from '../backends/ergo';
 import { detectOllama } from '../ollama';
 
 export interface PreflightProblem {
@@ -111,6 +112,10 @@ export async function preflightRun(input: PreflightInput): Promise<PreflightResu
   );
 
   // 4. For each step + critic, check backend health + model availability.
+  // Ergo is Codex on Bedrock: it needs the Codex CLI and Bedrock in reach,
+  // not an OpenAI sign-in, which is all the health probe knows about.
+  const bedrock = settings.disabledBackends?.codex !== true && codexReachesBedrock(settings.backendPaths?.codex);
+  const servesAnyway = (ref: FlowModelRef) => servedByBedrock(ref.backend, ref.model, bedrock);
   for (let i = 0; i < flow.steps.length; i++) {
     const step = flow.steps[i];
     const stepModel = resolveStepModel(flow, step);
@@ -120,6 +125,7 @@ export async function preflightRun(input: PreflightInput): Promise<PreflightResu
       role: 'step',
       backendHealth,
       problems,
+      servesAnyway,
     });
     if (step.rebound) {
       checkModelRef({
@@ -128,6 +134,7 @@ export async function preflightRun(input: PreflightInput): Promise<PreflightResu
         role: 'critic',
         backendHealth,
         problems,
+        servesAnyway,
       });
     }
     // The `tools` allowlist is only meaningful for Ollama — overcli
@@ -213,8 +220,10 @@ function checkModelRef(args: {
   role: 'step' | 'critic';
   backendHealth: Map<Backend, BackendHealth>;
   problems: PreflightProblem[];
+  /// A model its backend serves without the sign-in the probe checks (Ergo).
+  servesAnyway?: (ref: FlowModelRef) => boolean;
 }) {
-  const { ref, path, role, backendHealth, problems } = args;
+  const { ref, path, role, backendHealth, problems, servesAnyway } = args;
   if (!ref.model?.trim()) {
     problems.push({
       severity: 'error',
@@ -224,6 +233,7 @@ function checkModelRef(args: {
     return;
   }
   const health = backendHealth.get(ref.backend);
+  if (health?.kind === 'unauthenticated' && servesAnyway?.(ref)) return;
   if (health && (health.kind === 'unauthenticated' || health.kind === 'missing' || health.kind === 'error')) {
     problems.push({
       severity: 'error',
@@ -236,7 +246,9 @@ function checkModelRef(args: {
         health.kind === 'missing'
           ? `Install the ${ref.backend} CLI.`
           : health.kind === 'unauthenticated'
-            ? `Log in to ${ref.backend}.`
+            ? ref.backend === 'codex' && isErgoModel(ref.model)
+              ? 'Ergo runs on Bedrock, not an OpenAI sign-in: give the server AWS_REGION with a role that can call Bedrock, or a Bedrock API key (AWS_BEARER_TOKEN_BEDROCK).'
+              : `Log in to ${ref.backend}.`
             : undefined,
     });
   }

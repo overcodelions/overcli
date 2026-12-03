@@ -54,13 +54,45 @@ describe('a folder a reply names', () => {
     expect(x.posts.at(-1)).toContain('2 more files');
   });
 
-  it('returns one document it names for the button, and attaches it too, for whoever can’t press one', async () => {
+  // A write-up named under an answer went up as a markdown file nobody asked for.
+  it('returns one document it names for the button, and doesn’t attach it', async () => {
     const x = io();
     const held = await send(x, `Full write-up: ${DIR}/spec.md`, true);
     expect(held.map((f) => f.name)).toEqual(['spec.md']);
-    expect(x.uploads).toEqual(['spec.md']);
-    expect(x.posts[0]).toContain('spec.md (attached)');
-    expect(x.posts[0]).not.toContain(DIR);
+    expect(x.uploads).toEqual([]);
+    expect(x.posts).toEqual(['Full write-up: spec.md']);
+  });
+
+  it('leaves out a line that only points at a write-up, and nothing is added', async () => {
+    const x = io();
+    await send(x, `Yes, in batches of 100.\n\nFull write-up: ${DIR}/spec.md (attached)`);
+    expect(x.uploads).toEqual([]);
+    expect(x.posts).toEqual(['Yes, in batches of 100.']);
+  });
+
+  it('names a write-up a sentence talks about, without its path', async () => {
+    const x = io();
+    await send(x, `Yes. The list sizes and the paging are in ${DIR}/spec.md, under Sending.`);
+    expect(x.uploads).toEqual([]);
+    expect(x.posts).toEqual(['Yes. The list sizes and the paging are in spec.md, under Sending.']);
+  });
+
+  it('attaches the document when the question asks for it', async () => {
+    for (const asked of ['send me the write-up', 'can you attach the markdown?', 'share that file please', 'give me the full report']) {
+      const x = io();
+      await deliverText(x.api, 'C1', '1.1', 'Acme Helper', `Here it is: ${DIR}/spec.md`, 'answer.md', 'w1', { name: 'Acme Helper' }, false, asked);
+      expect([asked, x.uploads]).toEqual([asked, ['spec.md']]);
+      expect(x.posts[0]).toContain('spec.md (attached)');
+    }
+    const x = io();
+    await deliverText(x.api, 'C1', '1.1', 'Acme Helper', `Yes. Full write-up: ${DIR}/spec.md`, 'answer.md', 'w1', { name: 'Acme Helper' }, false, 'do we send emails in batches');
+    expect(x.uploads).toEqual([]);
+  });
+
+  it('still sends a file that isn’t a write-up', async () => {
+    const x = io({ workerFile: (_w, p) => (p.endsWith('.csv') ? Buffer.from('a,b') : null) });
+    await send(x, `The rows: ${DIR}/rows.csv`);
+    expect(x.uploads).toEqual(['rows.csv']);
   });
 
   it('finds folders, not files, in a reply', () => {

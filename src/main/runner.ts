@@ -13,6 +13,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { log } from './diagnostics';
+import { bedrockRegion, ERGO_MODEL, ergoCodexRoute, isErgoModel, needsLocalGateway, type ErgoCodexRoute } from './backends/ergo';
+import { providerModelOverride } from './backends/providerModels';
+import { localGatewayRunning, startLocalGateway } from './bedrockGateway';
+import { codexConfiguredServers, codexMcpOverrides } from './backends/codexMcp';
+import { codexGateInstalled, codexGateVerdict, codexHookCalls } from './codexGate';
 import { host, runningUnderElectron } from './host';
 import {
   Backend,
@@ -132,7 +137,7 @@ import { conversationEnv, runEnv } from './runEnv';
 import { credentialDenyRules } from './org/credentialGuard';
 import { bindToolGateway, boundGatewayTools, builtinGatewayTools } from './org/toolGateway';
 import { overdbToolsForRun } from './org/overdbBinding';
-import { type RunLaunch, bindRunTools, closeRunToolRelay, releaseRunTools, runToolRelayEnv } from './org/runToolRelay';
+import { type RunLaunch, bindRunTools, closeRunToolRelay, releaseRunTools, runToolRelayEnv, setRunToolsReadOnly } from './org/runToolRelay';
 import { orgChatRelayServers, orgChatTools } from './org/orgChatTools';
 
 type Emit = (event: MainToRendererEvent) => void;
@@ -660,6 +665,25 @@ export async function sweepSandboxScratch(
   return removed;
 }
 
+/// The tools a read-only Codex turn stands in for: its sandboxed shell reads
+/// like Read/Glob/Grep/LS, and it has its own web search. Web fetches get no
+/// network in the read-only sandbox, so they come out narrower, never wider.
+export const CODEX_READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebSearch', 'WebFetch']);
+
+/// Whether a Codex turn held to reading gives no more than `enabledTools`:
+/// reads, and some of them. Shell entries (`Bash`, `Bash(git log:*)`, a
+/// worker's per-repo git reads, `Bash(npm test:*)`) count when Read is on the
+/// list too: Codex's read-only sandbox lets no command write or reach the
+/// network, and a turn that may Read any file learns nothing new from a
+/// command that can only read. Anything else (Edit, Write, a tool Codex
+/// lacks) is more than the sandbox can stand in for.
+export function codexReadsOnly(enabledTools: string[] | undefined): boolean {
+  if (!enabledTools?.length) return false;
+  const shell = (t: string) => /^Bash(\(.*\))?$/s.test(t);
+  if (enabledTools.some(shell) && !enabledTools.includes('Read')) return false;
+  return enabledTools.every((t) => CODEX_READ_TOOLS.has(t) || shell(t)) && enabledTools.some((t) => ['Read', 'Glob', 'Grep', 'LS'].includes(t));
+}
+
 /// The allowlist as the launch should honour it. An account connector
 /// ("claude.ai Gmail") lives on the user's Claude account, not in any config
 /// file, and `--strict-mcp-config` drops every one of them — so a list that
@@ -848,6 +872,54 @@ export function selectedClaudeMcpConfig(
   return Object.keys(bound).length ? JSON.stringify({ mcpServers: bindRunTools(bound, args.conversationId, relayLaunchFor(args, profileDir)) }) : '';
 }
 
+/// The MCP servers a Codex run gets, as config overrides, when its servers are
+/// narrowed: on an allowlist (a worker's run), with the user's servers
+/// skipped, or for a turn that only reads. The same set a Claude run on that
+/// allowlist gets (`selectedClaudeMcpConfig`) in place of every server Codex
+/// would load from its own config files (codexMcp.ts). A read-only turn gets
+/// its relayed tools alone, in the relay's read-only mode (`oneShot`): an
+/// unrelayed one would run with nothing between its calls and the model.
+/// On a server (the gate installed, or workers running as their own user) a
+/// run with no allowlist gets overcli's own tools and none of the servers in
+/// Codex's shared config, which carry the server's credentials: a worker with
+/// no tool list is no reason to hand it every one.
+/// Undefined: nothing narrows it, Codex loads its config as it is.
+export function codexMcpConfig(
+  args: Pick<SendArgs, 'backend' | 'mcpAllowlist' | 'cwd' | 'conversationId' | 'skipGlobalMcp'> & Partial<Pick<SendArgs, 'sandboxFsWrites' | 'permissionMode' | 'allowedDirs' | 'readOnlyTools'>>,
+  env: NodeJS.ProcessEnv,
+  profileDir?: () => string,
+): Record<string, unknown> | undefined {
+  if (args.backend !== 'codex') return undefined;
+  const allowlist = effectiveMcpAllowlist(args.mcpAllowlist);
+  const onServer = codexGateInstalled() || !!activeWorkerUser();
+  if (!allowlist && !args.skipGlobalMcp && !args.readOnlyTools && !onServer) return undefined;
+  let servers: Record<string, McpServerConfig> = {};
+  let databases: Record<string, McpServerConfig> = {};
+  try {
+    if (!allowlist && onServer && !args.skipGlobalMcp) {
+      servers = builtinGatewayTools(args.conversationId);
+    } else if (allowlist) {
+      const raw = bindToolGateway(buildClaudeMcpConfigArg(allowlist, args.cwd) ?? '', args.conversationId);
+      const configured: Record<string, McpServerConfig> = { ...(raw ? JSON.parse(raw).mcpServers ?? {} : {}), ...builtinGatewayTools(args.conversationId) };
+      databases = overdbToolsForRun(() => configured, args.conversationId);
+      servers = { ...configured, ...databases };
+    }
+  } catch {
+    throw new Error('Could not configure the run’s tool relay.');
+  }
+  const relay = relayedTools(servers, databases);
+  const direct = args.readOnlyTools ? {} : Object.fromEntries(Object.entries(servers).filter(([name]) => !(name in relay)));
+  const relayed = bindRunTools(relay, args.conversationId, relayLaunchFor(args, profileDir));
+  const { config, skipped } = codexMcpOverrides({
+    configured: codexConfiguredServers(env, args.cwd),
+    direct,
+    relayed,
+    relayEnv: runToolRelayEnv(args.conversationId),
+  });
+  if (skipped.length) log('warn', 'runner.codex', `conv=${args.conversationId} left out ${skipped.join(', ')}: Codex can't run ${skipped.length === 1 ? 'it' : 'them'} that way.`);
+  return config;
+}
+
 /// What the relay token a spawn's env carries is, without keeping the token:
 /// a changed one means the resident process holds a dead token.
 function relayKeyOf(conversationId: string): string {
@@ -992,6 +1064,12 @@ interface SendArgs {
   /// MCP calls this turn may not make (a worker's tool scope), refused by the
   /// CLI itself whatever the permission mode. claude only.
   mcpDeniedTools?: string[];
+  /// Codex only, set by `oneShot`: this turn only reads. Its relayed tools
+  /// show and run read-only tools alone, and no unrelayed one loads.
+  readOnlyTools?: boolean;
+  /// Codex only: held by overcli's gate hook (codexGate.ts) instead of its
+  /// own sandbox. Set by the runner, never by a caller.
+  codexGated?: boolean;
   codexRolloutPaths?: string[];
   attachments?: Attachment[];
   reviewBackend?: string | null;
@@ -1040,6 +1118,7 @@ interface ActiveProcess {
   prewarmed?: boolean;
   sessionId?: string;
   launchModel: string;
+  launchProvider: string;
   /// Resolved turbo at spawn time. Two steps sharing a participant share a
   /// conversation, so a turbo step following a non-turbo one would silently
   /// inherit the wrong launch args without this in the change check.
@@ -1082,6 +1161,14 @@ interface ActiveProcess {
   codexAppServerState?: CodexAppServerParserState;
   codexAppServer?: CodexAppServerClient;
   codexMode?: 'exec' | 'app-server';
+  /// Set when the model is served by another provider (Ergo on Bedrock):
+  /// the model id and provider config codex is given for every turn.
+  codexRoute?: ErgoCodexRoute;
+  /// Every config override codex starts its thread with: the provider's and
+  /// the run's MCP servers.
+  codexConfig?: Record<string, unknown>;
+  /// Held by overcli's gate hook: no sandbox of Codex's own (codexGate.ts).
+  codexGated?: boolean;
   /// Claude Agent SDK client, when this conversation is on the 'sdk'
   /// transport (Settings → Labs → Experimental). Mutually
   /// exclusive with `proc`: SDK turns are driven in-process and have no
@@ -1169,6 +1256,9 @@ interface ActiveProcess {
   /// write takes effect on the NEXT spawn; this set covers the narrower case
   /// where Claude re-invokes the same tool later in the current turn.
   sessionAllowedTools: Set<string>;
+  /// A Codex gate call's open card, by request id: closed if its hook gives
+  /// up before anyone answers (`codexCallAbandoned`).
+  permissionCards?: Map<string, { eventId: string; info: PermissionRequestInfo }>;
   /// Whether the chat permission policy applies. See SendArgs.interactive.
   guarded: boolean;
   /// Opaque per-backend parser state, owned by the spec via
@@ -1329,6 +1419,8 @@ export class RunnerManager {
   /// the gap between the old proc exiting and the new one spawning gets
   /// its optimistic "Thinking…" strip clobbered.
   private claudeSendPending = new Set<UUID>();
+  /// A Codex run's gate-hook broker env (codexGate.ts), by conversation.
+  private codexGateEnvByConv = new Map<UUID, Record<string, string>>();
   /// Conversations whose worktree is being released (see `holdTurns`).
   private turnHolds = new Map<UUID, number>();
   /// Conversations that fell back to the SDK transport after the CLI's
@@ -1367,6 +1459,14 @@ export class RunnerManager {
       partial: string;
       tools: string[];
       seenToolIds: Set<string>;
+      /// Codex: the reply is the last message (see tapOneShot), not all of them.
+      lastMessageOnly?: boolean;
+      answered?: boolean;
+      /// The turn ended in error (its result said so), and the last notice it
+      /// gave, which says why: a failed turn with no reply is an error, not an
+      /// empty answer.
+      failed?: boolean;
+      lastNotice?: string;
       onProgress?: (snap: { text: string; tools: string[] }) => void;
       /// The CLI's latest reported cost for this turn (cumulative for the
       /// process, so the last one is the turn's), recorded when it ends.
@@ -1419,7 +1519,7 @@ export class RunnerManager {
     );
     this.settingsProvider = settingsProvider;
     this.reviewer = new ReviewerManager(emit);
-    this.claudeBroker = new ClaudePermissionBroker((req) => this.handleClaudeApproval(req));
+    this.claudeBroker = new ClaudePermissionBroker((req) => this.handleClaudeApproval(req), (conv, requestId) => this.codexCallAbandoned(conv, requestId));
     // Unlike the running sweep, this one is armed for the manager's whole
     // life: an idle session produces no event to arm it on.
     this.idleReapTimer = setInterval(() => this.reapIdleSessions(), IDLE_REAP_INTERVAL_MS);
@@ -1790,10 +1890,18 @@ export class RunnerManager {
     /// and reclaim its subprocess.
     cancelKey?: string;
   }): Promise<OneShotResult> {
-    if (args.enabledTools !== undefined && !['claude', 'ollama'].includes(args.backend)) {
+    // Codex can hold a turn to reading: its read-only sandbox for the shell,
+    // and its relayed tools in the relay's read-only mode (`codexMcpConfig`).
+    // So an allowlist of reads alone is enforceable there. An empty one is
+    // not ("no tools" can't switch the shell off), nor one naming anything
+    // that writes or runs commands.
+    const codexReadOnly = args.backend === 'codex' && codexReadsOnly(args.enabledTools);
+    if (args.enabledTools !== undefined && !['claude', 'ollama'].includes(args.backend) && !codexReadOnly) {
       return {
         ok: false,
-        error: `Tool allowlists are not enforceable for ${args.backend} one-shot turns. Use Claude or Ollama.`,
+        error: args.backend === 'codex'
+          ? `Tool allowlists are not enforceable for codex one-shot turns beyond reading (${[...CODEX_READ_TOOLS].join(', ')}, and shell commands alongside Read); this one asks for ${args.enabledTools.length ? (() => { const more = args.enabledTools.filter((t) => !CODEX_READ_TOOLS.has(t) && !/^Bash(\(.*\))?$/s.test(t)); return more.length ? more.join(', ') : 'shell commands without Read'; })() : 'no tools at all'}. Use Claude or Ollama.`
+          : `Tool allowlists are not enforceable for ${args.backend} one-shot turns. Use Claude or Ollama.`,
       };
     }
     const conversationId = args.conversationId ?? randomUUID();
@@ -1811,6 +1919,7 @@ export class RunnerManager {
         const spent = this.oneShotWaiters.get(conversationId)?.costUSD;
         if (spent) appendTurnCost({ costUSD: spent, backend: args.backend, model: args.model, ...(args.costTag ?? { kind: 'other' }) });
         this.oneShotWaiters.delete(conversationId);
+        if (codexReadOnly) setRunToolsReadOnly(conversationId, null);
         if (args.cancelKey) this.oneShotCancelKeys.delete(args.cancelKey);
         // Best-effort teardown so no subprocess / ACP session lingers. We
         // call the kill helpers directly rather than `stop()` because
@@ -1840,6 +1949,8 @@ export class RunnerManager {
       });
       idle.bump();
       if (args.cancelKey) this.oneShotCancelKeys.set(args.cancelKey, conversationId);
+      // Before the send: its tools are bound, and listed, as it spawns.
+      if (codexReadOnly) setRunToolsReadOnly(conversationId, args.mcpDeniedTools ?? []);
       if (fetchesChecked()) seedOnce(conversationId, args.prompt);
       this.oneShotWaiters.set(conversationId, {
         text: '',
@@ -1849,6 +1960,7 @@ export class RunnerManager {
         partial: '',
         tools: [],
         seenToolIds: new Set(),
+        ...(args.backend === 'codex' ? { lastMessageOnly: true } : {}),
         onProgress: args.onProgress,
         bump: idle.bump,
         ...(args.permit ? { permit: args.permit } : {}),
@@ -1868,7 +1980,9 @@ export class RunnerManager {
         // Default: pure generation with no edits, prompts off so the hidden
         // conversation can't stall on an unanswerable approval. Callers that
         // need unattended tool use (the producer) override this.
-        permissionMode: args.permissionMode ?? 'default',
+        // A read-only Codex turn runs in Codex's read-only sandbox.
+        permissionMode: codexReadOnly ? 'plan' : (args.permissionMode ?? 'default'),
+        ...(codexReadOnly ? { readOnlyTools: true } : {}),
         reviewBackend: null,
         reviewMode: null,
         reviewModel: null,
@@ -1922,8 +2036,10 @@ export class RunnerManager {
           this.respondPermission(cid, ev.kind.info.requestId, ok, undefined, 'once', ev.kind.info.toolName, ok ? undefined : waiter.refusal);
           continue;
         }
-        if (ev.kind.type === 'result' && typeof ev.kind.info.totalCostUSD === 'number') {
-          waiter.costUSD = ev.kind.info.totalCostUSD;
+        if (ev.kind.type === 'systemNotice' && ev.kind.text) waiter.lastNotice = ev.kind.text;
+        if (ev.kind.type === 'result') {
+          if (ev.kind.info.isError) waiter.failed = true;
+          if (typeof ev.kind.info.totalCostUSD === 'number') waiter.costUSD = ev.kind.info.totalCostUSD;
           continue;
         }
         if (ev.kind.type !== 'assistant' || ev.reviewer) continue;
@@ -1933,8 +2049,17 @@ export class RunnerManager {
           if (info.text) waiter.partial = info.text;
         } else if (info.text) {
           // A message finished — fold it into the final text and clear the
-          // in-progress snapshot.
-          waiter.text += info.text;
+          // in-progress snapshot. Messages are separate paragraphs.
+          // Codex narrates as it works ("I'll trace…", "Now checking…") in
+          // messages of their own and ends the turn with its answer, so its
+          // reply is the last message, the last one not marked commentary
+          // when it marks them (Ergo on Bedrock may not).
+          if (waiter.lastMessageOnly) {
+            if (!info.commentary || !waiter.answered) waiter.text = info.text;
+            if (!info.commentary) waiter.answered = true;
+          } else {
+            waiter.text = waiter.text ? `${waiter.text}\n\n${info.text}` : info.text;
+          }
           waiter.partial = '';
         }
         // Collect tool invocations (dedup by id) from partial or final
@@ -1947,7 +2072,7 @@ export class RunnerManager {
         }
       }
       waiter.onProgress?.({
-        text: (waiter.text + waiter.partial).trim(),
+        text: (waiter.lastMessageOnly ? waiter.partial || waiter.text : waiter.text + waiter.partial).trim(),
         tools: waiter.tools.slice(),
       });
     } else if (event.type === 'sessionConfigured') {
@@ -1960,7 +2085,8 @@ export class RunnerManager {
       waiter.finish({ ok: false, error: event.message });
     } else if (event.type === 'running' && event.isRunning === false) {
       waiter.settled = true;
-      waiter.finish({ ok: true, text: waiter.text, sessionId: waiter.sessionId });
+      if (waiter.failed && !(waiter.text + waiter.partial).trim()) waiter.finish({ ok: false, error: waiter.lastNotice || 'The turn failed before it answered.' });
+      else waiter.finish({ ok: true, text: waiter.text, sessionId: waiter.sessionId });
     }
     return true;
   }
@@ -1989,6 +2115,7 @@ export class RunnerManager {
       narrate: narrateFor(args),
       networkAccess: this.networkFor(args),
       turbo: args.turbo ?? false,
+      ...(args.codexGated ? { codexGated: true } : {}),
       ...resolveMcpScope(args),
     };
   }
@@ -2022,27 +2149,110 @@ export class RunnerManager {
       });
       return;
     }
-    if (decideBeforeAsking(req.toolName, req.toolInput, active.sessionAllowedTools, active.guarded) === 'allow') {
-      this.claudeBroker.resolve(req.conversationId, req.requestId, {
-        behavior: 'allow',
-        updatedInput: req.toolInput,
+    if (active.backend === 'codex') {
+      this.handleCodexGate(req, active);
+      return;
+    }
+    this.askAboutCall(req.conversationId, active, req.requestId, req.toolName, req.toolInput, (approved, message) => {
+      this.claudeBroker.resolve(
+        req.conversationId,
+        req.requestId,
+        approved ? { behavior: 'allow', updatedInput: req.toolInput } : { behavior: 'deny', message: message ?? 'denied by user' },
+      );
+    });
+  }
+
+  /// A call Codex's gate hook asks about (codexGate.ts): mapped to the calls
+  /// overcli's rules name, decided by this run's deny, ask and allow rules
+  /// and permission mode as Claude's would be, and the rest asked about the
+  /// way Claude's are, one at a time. Any refusal refuses the call.
+  private handleCodexGate(req: ApprovalRequest, active: ActiveProcess): void {
+    const respond = (approved: boolean, message?: string): void => {
+      this.claudeBroker.resolve(req.conversationId, req.requestId, approved ? { behavior: 'allow' } : { behavior: 'deny', message: message ?? 'Refused.' });
+    };
+    const calls = codexHookCalls(req.toolName, req.toolInput, active.cwd);
+    if (calls === 'internal') return respond(true);
+    const sent = active.lastSendArgs;
+    const b = sent ? this.toBackendArgs(sent) : undefined;
+    const ctx = {
+      permissionMode: sent?.permissionMode ?? ('default' as const),
+      allowRules: b?.allowedTools,
+      // What a Claude run is refused (`deniedTools`): the servers kept off,
+      // and the calls the worker's scope refuses and the credential files,
+      // which `deniedTools` only hands Claude's own flag. The gate matches
+      // the files' path rules itself (namesGuardedPath), for edits and for
+      // paths a shell line names.
+      denyRules: [...new Set([...(b?.disallowedTools ?? []), ...(sent?.mcpDeniedTools ?? []), ...credentialDenyRules()])],
+      askRules: b?.askRules,
+      cwd: active.cwd,
+      allowedDirs: active.allowedDirs,
+      readOnly: !!sent?.readOnlyTools,
+    };
+    const verdicts = calls.map((c) => codexGateVerdict(c, ctx));
+    const refused = verdicts.indexOf('deny');
+    if (refused >= 0) {
+      return respond(false, `Refused by policy: this run may not ${calls[refused].toolName === 'Bash' ? 'run that command' : `use ${calls[refused].toolName} there`}, and no reply can change that.`);
+    }
+    const asks = calls.filter((_, i) => verdicts[i] === 'ask');
+    const next = (i: number): void => {
+      if (i >= asks.length) return respond(true);
+      const c = asks[i];
+      this.askAboutCall(req.conversationId, active, `${req.requestId}:${i}`, c.toolName, c.input, (approved, message) =>
+        approved ? next(i + 1) : respond(false, message ?? 'Refused.'),
+      );
+    };
+    next(0);
+  }
+
+  /// A Codex gate call whose hook stopped waiting (codex-hook.sh refuses
+  /// after 540 s): its open cards are closed as refused, so a late Allow
+  /// can't look as if it did something.
+  private codexCallAbandoned(conversationId: UUID, requestId: string): void {
+    const active = this.procs.get(conversationId);
+    if (!active || active.backend !== 'codex') return;
+    for (const key of [...active.pendingPermissions.keys()]) {
+      if (key !== requestId && !key.startsWith(`${requestId}:`)) continue;
+      active.pendingPermissions.delete(key);
+      const card = active.permissionCards?.get(key);
+      active.permissionCards?.delete(key);
+      if (!card) continue;
+      this.emit({
+        type: 'stream',
+        conversationId,
+        events: [{
+          id: card.eventId,
+          timestamp: Date.now(),
+          raw: '',
+          kind: { type: 'permissionRequest', info: { ...card.info, decided: 'deny', decidedBy: 'policy', decisionNote: 'Nobody answered in time, so Codex was told no. Ask it to try again.' } },
+          revision: 1,
+        }],
       });
+    }
+  }
+
+  /// The question a call overcli didn't already allow becomes: the session's
+  /// rules first, then a card (or a hidden turn's own policy, `tapOneShot`).
+  /// `decide` hears the answer.
+  private askAboutCall(
+    conversationId: UUID,
+    active: ActiveProcess,
+    requestId: string,
+    toolName: string,
+    toolInput: unknown,
+    decide: (approved: boolean, message?: string) => void,
+  ): void {
+    if (decideBeforeAsking(toolName, toolInput, active.sessionAllowedTools, active.guarded) === 'allow') {
+      decide(true);
       return;
     }
     // AskUserQuestion carries its own in-card answer UI and is not a
     // permission gate — auto-allow so the user answers once, in the card.
-    if (req.toolName === 'AskUserQuestion') {
-      this.claudeBroker.resolve(req.conversationId, req.requestId, {
-        behavior: 'allow',
-        updatedInput: req.toolInput,
-      });
+    if (toolName === 'AskUserQuestion') {
+      decide(true);
       return;
     }
-    if (this.allowedForRestOfTurn(active, req.toolName, req.toolInput)) {
-      this.claudeBroker.resolve(req.conversationId, req.requestId, {
-        behavior: 'allow',
-        updatedInput: req.toolInput,
-      });
+    if (this.allowedForRestOfTurn(active, toolName, toolInput)) {
+      decide(true);
       return;
     }
     // ExitPlanMode is a real gate: allowing it tells Claude the plan is
@@ -2050,41 +2260,35 @@ export class RunnerManager {
     // Do NOT auto-allow — fall through to the pending-permission path so
     // the plan card's Approve/Deny drives the decision (allow → implement,
     // deny → keep planning). Auto-allowing here silently defeated plan mode.
-    active.pendingPermissions.set(req.requestId, (approved: boolean, message?: string) => {
-      this.claudeBroker.resolve(
-        req.conversationId,
-        req.requestId,
-        approved
-          ? { behavior: 'allow', updatedInput: req.toolInput }
-          : { behavior: 'deny', message: message ?? 'denied by user' },
-      );
+    active.pendingPermissions.set(requestId, (approved: boolean, message?: string) => {
+      active.permissionCards?.delete(requestId);
+      decide(approved, message);
     });
-    const toolInputStr =
-      typeof req.toolInput === 'string' ? req.toolInput : JSON.stringify(req.toolInput, null, 2);
-    const requestedPath = extractRequestedPath(req.toolName, req.toolInput);
-    const outsideAllowedDirs =
-      !!requestedPath && !isInsideAllowedDirs(requestedPath, active.cwd, active.allowedDirs);
+    const toolInputStr = typeof toolInput === 'string' ? toolInput : JSON.stringify(toolInput, null, 2);
+    const requestedPath = extractRequestedPath(toolName, toolInput);
+    const outsideAllowedDirs = !!requestedPath && !isInsideAllowedDirs(requestedPath, active.cwd, active.allowedDirs);
+    const info: PermissionRequestInfo = {
+      backend: active.backend === 'codex' ? 'codex' : 'claude',
+      requestId,
+      toolName,
+      description: '',
+      toolInput: toolInputStr,
+      requestedPath: requestedPath ?? undefined,
+      outsideAllowedDirs: outsideAllowedDirs || undefined,
+      ...this.permissionHints(active, toolName, toolInput),
+    };
+    const eventId = randomUUID();
+    // Kept for a gate call, so the card can be closed if its hook gives up.
+    if (active.backend === 'codex') (active.permissionCards ??= new Map()).set(requestId, { eventId, info });
     this.emit({
       type: 'stream',
-      conversationId: req.conversationId,
+      conversationId,
       events: [
         {
-          id: randomUUID(),
+          id: eventId,
           timestamp: Date.now(),
-          raw: JSON.stringify({ toolName: req.toolName, toolInput: req.toolInput }),
-          kind: {
-            type: 'permissionRequest',
-            info: {
-              backend: 'claude',
-              requestId: req.requestId,
-              toolName: req.toolName,
-              description: '',
-              toolInput: toolInputStr,
-              requestedPath: requestedPath ?? undefined,
-              outsideAllowedDirs: outsideAllowedDirs || undefined,
-              ...this.permissionHints(active, req.toolName, req.toolInput),
-            },
-          },
+          raw: JSON.stringify({ toolName, toolInput }),
+          kind: { type: 'permissionRequest', info },
           revision: 0,
         },
       ],
@@ -2110,6 +2314,7 @@ export class RunnerManager {
   /// MCP permission broker session. Idempotent when the existing proc's
   /// launch parameters still match.
   private async prepareClaudeBroker(args: SendArgs): Promise<void> {
+    if (args.backend === 'codex') return this.prepareCodexGate(args);
     if (args.backend !== 'claude') return;
     const convId = args.conversationId;
     const existing = this.procs.get(convId);
@@ -2147,6 +2352,20 @@ export class RunnerManager {
     );
     this.claudeMcpByConv.set(convId, configPath);
     this.claudeBrokerEnvByConv.set(convId, launchEnv);
+  }
+
+  /// A Codex run on a host with overcli's gate hook: registered with the
+  /// permission broker its hook asks (codexGate.ts), once per conversation,
+  /// so a resident process keeps the token it was started with.
+  private async prepareCodexGate(args: SendArgs): Promise<void> {
+    if (!codexGateInstalled() || this.codexGateEnvByConv.has(args.conversationId)) return;
+    const { launchEnv } = await this.claudeBroker.registerHookSession(args.conversationId);
+    this.codexGateEnvByConv.set(args.conversationId, { ...launchEnv, OVERCLI_CODEX_GATE: '1' });
+  }
+
+  private releaseCodexGate(conversationId: UUID): void {
+    if (!this.codexGateEnvByConv.delete(conversationId)) return;
+    this.claudeBroker.unregisterSession(conversationId);
   }
 
   /// Drive a Claude turn through @anthropic-ai/claude-agent-sdk instead of
@@ -2435,6 +2654,13 @@ export class RunnerManager {
         error: `Model "${args.model}" is not supported for backend "${args.backend}".`,
       };
     }
+    if (args.backend === 'codex' && isErgoModel(args.model)) {
+      const waiting = this.awaitBedrockGateway(args, options);
+      if (waiting) return waiting;
+      // Never on to OpenAI's provider: say what's missing instead.
+      const route = this.codexRouteFor(args.model, this.buildEnv(this.resolveBinary('codex'), 'codex', args.cwd));
+      if (route && 'error' in route) return { ok: false, error: route.error };
+    }
     const convId = args.conversationId;
     if (this.turnHolds.has(convId)) {
       return { ok: false, error: 'Its worktree is being tidied away. Send again in a moment.' };
@@ -2501,10 +2727,11 @@ export class RunnerManager {
       return this.sendClaudeSdk(args, { userEventAlreadyEmitted });
     }
 
-    if (args.backend === 'claude') {
+    if (args.backend === 'claude' || (args.backend === 'codex' && codexGateInstalled())) {
       // Claude needs an MCP permission-prompt server registered before the
       // subprocess starts so `--permission-prompt-tool` has something to
       // call. Do that async, then hand off to the standard subprocess path.
+      // Codex held by overcli's gate hook needs the same broker, for its hook.
       this.claudeSendPending.add(args.conversationId);
       void (async () => {
         try {
@@ -2514,7 +2741,7 @@ export class RunnerManager {
           this.emit({
             type: 'error',
             conversationId: args.conversationId,
-            message: `Failed to set up Claude permission broker: ${(err as Error).message}`,
+            message: `Failed to set up the permission broker: ${(err as Error).message}`,
           });
           this.emit({ type: 'running', conversationId: args.conversationId, isRunning: false });
           return;
@@ -2886,6 +3113,8 @@ export class RunnerManager {
     }
     // A Codex or Gemini chat's relay key (overgo) goes with the chat.
     if (active.backend !== 'claude' && !opts.respawning) releaseRunTools(conversationId);
+    // And a Codex chat's gate-hook registration (codexGate.ts).
+    if (active.backend === 'codex' && !opts.respawning) this.releaseCodexGate(conversationId);
     if (shouldReleaseClaudeBroker({ backend: active.backend, respawning: opts.respawning ?? false })) {
       this.claudeBroker.unregisterSession(conversationId);
       this.claudeMcpByConv.delete(conversationId);
@@ -2933,12 +3162,14 @@ export class RunnerManager {
       // The runtime stamp on the active record is updated below so subsequent
       // change-detection compares against the latest values.
       // …except across a jail boundary: the outer Seatbelt profile is fixed
-      // at exec, and codex's own sandbox cannot nest inside it.
+      // at exec, and codex's own sandbox cannot nest inside it. Nor across a
+      // provider boundary: Ergo's provider (Bedrock) is set when the process
+      // and thread start, so moving to or from it needs a fresh process.
       const canHotSwap =
         !!existing &&
         existing.backend === 'codex' &&
         existing.codexMode === 'app-server' &&
-        !launchParamsChanged(existing, this.launchParamsFor(args, configuredEffort), ['launchSandbox']);
+        !launchParamsChanged(existing, this.launchParamsFor(args, configuredEffort), ['launchSandbox', 'launchProvider']);
       if (paramsChanged && !canHotSwap) {
         log(
           'info',
@@ -4258,13 +4489,32 @@ export class RunnerManager {
       env.npm_config_cache = path.join(scratch, 'npm');
       env.UV_CACHE_DIR = path.join(scratch, 'uv');
     }
-    const codexPerms = args.backend === 'codex' ? codexTransportPermissions(args.permissionMode) : null;
+    // Held by overcli's gate hook (codexGate.ts): Codex runs without its own
+    // sandbox and its hook asks the broker about each call.
+    const codexGate = args.backend === 'codex' ? this.codexGateEnvByConv.get(args.conversationId) : undefined;
+    if (codexGate) Object.assign(env, codexGate);
+    const codexPerms = args.backend === 'codex'
+      ? (codexGate ? { sandbox: 'danger-full-access', approval: 'never' } : codexTransportPermissions(args.permissionMode))
+      : null;
+    // `send` refused an Ergo turn with no route already.
+    const routed = args.backend === 'codex' ? this.codexRouteFor(args.model, env) : undefined;
+    const codexRoute = routed && !('error' in routed) ? routed : undefined;
+    if (codexRoute) {
+      Object.assign(env, codexRoute.env);
+      for (const k of codexRoute.unsetEnv ?? []) delete env[k];
+    }
+    const codexMcp = args.backend === 'codex' ? codexMcpConfig(args, env) : undefined;
+    // Web search is Codex's own, and no hook sees it: off unless the run may.
+    const noWebSearch = !!codexGate && !!args.enabledTools && !args.enabledTools.includes('WebSearch');
+    const codexConfig = codexRoute || codexMcp || noWebSearch
+      ? { ...(codexRoute?.config ?? {}), ...(codexMcp ?? {}), ...(noWebSearch ? { web_search: 'disabled' } : {}) }
+      : undefined;
     const codexMode: 'exec' | 'app-server' | undefined =
       args.backend === 'codex' ? this.pickCodexMode(binary, env) : undefined;
     if (args.backend === 'codex' && codexMode === 'app-server' && codexPerms) {
-      return this.spawnCodexAppServer(args, binary, env, codexPerms);
+      return this.spawnCodexAppServer(args, binary, env, codexPerms, codexRoute, codexConfig, !!codexGate);
     }
-    const spawnArgs = this.buildArgs(args, codexMode);
+    const spawnArgs = this.buildArgs({ ...(codexRoute ? { ...args, model: codexRoute.model } : args), ...(codexGate ? { codexGated: true } : {}) }, codexMode, codexConfig);
     // An empty model means `buildArgs` drops `--model` and the CLI silently
     // picks its own default — the user ends up on a model they didn't choose
     // while the header still shows the one they did. Callers are expected to
@@ -4370,8 +4620,8 @@ export class RunnerManager {
   }
 
 
-  private buildArgs(args: SendArgs, _codexMode?: 'proto' | 'exec' | 'app-server'): string[] {
-    return getBackendSpec(args.backend).buildArgs(this.toBackendArgs(args), this.backendCtx());
+  private buildArgs(args: SendArgs, _codexMode?: 'proto' | 'exec' | 'app-server', codexConfig?: Record<string, unknown>): string[] {
+    return getBackendSpec(args.backend).buildArgs({ ...this.toBackendArgs(args), codexConfig }, this.backendCtx());
   }
 
   private buildEnvelope(args: SendArgs, _active: ActiveProcess): string {
@@ -4546,6 +4796,7 @@ export class RunnerManager {
       this.claudeBrokerEnvByConv.delete(conversationId);
       releaseRunTools(conversationId);
     }
+    if (active.backend === 'codex' && isCurrent) this.releaseCodexGate(conversationId);
     const skipRunningFalse = shouldSkipIdleOnClose({
       isCurrent,
       backend: active.backend,
@@ -4919,6 +5170,9 @@ export class RunnerManager {
     binary: string,
     env: NodeJS.ProcessEnv,
     codexPerms: { sandbox: string; approval: string },
+    codexRoute?: ErgoCodexRoute,
+    codexConfig?: Record<string, unknown>,
+    codexGated = false,
   ): ActiveProcess {
     const client = new CodexAppServerClient({
       binary,
@@ -4939,9 +5193,13 @@ export class RunnerManager {
       stdoutBuffer: '',
       stderrBuffer: '',
       recentStderr: '',
-      codexAppServerState: makeCodexAppServerParserState(),
+      // Priced by the model codex actually calls (Ergo's Bedrock id).
+      codexAppServerState: makeCodexAppServerParserState(codexRoute?.model ?? args.model),
       codexAppServer: client,
       codexMode: 'app-server',
+      codexRoute,
+      codexConfig,
+      codexGated,
       pendingPermissions: new Map(),
       pendingCodexApprovals: new Map(),
       pendingUserInputs: new Map(),
@@ -4994,13 +5252,15 @@ export class RunnerManager {
     args: SendArgs,
   ): Promise<void> {
     try {
-      const transport = codexTransportPermissions(args.permissionMode);
+      // Held by overcli's gate hook: no sandbox of Codex's own (codexGate.ts).
+      const transport = active.codexGated ? { sandbox: 'danger-full-access', approval: 'never' } : codexTransportPermissions(args.permissionMode);
       // The app-server transport bypasses `buildEnvelope`, so the batching
       // directive has to be prepended here too or it would apply on the
       // exec transport only.
       const result = await active.codexAppServer!.sendUserInput(withBatchingDirective(args.prompt), {
         cwd: args.cwd,
-        model: args.model,
+        model: active.codexRoute?.model ?? args.model,
+        configOverrides: active.codexConfig,
         sandbox: transport.sandbox as CodexAppServerSandboxMode,
         approval: transport.approval as CodexAppServerApprovalPolicy,
         effortLevel: resolveTurboEffort(args.turbo, args.effortLevel),
@@ -5330,6 +5590,7 @@ export class RunnerManager {
       launchAllowedTools: (args.enabledTools ?? []).join(' '),
       launchMcpFingerprint: claudeMcpLaunchFingerprint(args, selectedMcpConfig),
       launchModel: args.model,
+      launchProvider: args.backend === 'codex' && isErgoModel(args.model) ? 'bedrock' : '',
       launchTurbo: args.turbo ?? false,
       launchArtifacts: this.artifactsFor(args.backend),
       launchChrome: this.chromeFor(args),
@@ -5367,6 +5628,48 @@ export class RunnerManager {
   /// default is named for Claude in Chrome.
   private networkFor(args: { backend: Backend; chrome?: boolean }): boolean {
     return args.backend === 'codex' && args.chrome === true;
+  }
+
+  /// Ergo runs on Bedrock. When nothing in the run's environment can carry
+  /// the call (no overgo gateway, no Bedrock API key), start a local signing
+  /// gateway with the user's own credentials and send again once it's up.
+  /// Null when the send can go ahead now.
+  private awaitBedrockGateway(
+    args: SendArgs,
+    options: { suppressLocalUser?: boolean },
+  ): { ok: true } | null {
+    if (localGatewayRunning()) return null;
+    const env = this.buildEnv(this.resolveBinary('codex'), 'codex', args.cwd);
+    if (!needsLocalGateway(env)) return null;
+    this.emit({ type: 'running', conversationId: args.conversationId, isRunning: true, activityLabel: 'Connecting to Bedrock…' });
+    startLocalGateway(bedrockRegion(env)).then(
+      () => {
+        const result = this.send(args, options);
+        if (!result.ok) {
+          this.emit({ type: 'error', conversationId: args.conversationId, message: result.error });
+          this.emit({ type: 'running', conversationId: args.conversationId, isRunning: false });
+        }
+      },
+      (err) => {
+        this.emit({
+          type: 'error',
+          conversationId: args.conversationId,
+          message: `Could not start the Bedrock gateway Ergo needs: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        this.emit({ type: 'running', conversationId: args.conversationId, isRunning: false });
+      },
+    );
+    return { ok: true };
+  }
+
+  /// The provider codex reaches `model` through, when it isn't OpenAI's, or
+  /// why it can't be reached: Ergo is never sent to OpenAI's provider, which
+  /// would refuse it or, worse, take it for another model.
+  private codexRouteFor(model: string, env: NodeJS.ProcessEnv): ErgoCodexRoute | { error: string } | undefined {
+    if (!isErgoModel(model)) return undefined;
+    const route = ergoCodexRoute(model, env, providerModelOverride(ERGO_MODEL));
+    if ('error' in route) log('warn', 'runner.ergo', route.error);
+    return route;
   }
 
   /// Environment for a spawned backend. `backend` is optional because the

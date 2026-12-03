@@ -21,10 +21,12 @@ Set these in `deploy/.env`, the task definition, or the shell. Secrets can also 
 | Variable | Meaning |
 |---|---|
 | `ANTHROPIC_API_KEY` | The Anthropic API. |
-| `CLAUDE_CODE_USE_BEDROCK`, `AWS_REGION` | Bedrock, through the server's AWS role. Workers' `claude` reaches it through a signing proxy in the server, never the role itself, so the server's role needs Bedrock access, not the workers' roles. `AWS_REGION` (or `AWS_DEFAULT_REGION`) is required: the server won't start on Bedrock without it. |
-| `AWS_BEARER_TOKEN_BEDROCK` | A Bedrock API key, for a server without an AWS role. With it set there is no signing proxy: workers' `claude` calls Bedrock with the key directly, and can read it. |
+| `CLAUDE_CODE_USE_BEDROCK`, `AWS_REGION` | Bedrock, through the server's AWS role. Workers reach it through a signing gateway in the server, never the role itself, so the server's role needs Bedrock access, not the workers' roles. The gateway starts wherever `AWS_REGION` (or `AWS_DEFAULT_REGION`) is set and forwards model calls only: Claude's when `CLAUDE_CODE_USE_BEDROCK=1`, and Codex's on Amazon Ergo. `AWS_REGION` is required: the server won't start on Bedrock without it. |
+| `AWS_BEARER_TOKEN_BEDROCK` | A Bedrock API key, for a server without an AWS role. With it set, workers' `claude` calls Bedrock with the key directly, and Codex's Ergo calls go through the gateway carrying the key. Either way it stays in workers' environment, and they can read it. |
+| `OVERCLI_ERGO_PROFILE` | The inference profile Amazon Ergo is called through: `global` (the default, and cheaper) or `us` to keep calls in US Regions. An id set on Setup → Models wins. |
 | `CLAUDE_CODE_USE_VERTEX`, `CLOUD_ML_REGION`, `ANTHROPIC_VERTEX_PROJECT_ID` | Vertex AI, through the service account. |
-| `OPENAI_API_KEY` | Codex, if the image was built with `INSTALL_CODEX=1`. |
+| `OPENAI_API_KEY` | Codex, if the image was built with `INSTALL_CODEX=1`. Not needed for Ergo, which runs on Bedrock. |
+| `OVERCLI_CODEX_GATE` | `off` stops checking Codex calls one by one, and Codex keeps its own sandbox, which can't start in a container: it then runs no shell command. Unset: on in the server image. See [Codex in the server image](codex-shell.md). |
 
 ### Secrets
 
@@ -88,7 +90,8 @@ The org's identity and rules, on the data volume. Write it with `overcli org ini
 | `workerAccess` | What workers may do: `{ "level": "read" \| "standard" \| "shell" \| "everything", "commands": [...], "tools": [...] }`. Absent: what `--allow-tool` lists |
 | `redactSecrets` | Replace credentials in what workers say to people. On unless `false` |
 | `providerModels` | Model ids on Bedrock or Vertex, by overcli's id; `"*"` with `{id}` for the rest |
-| `modelDefaults` | Which model each tier means on this server, per provider: `{ "claude": { "fast": "claude-haiku-5-5" } }`. Tiers are `fast`, `standard`, `thinking` and `frontier`; one left out follows the catalog. Applies over the machine's own Settings → Flows |
+| `tierModels` | The model each tier runs on, in two rows: `code` (workers that write code, and runs no worker started) and `other`. `{ "code": { "thinking": { "backend": "codex", "model": "ergo-1.0" } } }`. A tier set here moves every step, critic and worker turn at it onto its model, whatever its flow names; one left out stays as its flow names it |
+| `modelDefaults` | Older per-provider tier models: `{ "claude": { "fast": "claude-haiku-5-5" } }`. Still apply to that provider for a tier `tierModels` leaves on Auto. Applies over the machine's own Settings → Flows |
 | `workerModelCeiling` | The highest tier a worker that doesn't write code may run: `"fast"`, `"standard"` or `"thinking"`. A step or turn above it runs at it instead. Absent: no limit. An admin can exempt one worker (Can use any model) |
 | `serviceAccounts` | Tools whose keys an admin marked as a service account's |
 | `sso` | Company sign-in: issuer, client ID, whether it's required |
@@ -117,7 +120,7 @@ Connect Claude Code, Claude Desktop or Codex to `<server>/mcp` with your key. Wh
 | What's waiting | `today`, `list_waiting`, `answer_question`, `decide_approval`, `list_proposals`, `decide_proposal` |
 | Results | `library`, `list_work`, `rate_work` |
 | Hiring | `list_roles`, `hire_role`, `draft_hire`, `confirm_hire`, `list_hires`, `cancel_hire`, `decide_hire`, `publish_worker` |
-| Managing | `update_worker`, `set_worker_paused`, `set_worker_trust`, `set_worker_schedule`, `run_worker_now`, `retire_worker` |
+| Managing | `update_worker`, `set_worker_paused`, `set_worker_trust`, `set_worker_schedule`, `run_worker_now`, `retire_worker`, `worker_spend` (read only: what a worker's spend this month is made of, for its manager or an admin) |
 | Triggers | `list_triggers`, `create_trigger`, `set_trigger_enabled` |
 | Teams | `list_teams`, `list_team_tasks`, `brief_team`, `decide_team_task` |
 | Code | `list_repos`, `connect_repo`, `create_workspace`, `let_worker_change_repo` (a repo or a workspace), `push_team_code` |

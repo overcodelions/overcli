@@ -457,9 +457,19 @@ What workers may repeat to people, and what they may keep.
 
 ### Which model does what
 
-Every model turn on the server asks for a speed tier rather than a model: Slack routing and quick answers, workers' planning turns and pull request descriptions ask for **Fast**; planning steps ask for **Thinking**. Pick the model each tier means here (`modelDefaults` in `org.json`), per provider. **Auto** follows the catalog, so newer models arrive by themselves. Claude has no Standard model, so Auto there means the Fast one. These apply over each machine's own Settings → Flows.
+Every model turn on the server has a speed tier. Slack routing, quick answers, workers' planning turns and pull request descriptions are **Fast**; mid-weight steps and reviewing a worker's work are **Standard**; planning, and the reviews that judge it, are **Thinking**; **Frontier** runs only where a step names it. Pick the model each tier means here (`tierModels` in `org.json`), in two rows:
 
-Start with Auto. Pin Fast to Haiku only once routing and pull request descriptions have run well on it for a while.
+- **Workers that write code.** Also every run no worker started, such as a person running a flow from the library.
+- **Everyone else.** Workers that only read: research, answers, digests, triage.
+
+A worker's **Writes code** setting decides which row it takes. Only an admin can change it: a worker that writes code also skips the model ceiling, so managers see it disabled, and a manager's change through the API is refused. Each tier lists only the models this server can run, from any provider signed in on it.
+
+- **A tier set here wins.** Every flow step, critic and worker turn at that tier runs on its model, whatever model the flow names. Each run that moves says what it changed in its log.
+- **Auto** leaves each step on the model its flow names.
+
+Per-provider tier models set before this page had rows (`modelDefaults`) still apply to that provider under Auto. The page lists them, with a box to clear them.
+
+Start with Auto. Set a tier only once you know which model you want for it, such as Fast on a cheaper model after routing and pull request descriptions have run well on it for a while.
 
 ### Most expensive model for workers that don't write code
 

@@ -484,6 +484,14 @@ export interface FlowRun {
   /// Absent on runs that predate the field, and on backends that don't
   /// price (Ollama) or don't report cost.
   costUSD?: number;
+  /// `costUSD` split by the local day each dollar was spent (`costDays.ts`),
+  /// so a monthly budget counts only what was spent that month. Absent on
+  /// runs that predate the field.
+  costByDay?: Record<string, number>;
+  /// `costUSD` by the model it went on (the model id, or the backend for its
+  /// default), for Reports. Absent on runs from before it was kept, and short
+  /// of `costUSD` by what was spent before then.
+  costByModel?: Record<string, number>;
   /// Per-step attempts, in order. A step that ran twice via `on_fail.goto`
   /// has two entries.
   attempts: Array<{ stepId: string } & FlowStepAttempt>;

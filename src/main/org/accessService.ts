@@ -16,12 +16,15 @@
 // and People can list and revoke each one. Codes are random and stored as
 // hashes; pairing secrets live in memory for ten minutes and no longer.
 
+import type { OrgTierModels } from '../../shared/flows/tierModels';
+import { codexReachesBedrock, ergoReachable, isErgoModel } from '../backends/ergo';
+import { healthyBackendsNow } from '../backendsNow';
 import { poolLimitsHere, type PoolLimits } from '../flows/pools';
 import { STARTER_ROLES, asCatalogRole, starterRole, type StarterRole } from '../../shared/org/starterRoles';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isAdmin, parseOrgPolicy, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
 import { isSlackUserId } from '../../shared/flows/worker';
-import { PREMIUM_MODELS, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
+import { PREMIUM_MODELS, friendlyModelLabel, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
 import type { Backend } from '../../shared/types';
 import { modelProvider, type ModelProviderKind } from '../backends/providerModels';
@@ -150,9 +153,32 @@ const TIERS: ModelSpeed[] = ['fast', 'standard', 'thinking', 'frontier'];
 function modelChoices(): EditableRules['modelChoices'] {
   return (Object.keys(PREMIUM_MODELS) as Array<Exclude<Backend, 'ollama'>>).map((backend) => ({
     backend,
-    models: PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id) })),
+    models: PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id), label: friendlyModelLabel(backend, id) })),
     auto: Object.fromEntries(TIERS.map((t) => [t, latestAtTier(backend, t)]).filter(([, m]) => !!m)),
   }));
+}
+
+/// The models the tier dropdowns offer: each provider signed in here, Codex
+/// with Ergo alone when it reaches Bedrock without an OpenAI sign-in, and Ergo
+/// only where Bedrock is in reach. A model a tier already has stays listed, so
+/// the page never shows a choice it can't name. Before the first sign-in check
+/// lands, every provider is offered.
+function tierChoices(current: OrgTierModels | undefined, env: NodeJS.ProcessEnv = process.env): EditableRules['tierChoices'] {
+  const healthy = healthyBackendsNow();
+  const codexBedrock = codexReachesBedrock(undefined, env);
+  const bedrock = ergoReachable(env);
+  const chosen = new Set([current?.code, current?.other].flatMap((row) => Object.values(row ?? {})).filter(Boolean).map((r) => `${r!.backend}|${r!.model}`));
+  return (Object.keys(PREMIUM_MODELS) as Array<Exclude<Backend, 'ollama'>>)
+    .map((backend) => {
+      const signedIn = !healthy || healthy.includes(backend);
+      const models = PREMIUM_MODELS[backend].filter((id) => {
+        if (chosen.has(`${backend}|${id}`)) return true;
+        if (isErgoModel(id)) return bedrock && (signedIn || (backend === 'codex' && codexBedrock));
+        return signedIn;
+      });
+      return { backend, models: models.map((id) => ({ id, tier: modelSpeed(id), label: friendlyModelLabel(backend, id) })) };
+    })
+    .filter((c) => c.models.length);
 }
 
 /// The rules the Admin page may change. Admins, allowances and roles of
@@ -162,7 +188,7 @@ export const EDITABLE_RULES = [
   'name', 'publicUrl', 'timezone', 'hirers', 'budgetAllowanceUSD', 'approvers', 'orgVisibilityNeedsAdmin', 'tuningWatch', 'webNeedsApproval', 'webFetch', 'ownDomains', 'serviceAccounts',
   'allowedMcpServers', 'sharedMcpServers', 'teams', 'roles', 'orgBudgetUSD', 'alertAtPercent', 'prSavedMultiplier', 'prSavedMinHours', 'retentionDays', 'sso', 'people', 'fleet',
   'answersAtOnce', 'codeRunsAtOnce',
-  'redactSecrets', 'sensitiveTools', 'providerModels', 'workerAccess', 'modelDefaults', 'workerModelCeiling',
+  'redactSecrets', 'sensitiveTools', 'providerModels', 'workerAccess', 'modelDefaults', 'workerModelCeiling', 'tierModels',
 ] as const;
 
 export interface EditableRules {
@@ -209,10 +235,13 @@ export interface EditableRules {
   /// workers that don't write code.
   modelDefaults: FlowModelDefaults;
   workerModelCeiling: ModelCeiling | null;
+  tierModels: OrgTierModels;
+  /// The models this server can run, by provider, for the tier dropdowns.
+  tierChoices: Array<{ backend: Exclude<Backend, 'ollama'>; models: Array<{ id: string; tier: ModelSpeed; label: string }> }>;
   /// Read only, for Setup → Models: each provider's models with their tier,
   /// what Auto means at each tier, and how many workers each ceiling would
   /// move down (null: this server can't count them).
-  modelChoices: Array<{ backend: Exclude<Backend, 'ollama'>; models: Array<{ id: string; tier: ModelSpeed }>; auto: Partial<Record<ModelSpeed, string>> }>;
+  modelChoices: Array<{ backend: Exclude<Backend, 'ollama'>; models: Array<{ id: string; tier: ModelSpeed; label: string }>; auto: Partial<Record<ModelSpeed, string>> }>;
   ceilingPreview: Record<ModelCeiling, number> | null;
   workerAccess: WorkerAccess | null;
   /// Read only, for the Permissions page: whether this server lets the
@@ -766,6 +795,8 @@ export class AccessService {
         modelProvider: modelProvider(),
         modelDefaults: p.modelDefaults ?? {},
         workerModelCeiling: p.workerModelCeiling ?? null,
+        tierModels: p.tierModels ?? {},
+        tierChoices: tierChoices(p.tierModels),
         modelChoices: modelChoices(),
         ceilingPreview: (() => {
           try {

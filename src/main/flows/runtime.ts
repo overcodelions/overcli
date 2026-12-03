@@ -21,6 +21,7 @@
 // the sidebar but are otherwise normal Conversations that the existing
 // runner pipeline drives.
 
+import { codexReachesBedrock, servedByBedrock, toolBatchNote } from '../backends/ergo';
 import { SERVER_TOOL, roleRunNote } from '../../shared/org/roleTools';
 import { TEST_SYSTEMS_TOOL } from '../../shared/testSystems';
 import { removeRunEvidence } from './runEvidence';
@@ -115,6 +116,7 @@ import { notifyWatch } from './watch/notify';
 // side effect. Keep it even though the symbol isn't referenced directly.
 import './watch/generic';
 import type { AdoptedWorktrees, FlowRunTeam, WatchState, WatchTickLogEntry } from '../../shared/flows/schema';
+import { addCostToDay } from '../../shared/flows/costDays';
 import { scanStepRisks } from '../../shared/flows/riskScan';
 import { hasEverydayMarker } from '../everydayProject';
 
@@ -496,6 +498,12 @@ export class FlowRuntimeImpl {
   /// summing them is what makes `FlowRun.costUSD` a whole-run figure rather
   /// than one participant's. Dropped with the run's conversation routing.
   private lastConvCostUSD = new Map<UUID, number>();
+  /// The model each conversation was last sent to, so `accrueRunCost` can say
+  /// which model the dollars went on (`FlowRun.costByModel`).
+  private convModel = new Map<UUID, string>();
+  private noteConvModel(convId: UUID, backend: string, model: string | undefined): void {
+    this.convModel.set(convId, model || backend);
+  }
   /// Completion can await an asynchronous cumulative diff. Keep duplicate
   /// terminal events from finalizing the same step twice while it is pending.
   private completingSteps = new Set<string>();
@@ -746,6 +754,11 @@ export class FlowRuntimeImpl {
     // next step fresh — no live subprocess required.
     for (const run of loadAllRuns()) {
       if (recoverMissingWorktree(run)) saveRun(run);
+      // Bring its line in the all-time log up to date: one written under an
+      // older rule (a resumed conversation's whole total as the run's cost)
+      // is rewritten from the run itself, so budgets read right after an
+      // upgrade. A no-op for a line that already matches — an index lookup.
+      appendRunSummary(run);
       // Re-running an external step after a crash is still an external
       // effect and may duplicate a partially-completed send/push/update.
       // Restore it at the approval boundary, not under the generic one-click
@@ -1633,6 +1646,7 @@ export class FlowRuntimeImpl {
       for (const convId of Object.values(victim.conversationIds)) {
         this.convIdToRun.delete(convId);
         this.lastConvCostUSD.delete(convId);
+        this.convModel.delete(convId);
       }
       this.stepBuffers.delete(victim.id);
       this.diffSnapshots.delete(victim.id);
@@ -2322,6 +2336,7 @@ export class FlowRuntimeImpl {
       });
     });
 
+    this.noteConvModel(convId, participant.backend, effectiveParticipantModel(run, prior.participantId));
     const sendResult = this.runner.send({
       conversationId: convId,
       prompt: finalizePrompt,
@@ -2688,6 +2703,7 @@ export class FlowRuntimeImpl {
       this.dropPrewarmed(convId);
       this.convIdToRun.delete(convId);
       this.lastConvCostUSD.delete(convId);
+      this.convModel.delete(convId);
     }
     this.stepBuffers.delete(args.runId);
     this.diffSnapshots.delete(args.runId);
@@ -2763,7 +2779,22 @@ export class FlowRuntimeImpl {
     const seen = this.lastConvCostUSD.get(convId) ?? 0;
     const delta = cumulative - seen;
     this.lastConvCostUSD.set(convId, cumulative);
-    if (delta > 0) run.costUSD = (run.costUSD ?? 0) + delta;
+    if (delta > 0) {
+      // The same dollars by the day they were spent, so a budget month
+      // counts only its own (costDays.ts). A run from before days were kept
+      // has its earlier cost put on the day it last worked first, or that
+      // cost would drop out of its month.
+      if (!run.costByDay && (run.costUSD ?? 0) > 0) {
+        const lastWorked = run.attempts.reduce((at, a) => Math.max(at, a.endedAt ?? 0), run.createdAt);
+        run.costByDay = addCostToDay(undefined, lastWorked, run.costUSD!);
+      }
+      run.costUSD = (run.costUSD ?? 0) + delta;
+      run.costByDay = addCostToDay(run.costByDay, Date.now(), delta);
+      // And by the model it went on: Reports splits spend by model. Cost
+      // from before models were kept stays out of the split.
+      const model = this.convModel.get(convId);
+      if (model) run.costByModel = { ...(run.costByModel ?? {}), [model]: (run.costByModel?.[model] ?? 0) + delta };
+    }
     this.enforceCostCeiling(run);
   }
 
@@ -3338,6 +3369,7 @@ export class FlowRuntimeImpl {
     prompt: string;
     displayText: string;
   }): ReturnType<RunnerManager['send']> {
+    this.noteConvModel(args.convId, args.backend, args.model);
     return this.runner.send({
       conversationId: args.convId,
       prompt: args.prompt,
@@ -3675,6 +3707,7 @@ export class FlowRuntimeImpl {
         resolve();
       });
     });
+    this.noteConvModel(convId, participant.backend, effectiveParticipantModel(run, participantId));
     const sent = this.runner.send({
       conversationId: convId,
       prompt: args.text,
@@ -3868,6 +3901,7 @@ export class FlowRuntimeImpl {
     const attachments = step.inputs.includes(FLOW_USER_PROMPT_REF)
       ? this.pendingAttachments.get(runId)
       : undefined;
+    this.noteConvModel(convId, stepModel.backend, stepModel.model);
     const sendResult = this.runner.send({
       conversationId: convId,
       prompt,
@@ -4507,6 +4541,7 @@ export class FlowRuntimeImpl {
     // Usage and cost stay — they belong to this attempt either way.
     if (buf) buf.assistantText = '';
 
+    this.noteConvModel(convId, stepModel.backend, stepModel.model);
     const sendResult = this.runner.send({
       conversationId: convId,
       prompt: missingOutputReaskPrompt(
@@ -4906,7 +4941,8 @@ export class FlowRuntimeImpl {
           'Ask the user (or earlier steps) for a more focused source if anything critical was lost.',
       );
     }
-    const preamble = preambleNotes.length > 0 ? `\n\nNOTE: ${preambleNotes.join(' ')}` : '';
+    const batch = toolBatchNote(stepModel.backend, stepModel.model);
+    const preamble = (preambleNotes.length > 0 ? `\n\nNOTE: ${preambleNotes.join(' ')}` : '') + (batch ? `\n\n${batch}` : '');
 
     return (
       `${buildStepPromptTitle(run, step)}` +
@@ -5456,7 +5492,13 @@ export class FlowRuntimeImpl {
       return flow;
     }
     const settings = this.getSettings();
-    const res = rebindMissingBackends(flow, { healthyBackends: healthy, preferredBackend: settings.preferredBackend, modelDefaults: settings.flowModelDefaults });
+    const bedrock = codexReachesBedrock(settings.backendPaths?.codex);
+    const res = rebindMissingBackends(flow, {
+      healthyBackends: healthy,
+      preferredBackend: settings.preferredBackend,
+      modelDefaults: settings.flowModelDefaults,
+      servesAnyway: (ref) => servedByBedrock(ref.backend, ref.model, bedrock) && settings.disabledBackends?.codex !== true,
+    });
     if (res.moved.length) log('info', 'flows', `"${flow.name}" runs here with ${res.moved.map((m) => `${m.from} → ${m.to}`).join(', ')}: those backends aren't available on this machine.`);
     return res.flow;
   }

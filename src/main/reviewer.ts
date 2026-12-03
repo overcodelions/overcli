@@ -6,11 +6,15 @@
 // conversation so successive rounds reuse the codex thread instead of
 // paying cold-start each time.
 
-import { resolveClaudeModel } from './backends/providerModels';
+import { providerModelOverride, resolveClaudeModel } from './backends/providerModels';
+import { bedrockRegion, ERGO_MODEL, ergoCodexRoute, isErgoModel, needsLocalGateway } from './backends/ergo';
+import { codexConfiguredServers, codexMcpOverrides } from './backends/codexMcp';
+import { startLocalGateway } from './bedrockGateway';
+import { runEnv } from './runEnv';
 import { spawn, spawnSync, ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { stripSecrets } from './org/secrets';
-import { workerLaunch } from './org/workerUser';
+import { activeWorkerUser, workerLaunch } from './org/workerUser';
 import {
   Backend,
   EffortLevel,
@@ -107,6 +111,13 @@ interface CodexReviewerSession {
   client: CodexAppServerClient;
   cwd: string;
   yolo: boolean;
+  /// What the process was started for: the provider route and MCP lockdown
+  /// (see `codexReviewerSetup`). A change needs a fresh process.
+  setupKey: string;
+  /// Config overrides the thread starts with.
+  config?: Record<string, unknown>;
+  /// The model id codex is given (Ergo's Bedrock id for Ergo).
+  model: string;
   /// In-flight round, if any. Cleared on turn/completed or error.
   active?: CodexReviewerActiveTurn;
 }
@@ -554,10 +565,15 @@ export class ReviewerManager {
     const yolo = !!args.yolo;
     const { mode } = args;
 
-    // Reuse an existing client only if cwd & yolo still match; otherwise
-    // tear it down and start fresh so sandbox semantics stay correct.
+    const setup = await codexReviewerSetup(bin, args.cwd, args.reviewModel?.trim() || '');
+    if ('error' in setup) {
+      return { backend: 'codex', text: '', isRunning: false, error: setup.error, startedAt, round, mode };
+    }
+
+    // Reuse an existing client only if cwd, yolo and its setup still match;
+    // otherwise tear it down and start fresh so sandbox semantics stay correct.
     let session = this.codexSessions.get(args.conversationId);
-    if (session && (session.cwd !== args.cwd || session.yolo !== yolo)) {
+    if (session && (session.cwd !== args.cwd || session.yolo !== yolo || session.setupKey !== setup.key)) {
       session.client.kill();
       this.codexSessions.delete(args.conversationId);
       session = undefined;
@@ -569,9 +585,8 @@ export class ReviewerManager {
     // reviewer presets, and lets cache reuse kick in inside codex too.
     const warm = !!session;
     if (!session) {
-      const env = buildBackendEnv(process.env, bin);
-      const client = new CodexAppServerClient({ binary: bin, cwd: args.cwd, env });
-      session = { client, cwd: args.cwd, yolo };
+      const client = new CodexAppServerClient({ binary: bin, cwd: args.cwd, env: setup.env });
+      session = { client, cwd: args.cwd, yolo, setupKey: setup.key, config: setup.config, model: setup.model };
       this.codexSessions.set(args.conversationId, session);
       this.wireCodexReviewerClient(args.conversationId, session);
     }
@@ -586,7 +601,7 @@ export class ReviewerManager {
         startedAt,
         round,
         mode,
-        parserState: makeCodexAppServerParserState(),
+        parserState: makeCodexAppServerParserState(session!.model),
         assistantTextsById: new Map(),
         resolve,
       };
@@ -604,10 +619,11 @@ export class ReviewerManager {
       void session!.client
         .sendUserInput(prompt, {
           cwd: args.cwd,
-          model: args.reviewModel?.trim() || '',
+          model: session!.model,
           sandbox,
           approval,
           writableRoots: extraWritableRoots,
+          ...(session!.config ? { configOverrides: session!.config } : {}),
           effortLevel: personaEffort,
         })
         .catch((err: any) => {
@@ -1311,4 +1327,42 @@ function extractCodexDisplay(raw: string): string {
     if (body) bodies.push(body);
   }
   return bodies.join('\n\n');
+}
+
+/// How a Codex reviewer starts: in the run env (the Bedrock gateway's URL on
+/// overgo), on Ergo's Bedrock provider when the critic is Ergo (starting the
+/// local gateway when nothing else reaches Bedrock, as a chat does), and with
+/// none of Codex's configured MCP servers on a server whose workers run as
+/// their own user: a critic reads a diff and an answer, and Codex's config
+/// there holds every org tool with its credentials (backends/codexMcp.ts).
+async function codexReviewerSetup(
+  bin: string,
+  cwd: string,
+  model: string,
+): Promise<{ env: NodeJS.ProcessEnv; config?: Record<string, unknown>; model: string; key: string } | { error: string }> {
+  const envFor = () => buildBackendEnv(stripSecrets(runEnv(process.env, cwd)), bin);
+  let env = envFor();
+  let config: Record<string, unknown> = {};
+  let runModel = model;
+  if (isErgoModel(model)) {
+    if (needsLocalGateway(env)) {
+      try {
+        await startLocalGateway(bedrockRegion(env));
+      } catch (err) {
+        return { error: `Could not start the Bedrock gateway Ergo needs: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      env = envFor();
+    }
+    const route = ergoCodexRoute(model, env, providerModelOverride(ERGO_MODEL));
+    if ('error' in route) return { error: route.error };
+    env = { ...env, ...route.env };
+    for (const k of route.unsetEnv ?? []) delete env[k];
+    config = { ...route.config };
+    runModel = route.model;
+  }
+  if (activeWorkerUser()) {
+    config = { ...config, ...codexMcpOverrides({ configured: codexConfiguredServers(env, cwd), direct: {}, relayed: {}, relayEnv: {} }).config };
+  }
+  const has = Object.keys(config).length > 0;
+  return { env, ...(has ? { config } : {}), model: runModel, key: JSON.stringify({ model: runModel, config }) };
 }

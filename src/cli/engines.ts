@@ -1,3 +1,5 @@
+import { applyTierModels, orgTierModelsFor, pickWorkerTurn, setWorkerTierKind } from '../shared/flows/tierModels';
+import { codexReachesBedrock, servedByBedrock } from '../main/backends/ergo';
 import type { NotifyPerson } from '../main/slack/wire';
 import { runEvidenceDir } from '../main/flows/runEvidence';
 import { roleToolsFor } from '../shared/org/roleTools';
@@ -327,15 +329,21 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
     supervisorTurn: async ({ worker, prompt, cwd }) => {
       const settings = Store.load().settings;
       const healthy = await healthyBackends(settings.backendPaths);
-      const backend = pickDrafterBackend({
-        preferred: worker.heartbeatBackend ?? settings.preferredBackend,
-        isHealthy: (candidate) => healthy.has(candidate),
-        isEnabled: (candidate) => settings.disabledBackends[candidate] !== true,
+      const bedrock = codexReachesBedrock(settings.backendPaths?.codex);
+      const turn = pickWorkerTurn({
+        backend: worker.heartbeatBackend,
+        model: worker.heartbeatModel,
+        preferredBackend: settings.preferredBackend,
+        isReady: (b, m) => healthy.has(b) || servedByBedrock(b, m, bedrock),
+        isEnabled: (b) => settings.disabledBackends[b] !== true,
+        ceiling: workerModelCeiling(worker.id),
+        defaults: settings.flowModelDefaults,
+        tiers: orgTierModelsFor(worker.id),
       });
-      if (!backend) return { ok: false, error: 'No signed-in model is available to answer the flow.' };
+      if (!turn) return { ok: false, error: 'No signed-in model is available to answer the flow.' };
       return runner.oneShot({
-        backend,
-        model: capModel(backend, resolveWorkerModel(backend, worker.heartbeatModel, settings.flowModelDefaults), workerModelCeiling(worker.id), settings.flowModelDefaults),
+        backend: turn.backend,
+        model: turn.model,
         prompt,
         costTag: { kind: 'supervisor', workerId: worker.id },
         cwd,
@@ -584,23 +592,29 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
       log: (m) => log('info', 'org.cloud', m),
     });
     const onBedrock = /^(1|true|yes)$/i.test(process.env.CLAUDE_CODE_USE_BEDROCK?.trim() ?? '') && !process.env.AWS_BEARER_TOKEN_BEDROCK?.trim();
+    if (onBedrock && !region) throw new Error('CLAUDE_CODE_USE_BEDROCK is on but AWS_REGION is not set: workers could not reach the model.');
+    // The proxy also carries Codex's calls to Bedrock-hosted open models
+    // (Ergo, backends/ergo.ts), so it runs wherever a region is set, not only
+    // for Claude on Bedrock. Its signer loads on the first call, so an idle
+    // proxy costs one loopback listener. With a Bedrock API key on the server
+    // those calls carry the key instead of the role's signature.
     let proxy: BedrockProxy | null = null;
-    if (onBedrock) {
-      if (!region) throw new Error('CLAUDE_CODE_USE_BEDROCK is on but AWS_REGION is not set: workers could not reach the model.');
+    if (region) {
       let signer: Promise<BedrockSigner> | null = null;
       proxy = new BedrockProxy({
         region,
         signer: { sign: async (r) => (await (signer ??= sdk().then((m) => m.bedrockSigner(region)))).sign(r) },
+        bearerToken: () => process.env.AWS_BEARER_TOKEN_BEDROCK?.trim() || undefined,
         log: (m) => log('warn', 'org.cloud', m),
       });
     }
-    addRunEnv((env) => ({ ...lockedCloudEnv(env, emptyConfig), ...(proxy?.env() ?? {}) }));
+    addRunEnv((env) => ({ ...lockedCloudEnv(env, emptyConfig), ...(onBedrock ? (proxy?.env() ?? {}) : {}), ...(proxy?.gatewayEnv() ?? {}) }));
     addConversationEnv((id) => broker.envFor(id));
     // Saved tools run as the server through the relay: give them the
     // worker's role too, except the server's own.
     setRelayToolEnv((ctx, env, toolEnv) => relayToolCloudEnv(ctx.tool, env, toolEnv, { serverTools: [OVERDB_TOOL, TEST_SYSTEMS_TOOL], emptyConfig, worker: broker.envFor(ctx.conversationId) }));
     void Promise.all([broker.start(), proxy?.start()]).then(
-      () => log('info', 'org.cloud', `workers get cloud roles of their own${proxy ? ', and Claude on Bedrock through the server' : ''}`),
+      () => log('info', 'org.cloud', `workers get cloud roles of their own${onBedrock ? ', and Claude on Bedrock through the server' : ''}${proxy ? '; Bedrock-hosted models reach Codex through the server' : ''}`),
       (err) => log('error', 'org.cloud', `worker cloud access did not start: ${err instanceof Error ? err.message : String(err)}`),
     );
   }
@@ -782,9 +796,23 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     const w = ceiling ? workerEngine.get(id) : undefined;
     return w && !w.aboveModelCeiling && !workerEngine.writesCode(w) ? ceiling : undefined;
   });
-  flowRuntime.reshapeFlow = (original, at) => {
+  // Which row of the org's tiers a worker takes (Setup → Models): its Writes code.
+  setWorkerTierKind((id) => {
+    const w = workerEngine.get(id);
+    return w && !workerEngine.writesCode(w) ? 'other' : 'code';
+  });
+  flowRuntime.reshapeFlow = (given, at) => {
+    // The org's tiers first (Setup → Models): each step on its tier's model,
+    // from its worker's row (the coders' when no worker started it).
+    const tiers = orgTierModelsFor(at.workerId);
+    const tiered = applyTierModels(given, tiers);
+    if (tiered.moved.length) log('info', 'flows', `"${given.name}" runs on the org's tier models: ${tiered.moved.join(', ')}.`);
+    const original = tiered.flow;
     if (!at.workerId) return original;
-    const { flow, lowered } = capFlow(original, workerModelCeiling(at.workerId), Store.load().settings.flowModelDefaults);
+    const capped = capFlow(original, workerModelCeiling(at.workerId), Store.load().settings.flowModelDefaults);
+    const lowered = capped.lowered;
+    // A step the limit lowered lands on the org's model for the tier it fell to.
+    const flow = lowered.length ? applyTierModels(capped.flow, tiers).flow : capped.flow;
     if (lowered.length) log('info', 'flows', `"${flow.name}" runs under the org's model limit: ${lowered.join(', ')}.`);
     const list = org.repoList({ name: 'overcli', admin: true });
     if (!list.ok) return flow;
@@ -792,7 +820,8 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     if (!places.has(at.projectPath)) return flow;
     const shaped = serverShapedFlow(flow, { modelDefaults: Store.load().settings.flowModelDefaults });
     if (shaped) log('info', 'flows', `"${flow.name}" runs here with the server's push in place of ${flow.steps.length - shaped.steps.length + 1} shipping step(s).`);
-    return shaped ?? flow;
+    // The pull request writer it adds is a Fast step like any other.
+    return shaped ? applyTierModels(shaped, tiers).flow : flow;
   };
   const serverGit = (args: string[], cwd: string) =>
     new Promise<{ ok: true; stdout: string } | { ok: false; error: string }>((resolve) => {
