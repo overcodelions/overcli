@@ -118,7 +118,7 @@ import {
 import { collectKnownSecretValues, redactSecrets } from './secretScrub';
 import type { BackendCtx, BackendSendArgs } from './backends';
 import { resolveSymlinkWritableRoots } from './workspace';
-import { appendTurnCost, type TurnCostTag } from './flows/turnCostLog';
+import { appendReportedTurnCost, type TurnCostTag } from './flows/turnCostLog';
 import {
   sandboxedCommand,
   sandboxRootsFor,
@@ -880,9 +880,12 @@ export function selectedClaudeMcpConfig(
 /// its relayed tools alone, in the relay's read-only mode (`oneShot`): an
 /// unrelayed one would run with nothing between its calls and the model.
 /// On a server (the gate installed, or workers running as their own user) a
-/// run with no allowlist gets overcli's own tools and none of the servers in
-/// Codex's shared config, which carry the server's credentials: a worker with
-/// no tool list is no reason to hand it every one.
+/// run with no allowlist gets none of the servers in Codex's shared config,
+/// which carry the server's credentials. It gets what a Claude run with no
+/// list gets, every tool the org configured, built as an allowlist of all of
+/// them: those that carry a credential through the relay, so the config Codex
+/// reads holds none. Without that a worker with every tool ran on Codex with
+/// none of them.
 /// Undefined: nothing narrows it, Codex loads its config as it is.
 export function codexMcpConfig(
   args: Pick<SendArgs, 'backend' | 'mcpAllowlist' | 'cwd' | 'conversationId' | 'skipGlobalMcp'> & Partial<Pick<SendArgs, 'sandboxFsWrites' | 'permissionMode' | 'allowedDirs' | 'readOnlyTools'>>,
@@ -896,10 +899,11 @@ export function codexMcpConfig(
   let servers: Record<string, McpServerConfig> = {};
   let databases: Record<string, McpServerConfig> = {};
   try {
-    if (!allowlist && onServer && !args.skipGlobalMcp) {
-      servers = builtinGatewayTools(args.conversationId);
-    } else if (allowlist) {
-      const raw = bindToolGateway(buildClaudeMcpConfigArg(allowlist, args.cwd) ?? '', args.conversationId);
+    // The org's tools by name from the server's own config, not the run's
+    // folder, where a worker could add one.
+    const list = allowlist ?? (onServer && !args.skipGlobalMcp ? Object.keys(readClaudeMcpServers()) : undefined);
+    if (list) {
+      const raw = list.length ? bindToolGateway(buildClaudeMcpConfigArg(list, args.cwd) ?? '', args.conversationId) : '';
       const configured: Record<string, McpServerConfig> = { ...(raw ? JSON.parse(raw).mcpServers ?? {} : {}), ...builtinGatewayTools(args.conversationId) };
       databases = overdbToolsForRun(() => configured, args.conversationId);
       servers = { ...configured, ...databases };
@@ -1916,8 +1920,20 @@ export class RunnerManager {
         idle.cancel();
         // Spent whether it worked or not: a turn that timed out still paid
         // for what it read before it went quiet.
-        const spent = this.oneShotWaiters.get(conversationId)?.costUSD;
-        if (spent) appendTurnCost({ costUSD: spent, backend: args.backend, model: args.model, ...(args.costTag ?? { kind: 'other' }) });
+        // The backend reports the SESSION's running total, which for a
+        // resumed conversation includes every earlier turn: charge only the
+        // step from where that session last stood.
+        const waiter = this.oneShotWaiters.get(conversationId);
+        if (waiter?.costUSD) {
+          appendReportedTurnCost({
+            cumulativeUSD: waiter.costUSD,
+            backend: args.backend,
+            model: args.model,
+            ...(waiter.sessionId ? { sessionId: waiter.sessionId } : {}),
+            ...(args.resumeSessionId ? { resumedFrom: args.resumeSessionId } : {}),
+            ...(args.costTag ?? { kind: 'other' as const }),
+          });
+        }
         this.oneShotWaiters.delete(conversationId);
         if (codexReadOnly) setRunToolsReadOnly(conversationId, null);
         if (args.cancelKey) this.oneShotCancelKeys.delete(args.cancelKey);

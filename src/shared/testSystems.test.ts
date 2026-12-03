@@ -85,4 +85,34 @@ describe('apps to test', () => {
     expect(mayOpen(only, 'Quinn', ['Someone else'])).toBe(false);
     expect(mayOpen(only, undefined, [])).toBe(false);
   });
+
+  it('keeps an API setup: headers from lines or a list, and the prefix made a folder', () => {
+    const base = { name: 'Billing', url: 'https://staging.billing.acme.dev', signIn: { kind: 'form', loginPath: '/login', userField: '#e', passwordField: '#p', submit: 'button' } };
+    expect(parseTestSystem({ ...base, api: { pathPrefix: '/api', storageKey: 'store|authentication', headers: 'Authorization: {token}\nX-XSRF-TOKEN: {xsrfToken}\n' } })).toMatchObject({
+      ok: true,
+      system: { api: { pathPrefix: '/api/', storageKey: 'store|authentication', headers: [{ name: 'Authorization', value: '{token}' }, { name: 'X-XSRF-TOKEN', value: '{xsrfToken}' }] } },
+    });
+    expect(parseTestSystem({ ...base, api: { storageKey: 'auth', headers: [{ name: 'Authorization', value: 'Bearer {session.token}' }] } })).toMatchObject({ ok: true, system: { api: { pathPrefix: '/api/' } } });
+    // Empty: no API calls.
+    const off = parseTestSystem({ ...base, api: { pathPrefix: '/api/', storageKey: '', headers: '' } });
+    expect(off.ok && off.system.api).toBeUndefined();
+  });
+
+  it('refuses an API setup that couldn’t work or could reach elsewhere', () => {
+    const base = { name: 'Billing', url: 'https://staging.billing.acme.dev' };
+    for (const api of [
+      { storageKey: 'auth', headers: '' },
+      { storageKey: '', headers: 'Authorization: {token}' },
+      { storageKey: 'auth', headers: 'Authorization: token' },
+      { storageKey: 'auth', headers: 'Authorization: {to ken}' },
+      { storageKey: 'auth', headers: 'Cookie: {token}' },
+      { storageKey: 'auth', headers: 'Authorization: {token}\nauthorization: {token}' },
+      { storageKey: 'auth', headers: 'no colon here' },
+      { storageKey: 'auth', headers: 'A: {a}', pathPrefix: '/../' },
+      { storageKey: 'auth', headers: 'A: {a}', pathPrefix: '//evil/' },
+      { storageKey: 'auth', headers: 'A: {a}', pathPrefix: 'https://evil.example/' },
+    ]) {
+      expect(parseTestSystem({ ...base, api }), JSON.stringify(api)).toMatchObject({ ok: false });
+    }
+  });
 });

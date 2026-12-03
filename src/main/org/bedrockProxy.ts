@@ -39,6 +39,10 @@ export interface BedrockProxyDeps {
   /// A Bedrock API key to send instead of signing, when the server has one.
   bearerToken?(): string | undefined;
   log(message: string): void;
+  /// The org's Bedrock guardrail (OrgPolicy.bedrockGuardrail), put on every
+  /// model call that can carry one, over any the client named. Absent: calls
+  /// go as the client sent them.
+  guardrail?(): { id: string; version: string } | undefined;
   /// The request to Bedrock; tests replace it.
   send?(url: URL, headers: Record<string, string>, body: Buffer): Promise<Upstream>;
 }
@@ -75,6 +79,35 @@ function passOn(headers: http.IncomingHttpHeaders): Record<string, string> {
     if (k === 'content-type' || k === 'accept' || k.startsWith('x-amzn-bedrock-')) out[k] = v;
   }
   return out;
+}
+
+/// A call's headers and body with the org's guardrail on them. InvokeModel
+/// (Claude Code's calls) takes it in headers, Converse in its body. The
+/// OpenAI-compatible paths and token counting go as they came: Bedrock
+/// applies no guardrail there, so a Codex worker on an open model is not
+/// covered by one. Null when the call names a body this can't read.
+export function withGuardrail(
+  target: string,
+  headers: Record<string, string>,
+  body: Buffer,
+  g: { id: string; version: string },
+): { headers: Record<string, string>; body: Buffer } | null {
+  const action = /^\/model\/[^/]+\/([a-z-]+)$/.exec(target)?.[1];
+  if (action === 'invoke' || action === 'invoke-with-response-stream') {
+    return { headers: { ...headers, 'x-amzn-bedrock-guardrailidentifier': g.id, 'x-amzn-bedrock-guardrailversion': g.version }, body };
+  }
+  if (action === 'converse' || action === 'converse-stream') {
+    let json: unknown;
+    try {
+      json = JSON.parse(body.toString('utf8'));
+    } catch {
+      return null;
+    }
+    if (!json || typeof json !== 'object' || Array.isArray(json)) return null;
+    const next = { ...(json as Record<string, unknown>), guardrailConfig: { guardrailIdentifier: g.id, guardrailVersion: g.version } };
+    return { headers, body: Buffer.from(JSON.stringify(next), 'utf8') };
+  }
+  return { headers, body };
 }
 
 function sendHttps(url: URL, headers: Record<string, string>, body: Buffer): Promise<Upstream> {
@@ -154,7 +187,16 @@ export class BedrockProxy {
     } catch {
       return fail(400, 'Could not read the request.');
     }
-    const body = Buffer.concat(chunks);
+    let body: Buffer = Buffer.concat(chunks);
+    let given = passOn(req.headers);
+    // The org's guardrail, over whatever the client asked for: a worker
+    // can't name a weaker one, or none.
+    const guardrail = this.deps.guardrail?.();
+    if (guardrail) {
+      const guarded = withGuardrail(target, given, body, guardrail);
+      if (!guarded) return fail(400, 'The org puts a guardrail on model calls, and this call’s body could not carry it.');
+      ({ headers: given, body } = guarded);
+    }
     let up: Upstream;
     try {
       // A client's own Authorization never travels: passOn drops it. An
@@ -162,8 +204,8 @@ export class BedrockProxy {
       // one, and is signed like any other model call when it doesn't.
       const bearer = target.startsWith('/openai/') ? this.deps.bearerToken?.()?.trim() : undefined;
       const headers = bearer
-        ? { ...passOn(req.headers), authorization: `Bearer ${bearer}` }
-        : await this.deps.signer.sign({ method: 'POST', hostname: this.hostname, path: target, headers: passOn(req.headers), body });
+        ? { ...given, authorization: `Bearer ${bearer}` }
+        : await this.deps.signer.sign({ method: 'POST', hostname: this.hostname, path: target, headers: given, body });
       up = await (this.deps.send ?? sendHttps)(new URL(`https://${this.hostname}${target}`), headers, body);
     } catch (err) {
       this.deps.log(`bedrock-proxy: ${err instanceof Error ? err.message : String(err)}`);

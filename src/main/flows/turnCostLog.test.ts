@@ -62,3 +62,76 @@ describe('turn costs', () => {
     expect(runs.workerRunCostsBetween(6000, 10_000)).toEqual([]);
   });
 });
+
+describe('turn costs from running totals', () => {
+  const base = { backend: 'claude', model: 'claude-sonnet-5-5', kind: 'planning' as const, workerId: 'w1' };
+
+  it('charges a resumed turn only the step from its session’s last total', async () => {
+    const { turns, runs } = await fresh();
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.4, sessionId: 's1', at: 1000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.45, sessionId: 's1', resumedFrom: 's1', at: 2000 });
+    // A fork: the CLI handed back a new session id for the resumed thread.
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.5, sessionId: 's2', resumedFrom: 's1', at: 3000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.6, sessionId: 's2', resumedFrom: 's2', at: 4000 });
+    expect(turns.loadTurnCosts().map((t) => Number(t.costUSD.toFixed(4)))).toEqual([9.4, 0.05, 0.05, 0.1]);
+    expect(runs.workerSpendSince('w1', 0)).toBeCloseTo(9.6);
+  });
+
+  it('charges a fresh session whole, and a total that started again whole', async () => {
+    const { turns } = await fresh();
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 2, sessionId: 'a', at: 1000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 0.3, sessionId: 'b', at: 2000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 0.5, sessionId: 'a', resumedFrom: 'a', at: 3000 });
+    expect(turns.loadTurnCosts().map((t) => t.costUSD)).toEqual([2, 0.3, 0.5]);
+  });
+
+  it('keeps a session’s total for a turn that added nothing, without showing it as spend', async () => {
+    const { turns, runs } = await fresh();
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 1, sessionId: 's', at: 1000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 1, sessionId: 's', resumedFrom: 's', at: 2000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 1.2, sessionId: 's', resumedFrom: 's', at: 3000 });
+    expect(turns.loadTurnCosts()).toHaveLength(3);
+    expect(runs.workerSpendItems('w1', 0).map((i) => Number(i.chargedUSD.toFixed(4)))).toEqual([1, 0.2]);
+  });
+
+  it('repairs old planning rows that recorded running totals, once', async () => {
+    const file = path.join(userDataDir, 'turn-costs.jsonl');
+    const row = (at: number, costUSD: number, extra: Record<string, unknown> = {}) =>
+      JSON.stringify({ id: `r${at}`, at, costUSD, ...base, ...extra });
+    // Two planning conversations interleaved, another worker's, and a Slack turn.
+    fs.writeFileSync(file, [
+      row(1, 1.0), row(2, 1.05), row(3, 0.3), row(4, 1.1), row(5, 0.35),
+      row(6, 4, { workerId: 'w2' }), row(7, 0.2, { kind: 'slack' }),
+    ].join('\n') + '\n');
+    const { turns } = await fresh();
+    const costs = turns.loadTurnCosts().map((t) => [t.workerId, t.kind, Number(t.costUSD.toFixed(4))]);
+    expect(costs).toEqual([
+      ['w1', 'planning', 1], ['w1', 'planning', 0.05], ['w1', 'planning', 0.3], ['w1', 'planning', 0.05], ['w1', 'planning', 0.05],
+      ['w2', 'planning', 4], ['w1', 'slack', 0.2],
+    ]);
+    // Written back, so the next start reads it as done and changes nothing.
+    const written = fs.readFileSync(file, 'utf-8');
+    expect(written).toContain('"cumulativeUSD":1.1');
+    const again = await fresh();
+    again.turns.loadTurnCosts();
+    expect(fs.readFileSync(file, 'utf-8')).toBe(written);
+  });
+
+  it('swaps the repaired file in whole, and keeps a turn appended since the read', async () => {
+    const file = path.join(userDataDir, 'turn-costs.jsonl');
+    fs.writeFileSync(file, [1, 1.05].map((c, i) => JSON.stringify({ id: `r${i}`, at: i + 1, costUSD: c, ...base })).join('\n') + '\n');
+    const { turns } = await fresh();
+    const realStat = fs.statSync;
+    let calls = 0;
+    // Another turn lands between the read and the rewrite.
+    const spy = vi.spyOn(fs, 'statSync').mockImplementation(((p: fs.PathLike, o?: fs.StatSyncOptions) => {
+      if (String(p) === file && ++calls === 2) fs.appendFileSync(file, JSON.stringify({ id: 'late', at: 9, costUSD: 0.2, ...base, kind: 'slack' }) + '\n');
+      return realStat(p, o as never);
+    }) as typeof fs.statSync);
+    const rows = turns.loadTurnCosts();
+    spy.mockRestore();
+    expect(rows.map((r) => r.id)).toEqual(['r0', 'r1', 'late']);
+    expect(fs.existsSync(`${file}.tmp`)).toBe(false);
+    expect(fs.readFileSync(file, 'utf-8').trim().split('\n')).toHaveLength(3);
+  });
+});

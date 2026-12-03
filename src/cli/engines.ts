@@ -431,6 +431,7 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
   // A replies run's posts, held to the pull requests saved with its batch.
   flowRuntime.setCallGuard((call) => repliesCallAllowed(call, (id) => prTargetsOf(orchestrator.get(id as UUID))));
   workerEngine.handbook = () => fileHandbook.read();
+  workerEngine.groundRules = () => loadOrgPolicy().policy.groundRules;
   flowRuntime.skipsCheckpoints = (id) => workerEngine.get(id)?.caps.skipCheckpoints === true;
   // Judged by the folder the run works in (a team piece runs in the team's
   // repo, whatever the worker's own folder is), falling back to the worker's.
@@ -606,6 +607,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
         signer: { sign: async (r) => (await (signer ??= sdk().then((m) => m.bedrockSigner(region)))).sign(r) },
         bearerToken: () => process.env.AWS_BEARER_TOKEN_BEDROCK?.trim() || undefined,
         log: (m) => log('warn', 'org.cloud', m),
+        guardrail: () => loadOrgPolicy().policy.bedrockGuardrail,
       });
     }
     addRunEnv((env) => ({ ...lockedCloudEnv(env, emptyConfig), ...(onBedrock ? (proxy?.env() ?? {}) : {}), ...(proxy?.gatewayEnv() ?? {}) }));

@@ -53,7 +53,7 @@ import {
   otherPeopleLimitFor,
   type OrgCaller,
   type OrgPolicy,
-  type OrgRole, inAudience, isEmptyAudience, type Audience } from '../../shared/org/policy';
+  type OrgRole, inAudience, isEmptyAudience, reposHiddenFrom, type Audience } from '../../shared/org/policy';
 import { isEphemeralWorker, sensitiveToolsHeld } from '../../shared/org/ephemeral';
 import { movedOnFrom, stalledRuns } from '../../shared/org/insights';
 import { answerArtifact, buildThreads, hasStalledRun, nowLine, summarize, type WorkThread } from './workThreads';
@@ -2335,6 +2335,16 @@ export class OrgService {
     if (!w.enabled) return { ok: false, error: `${w.name} is paused.` };
     if (!text.trim()) return { ok: false, error: `What should ${w.name} do?` };
     const manages = via !== 'trigger' && !proposal && canManage(this.policy(), this.deps.workers.roster(), w.id, caller);
+    // A worker answers with its own access, not the asker's: someone who may
+    // ask it but not see a repo it reads would get that repo's code by
+    // asking. Its manager and the admins may; a trigger was set up by one.
+    if (!manages && via !== 'trigger') {
+      const hidden = reposHiddenFrom(this.policy(), caller, this.repoNamesOf(w));
+      if (hidden.length) {
+        this.record({ ...caller, via }, `Refused ${caller.name} an ask of ${w.name}: it reads ${hidden.join(', ')}, which they may not see.`);
+        return { ok: false, error: `${w.name} reads ${hidden.length === 1 ? 'the repo' : 'the repos'} ${hidden.join(', ')}, which the org's rules keep from you. ${managerFor(this.deps.workers.roster(), w.id)?.name ?? 'Its manager'} or an admin can ask it, or give you access.` };
+      }
+    }
     // Someone using a worker that isn't theirs, on its manager's budget. A
     // trigger or a process stage was set up by someone who could.
     const use = !manages && via !== 'trigger' && !proposal ? this.useOfWorker(w, caller) : null;
@@ -3682,7 +3692,7 @@ export class OrgService {
     return team ? team.members.map((m) => m.workerId) : [];
   }
 
-  async testWatch(caller: OrgCaller, watch: NonNullable<WorkerTrigger['watch']>, opts: { workerId?: string; workerIds?: readonly string[] } = {}): Promise<Result<{ items: Array<{ id: string; title: string; url?: string }> }>> {
+  async testWatch(caller: OrgCaller, watch: NonNullable<WorkerTrigger['watch']>, opts: { workerId?: string; workerIds?: readonly string[] } = {}): Promise<Result<{ items: Array<{ id: string; title: string; url?: string }>; note?: string }>> {
     const s = this.triggerSvc();
     if (!s) return { ok: false, error: 'Triggers run on the org server.' };
     if (!canHire(this.policy(), caller) && !isAdmin(this.policy(), caller)) return { ok: false, error: 'Only people who manage workers can test triggers.' };
@@ -3691,7 +3701,7 @@ export class OrgService {
     const refused = this.watchRefusal(caller, watch, { workerIds: opts.workerId ? [opts.workerId] : opts.workerIds });
     if (refused) return { ok: false, error: refused };
     const res = await s.test(watch);
-    return res.ok ? { ok: true, items: res.items.slice(0, 25).map((i) => ({ id: i.id, title: i.title, ...(i.url ? { url: i.url } : {}) })) } : res;
+    return res.ok ? { ok: true, items: res.items.slice(0, 25).map((i) => ({ id: i.id, title: i.title, ...(i.url ? { url: i.url } : {}) })), ...(res.note ? { note: res.note } : {}) } : res;
   }
 
   /// Drafts being worked out, by id. A look-up takes minutes, longer than a
@@ -5893,6 +5903,14 @@ export class OrgService {
     return { ok: true, runs };
   }
 
+  /// The connected repos a worker works in: its repo, or its workspace's.
+  private repoNamesOf(w: Pick<Worker, 'projectPath'>): string[] {
+    const repos = this.deps.repos;
+    if (!repos) return [];
+    const ws = repos.workspaces().find((x) => x.rootPath === w.projectPath);
+    return ws ? ws.repos : repos.list().filter((r) => r.path === w.projectPath).map((r) => r.name);
+  }
+
   /// What the pull request watcher holds for a worker's repos, from its
   /// state with no host calls: whether it looks after pull requests, whose,
   /// and per pull request its build, conflict, comments and what's waiting.
@@ -5909,9 +5927,7 @@ export class OrgService {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     if (!this.deps.prWatchState) return { ok: false, error: 'Pull requests are not watched on this server.' };
-    const repos = this.deps.repos;
-    const ws = repos?.workspaces().find((x) => x.rootPath === w.projectPath);
-    const names = !repos ? [] : ws ? ws.repos : repos.list().filter((r) => r.path === w.projectPath).map((r) => r.name);
+    const names = this.repoNamesOf(w);
     const { tracked, pullRequests } = prWatchSummary(this.deps.prWatchState(), names, this.now());
     return {
       ok: true,
@@ -5950,6 +5966,10 @@ export class OrgService {
     const r = this.deps.runs.getRun(runId);
     if (!r?.workerId || !canSee(this.policy(), this.deps.workers.roster(), r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
     if (!this.deps.runChanges) return { ok: false, error: 'Changes can’t be read on this server.' };
+    // The diff is the repo's code: only for people the org lets see it.
+    const w = this.deps.workers.roster().find((x) => x.id === r.workerId);
+    const hidden = w && !canManage(this.policy(), this.deps.workers.roster(), w.id, caller) ? reposHiddenFrom(this.policy(), caller, this.repoNamesOf(w)) : [];
+    if (hidden.length) return { ok: false, error: `That run's changes are in ${hidden.join(', ')}, which the org's rules keep from you.` };
     return { ok: true, ...(await this.deps.runChanges(r, { diff })) };
   }
 
@@ -7097,7 +7117,7 @@ export class OrgService {
   /// Save a suggested change. A flow other workers run changes for them
   /// only with `everyone` (and their managers' say, or an admin's);
   /// otherwise this worker gets its own copy. Kept in its history.
-  saveFlowEdit(caller: OrgCaller, idOrName: string, flowId: string, yaml: string, everyone: boolean): Result<{ flowId: string; copied: boolean; changes: string[] }> {
+  saveFlowEdit(caller: OrgCaller, idOrName: string, flowId: string, yaml: string, everyone: boolean): Result<{ flowId: string; copied: boolean; changes: string[]; said: string }> {
     const found = this.managed(caller, idOrName);
     if (!found.ok) return found;
     if (!this.deps.models) return { ok: false, error: 'Changing how a worker works isn’t set up on this server.' };
@@ -7131,7 +7151,16 @@ export class OrgService {
     }
     this.flowVersion(caller, w, after, flow.flow, next);
     this.record(caller, `Changed how ${w.name} works (${flow.flow.name}${next.id !== flowId ? `, now its own copy` : others.length ? `, for ${others.map((x) => x.name).join(', ')} too` : ''}): ${changes.join(' ')}`);
-    return { ok: true, flowId: next.id, copied: next.id !== flowId, changes };
+    const copied = next.id !== flowId;
+    const names = others.map((x) => x.name).join(', ');
+    // In words, so whoever relays it says what happened: a copy is not the
+    // shared flow changing.
+    const said = copied
+      ? `Saved as ${w.name}'s own copy, "${next.name}". ${names} keep${others.length === 1 ? 's' : ''} the original, and later changes to it won't reach ${w.name}.`
+      : others.length
+        ? `Saved for everyone who runs "${flow.flow.name}": ${w.name} and ${names}.`
+        : `Saved. ${w.name} works this way from its next run.`;
+    return { ok: true, flowId: next.id, copied, changes, said };
   }
 
   /// One of the worker's own flows, as saved.

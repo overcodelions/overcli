@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_ORG_POLICY, canHire, canManage, canSee, committedBudget, hireDecision, parseOrgPolicy, type OrgCaller, type OrgPolicy, inAudience, parseAudience } from './policy';
+import { DEFAULT_ORG_POLICY, canHire, canManage, canSee, committedBudget, hireDecision, parseOrgPolicy, type OrgCaller, type OrgPolicy, inAudience, parseAudience, reposHiddenFrom } from './policy';
 
 const PAT = 'U0ACMEPAT';
 const SAM = 'U0ACMESAM';
@@ -172,5 +172,58 @@ describe('pull request time saved', () => {
       expect(warnings.some((w) => /^prSaved(Multiplier|MinHours) must be/.test(w))).toBe(true);
       expect(policy).toMatchObject({ prSavedMultiplier: 6, prSavedMinHours: 1 });
     }
+  });
+});
+
+describe('keeping code in', () => {
+  const sam: OrgCaller = { slackUserId: 'U0ACMESAM', name: 'Sam', admin: false };
+  const lee: OrgCaller = { slackUserId: 'U0ACMELEE', name: 'Lee', admin: false };
+
+  it('reads repo audiences, ground rules, the Slack limits and the guardrail', () => {
+    const { policy, warnings } = parseOrgPolicy({
+      teams: { payments: ['U0ACMESAM'] },
+      repoAudiences: { billing: { groups: ['team:payments'] } },
+      groundRules: '  Never paste whole files into Slack.  ',
+      slackCodeLines: 25,
+      externalSlackChannels: true,
+      bedrockGuardrail: { id: 'abc123def', version: 2 },
+    });
+    expect(warnings).toEqual([]);
+    expect(policy.repoAudiences).toEqual({ billing: { groups: ['team:payments'] } });
+    expect(policy.groundRules).toBe('Never paste whole files into Slack.');
+    expect(policy.slackCodeLines).toBe(25);
+    expect(policy.externalSlackChannels).toBe(true);
+    expect(policy.bedrockGuardrail).toEqual({ id: 'abc123def', version: '2' });
+  });
+
+  it('defaults to no code limit and no shared channels', () => {
+    const { policy } = parseOrgPolicy({});
+    expect(policy.slackCodeLines).toBe(0);
+    expect(policy.externalSlackChannels).toBe(false);
+    expect(policy.repoAudiences).toBeUndefined();
+    expect(policy.bedrockGuardrail).toBeUndefined();
+  });
+
+  it('says what is wrong rather than guessing', () => {
+    const { policy, warnings } = parseOrgPolicy({
+      repoAudiences: { billing: {}, 'bad name!': { people: ['U0ACMESAM'] } },
+      slackCodeLines: -1,
+      bedrockGuardrail: { id: 'abc', version: 'latest' },
+      groundRules: 7,
+    });
+    expect(warnings.some((w) => w.startsWith('repoAudiences: billing'))).toBe(true);
+    expect(warnings.some((w) => w.includes('"bad name!"'))).toBe(true);
+    expect(warnings.some((w) => w.startsWith('slackCodeLines'))).toBe(true);
+    expect(warnings.some((w) => w.startsWith('bedrockGuardrail'))).toBe(true);
+    expect(warnings.some((w) => w.startsWith('groundRules'))).toBe(true);
+    expect(policy.slackCodeLines).toBe(0);
+    expect(policy.repoAudiences).toBeUndefined();
+  });
+
+  it('hides a repo from people outside its audience, never from admins', () => {
+    const policy: OrgPolicy = { ...DEFAULT_ORG_POLICY, admins: ['U0ACMEBOSS'], teams: { payments: ['U0ACMESAM'] }, repoAudiences: { billing: { groups: ['team:payments'] } } };
+    expect(reposHiddenFrom(policy, lee, ['billing', 'web'])).toEqual(['billing']);
+    expect(reposHiddenFrom(policy, sam, ['billing', 'web'])).toEqual([]);
+    expect(reposHiddenFrom(policy, { slackUserId: 'U0ACMEBOSS', name: 'Bo', admin: false }, ['billing'])).toEqual([]);
   });
 });

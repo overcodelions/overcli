@@ -87,6 +87,15 @@ Parameters:
       Optional. Where to call Bedrock (and keep the secrets: overcli reads both
       from AWS_REGION). Blank uses this stack's region.
 
+  BedrockGuardrailId:
+    Type: String
+    Default: ''
+    AllowedPattern: '^[a-z0-9]{0,64}$'
+    Description: >-
+      Optional. The id of a Bedrock guardrail (in the Bedrock region) that
+      workers' Claude calls carry. Lets the server apply it; set it on the
+      console too (Setup, or bedrockGuardrail in org.json) for calls to use it.
+
   AmiId:
     Type: String
     Default: ''
@@ -138,7 +147,7 @@ Metadata:
       - Label: { default: Workers' AWS access (optional) }
         Parameters: [CloudWatchLogGroups, CloudWatchEndpoints, ExampleWorkerRoles]
       - Label: { default: Advanced }
-        Parameters: [ImageUri, InstanceType, DiskSizeGiB, BedrockRegion, AmiId]
+        Parameters: [ImageUri, InstanceType, DiskSizeGiB, BedrockRegion, BedrockGuardrailId, AmiId]
     ParameterLabels:
       OrgName: { default: Org name }
       PrivateSubnetId: { default: Private subnet }
@@ -154,6 +163,7 @@ Conditions:
   HasCert: !Not [!Equals [!Ref CertificateArn, '']]
   HasDomain: !Not [!Equals [!Ref DomainName, '']]
   HasBedrockRegion: !Not [!Equals [!Ref BedrockRegion, '']]
+  HasGuardrail: !Not [!Equals [!Ref BedrockGuardrailId, '']]
   HasAmi: !Not [!Equals [!Ref AmiId, '']]
   HasLogGroups: !Not [!Equals [!Ref CloudWatchLogGroups, '']]
   WantsCloudWatchEndpoints: !Equals [!Ref CloudWatchEndpoints, 'yes']
@@ -262,6 +272,17 @@ Resources:
                   - !Sub arn:${AWS::Partition}:bedrock:*::foundation-model/*
                   - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:inference-profile/*
                   - !Sub arn:${AWS::Partition}:bedrock:*:${AWS::AccountId}:application-inference-profile/*
+              # The org's guardrail, when it names one: a call that carries a
+              # guardrail needs leave to apply it.
+              - !If
+                - HasGuardrail
+                - Sid: BedrockGuardrail
+                  Effect: Allow
+                  Action: bedrock:ApplyGuardrail
+                  Resource: !Sub
+                    - arn:${AWS::Partition}:bedrock:${Region}:${AWS::AccountId}:guardrail/${BedrockGuardrailId}
+                    - Region: !If [HasBedrockRegion, !Ref BedrockRegion, !Ref AWS::Region]
+                - !Ref AWS::NoValue
               # Secrets set on Setup → Secrets, under overcli/<OrgName>/ only
               # (deploy/aws.md, "Secrets policy").
               - Sid: SecretsList

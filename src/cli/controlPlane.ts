@@ -559,6 +559,11 @@ function triggerInput(raw: unknown): Parameters<OrgService['createTrigger']>[2] 
             ...(text(w.itemsPath, 120) ? { itemsPath: text(w.itemsPath, 120) } : {}),
             ...(text(w.idPath, 120) ? { idPath: text(w.idPath, 120) } : {}),
             ...(text(w.changes, 120) ? { changes: text(w.changes, 120) } : {}),
+            ...(w.repos === 'connected'
+              ? { repos: 'connected' as const }
+              : Array.isArray(w.repos)
+                ? { repos: (w.repos as unknown[]).filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 201)).filter(Boolean).slice(0, 100) }
+                : {}),
             ...(Array.isArray(w.tracked) ? { tracked: (w.tracked as unknown[]).filter((x): x is string => typeof x === 'string').map((x) => x.trim().slice(0, 80)).filter(Boolean).slice(0, 200) } : {}),
           },
         }

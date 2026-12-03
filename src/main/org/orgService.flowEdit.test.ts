@@ -132,7 +132,7 @@ describe('how a worker works, changed by saying so', () => {
     const h = harness([worker('triage'), worker('scout')], [fix], addCheck);
     const s = await h.svc.suggestFlow(pat, 'Triage', 'fix', 'check it');
     if (!s.ok) throw new Error(s.error);
-    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', s.yaml, false)).toMatchObject({ ok: true, flowId: 'fix-triage', copied: true });
+    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', s.yaml, false)).toMatchObject({ ok: true, flowId: 'fix-triage', copied: true, said: expect.stringMatching(/^Saved as Triage's own copy, .* Scout keeps the original/) });
     expect(h.workers.get('triage')!.flowIds).toEqual(['fix-triage']);
     expect(h.workers.get('scout')!.flowIds).toEqual(['fix']);
     expect(h.saved[0]).toMatchObject({ id: 'fix-triage', name: 'Fix (Triage)' });
@@ -143,7 +143,7 @@ describe('how a worker works, changed by saying so', () => {
     const s = await h.svc.suggestFlow(pat, 'Triage', 'fix', 'check it');
     if (!s.ok) throw new Error(s.error);
     expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', s.yaml, true)).toEqual({ ok: false, error: expect.stringContaining('Scout runs it too') });
-    expect(h.svc.saveFlowEdit(admin, 'Triage', 'fix', s.yaml, true)).toMatchObject({ ok: true, flowId: 'fix', copied: false });
+    expect(h.svc.saveFlowEdit(admin, 'Triage', 'fix', s.yaml, true)).toMatchObject({ ok: true, flowId: 'fix', copied: false, said: expect.stringContaining('Triage and Scout') });
   });
 
   it('won’t save a flow sent back with a tool it never had', () => {

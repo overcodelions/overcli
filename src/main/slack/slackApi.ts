@@ -24,12 +24,78 @@ export function isMissingScope(error: string): boolean {
   return /\bmissing_scope\b/.test(error);
 }
 
+/// Methods that put something in front of people in a channel.
+const POSTS = new Set(['chat.postMessage', 'chat.postEphemeral', 'chat.scheduleMessage', 'files.completeUploadExternal']);
+
+/// Whether a channel is shared with another organisation (Slack Connect),
+/// and whether overgo may post there anyway (`OrgPolicy.externalSlackChannels`).
+/// Set by the org server; unset (the desktop, a test): no check.
+export interface ChannelGuard {
+  allowExternal(): boolean;
+  isExternal(channel: string, token: string, fetchImpl: FetchLike): Promise<boolean>;
+}
+
+let channelGuard: ChannelGuard | null = null;
+
+export function setChannelGuard(guard: ChannelGuard | null): void {
+  channelGuard = guard;
+}
+
+/// The refusal for a post into a channel the org keeps overgo out of, or null.
+async function refusedPost(method: string, token: string, body: Record<string, unknown>, fetchImpl: FetchLike): Promise<string | null> {
+  if (!channelGuard || !POSTS.has(method) || channelGuard.allowExternal()) return null;
+  const channel = typeof body.channel === 'string' ? body.channel : typeof body.channel_id === 'string' ? body.channel_id : '';
+  if (!channel) return null;
+  try {
+    if (!(await channelGuard.isExternal(channel, token, fetchImpl))) return null;
+  } catch {
+    // Can't tell: refuse. A post that waits costs a reply; one that went to
+    // another company can't be taken back.
+  }
+  return `Slack ${method}: this channel is shared with another organisation, and the org's rules keep overgo out of those (externalSlackChannels).`;
+}
+
+/// A cached Slack Connect check over `conversations.info`, for `setChannelGuard`.
+/// Answers are kept a while: a channel is rarely shared or unshared, and a
+/// lookup on every post would double the calls. Without the scope to look
+/// (channels:read and its kin) it can't tell, and says so once rather than
+/// stopping every post. A lookup that fails another way (a rate limit, a
+/// blip) is tried once more, then falls back on the last answer for that
+/// channel however old: a worker's reply isn't dropped because Slack was
+/// busy. Only a channel never looked up, with Slack failing twice, is refused.
+export function slackConnectCheck(log: (message: string) => void, ttlMs = 10 * 60_000, now: () => number = Date.now): ChannelGuard['isExternal'] {
+  const known = new Map<string, { external: boolean; at: number }>();
+  let warned = false;
+  return async (channel, token, fetchImpl) => {
+    const hit = known.get(channel);
+    if (hit && now() - hit.at < ttlMs) return hit.external;
+    type Info = { channel?: { is_ext_shared?: boolean; is_pending_ext_shared?: boolean } };
+    let res = await slackRead<Info>('conversations.info', token, { channel }, fetchImpl);
+    if (!res.ok && !isMissingScope(res.error)) res = await slackRead<Info>('conversations.info', token, { channel }, fetchImpl);
+    if (!res.ok) {
+      if (isMissingScope(res.error)) {
+        if (!warned) log('Slack Connect channels can\'t be told apart: the app needs channels:read, groups:read, im:read and mpim:read. Workers may post in shared channels until it has them.');
+        warned = true;
+        return false;
+      }
+      if (hit) return hit.external;
+      throw new Error(res.error);
+    }
+    const external = res.data.channel?.is_ext_shared === true || res.data.channel?.is_pending_ext_shared === true;
+    known.set(channel, { external, at: now() });
+    if (known.size > 2000) known.delete(known.keys().next().value!);
+    return external;
+  };
+}
+
 export async function slackCall<T extends object>(
   method: string,
   token: string,
   body: Record<string, unknown>,
   fetchImpl: FetchLike = fetch,
 ): Promise<SlackResult<T>> {
+  const refused = await refusedPost(method, token, body, fetchImpl);
+  if (refused) return { ok: false, error: refused };
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), SLACK_TIMEOUT_MS);
   try {

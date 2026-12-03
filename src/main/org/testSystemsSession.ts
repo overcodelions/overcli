@@ -37,6 +37,7 @@ import {
   mayOpen,
   resolveEnvironment,
   signedOutPath,
+  type TestApi,
   type TestSystem,
 } from '../../shared/testSystems';
 import { totp } from './totp';
@@ -81,6 +82,137 @@ export interface SessionDeps {
   /// The run's evidence folder (OVERCLI_RUN_FILES): screenshots are copied
   /// there, so they show with the run's Files. Absent: kept here only.
   filesDir?: string;
+  /// The run (OVERCLI_CONVERSATION), for the call log.
+  run?: string;
+  /// The test-systems log: one entry per API call. Never a body, a query or a header.
+  log?(entry: ApiCallLog): void;
+}
+
+export interface ApiCallLog {
+  at: string;
+  tool: 'api_request';
+  worker?: string;
+  run?: string;
+  system: string;
+  env?: string;
+  method: string;
+  path: string;
+  status?: number;
+  durationMs?: number;
+  error?: string;
+}
+
+export const API_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+export type ApiMethod = (typeof API_METHODS)[number];
+/// How much of a response body comes back when the worker doesn't say.
+export const API_BODY_CHARS = 4000;
+export const MAX_API_BODY_CHARS = 50_000;
+/// The largest request body sent.
+export const MAX_API_REQUEST_CHARS = 200_000;
+const API_TIMEOUT_MS = 30_000;
+
+/// Why a path can't be called, or null. Relative, under the app's API prefix,
+/// with nothing that could step out of it or onto another host once the
+/// browser resolves it: no `//`, no `..` or `.` segments (written or
+/// percent-encoded), no backslash, no query or fragment (those go in `query`).
+export function refusedApiPath(raw: string, prefix: string): string | null {
+  const say = `The path should start with ${prefix} and be relative, like ${prefix}users/42.`;
+  if (!raw || raw.length > 2000) return say;
+  if (!raw.startsWith(prefix)) return say;
+  if (/[\u0000-\u0020\u007f\\#?]/.test(raw)) return `${say} Put query parameters in query, not in the path.`;
+  if (raw.includes('//') || raw.includes('://')) return say;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(raw);
+  } catch {
+    return `${raw.slice(0, 200)} isn’t a valid path.`;
+  }
+  if (/[\\?#]/.test(decoded) || decoded.includes('//')) return say;
+  if (decoded.split('/').some((seg) => seg === '..' || seg === '.')) return say;
+  return null;
+}
+
+/// A query object as URL parameters: strings, numbers and booleans, or arrays of them.
+export function apiQuery(query: unknown): { ok: true; search: string } | { ok: false; error: string } {
+  if (query === undefined || query === null) return { ok: true, search: '' };
+  if (typeof query !== 'object' || Array.isArray(query)) return { ok: false, error: 'query should be an object of names and values.' };
+  const params = new URLSearchParams();
+  const scalar = (v: unknown) => typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean';
+  for (const [k, v] of Object.entries(query as Record<string, unknown>)) {
+    if (v === undefined || v === null) continue;
+    if (Array.isArray(v) && v.every(scalar)) for (const x of v) params.append(k, String(x));
+    else if (scalar(v)) params.append(k, String(v));
+    else return { ok: false, error: `query.${k} should be a string, number or boolean, or a list of them.` };
+  }
+  const out = params.toString();
+  return { ok: true, search: out ? `?${out}` : '' };
+}
+
+/// The Playwright code that makes the call from inside the page: it reads the
+/// session from local storage, sets the headers from it, fetches same-origin
+/// with the page's cookies, and takes the session's values out of the body
+/// before anything leaves the page. Only `a` (no secret) is in the code.
+export function apiScript(a: {
+  origin: string;
+  url: string;
+  method: string;
+  body?: string;
+  contentType?: string;
+  maxBodyChars: number;
+  storageKey: string;
+  headers: Array<{ name: string; value: string }>;
+}): string {
+  const args = jsLiteral(JSON.stringify({ ...a, timeoutMs: API_TIMEOUT_MS }));
+  return `async (page) => {
+  const a = JSON.parse(${args});
+  let origin = 'null';
+  try { origin = new URL(page.url()).origin; } catch {}
+  if (origin !== a.origin) return JSON.stringify({ error: 'off-app', at: origin });
+  const out = await page.evaluate(async (a) => {
+    let raw = null;
+    try { raw = window.localStorage.getItem(a.storageKey); } catch {}
+    if (raw === null || raw === '') return { error: 'signed-out' };
+    let data = raw;
+    try { data = JSON.parse(raw); } catch {}
+    const pick = (p) => {
+      if (p === '*') return typeof data === 'string' ? data : raw;
+      let v = data;
+      for (const k of p.split('.')) { if (v === null || typeof v !== 'object') return ''; v = v[k]; }
+      return typeof v === 'string' || typeof v === 'number' ? String(v) : '';
+    };
+    const headers = { Accept: 'application/json, text/plain, */*' };
+    const hide = [];
+    for (const h of a.headers) {
+      let empty = false;
+      const value = h.value.replace(/\\{([^{}]*)\\}/g, (_, p) => { const v = pick(p.trim()); if (!v) empty = true; else hide.push(v); return v; });
+      if (empty) return { error: 'signed-out', missing: h.name };
+      headers[h.name] = value;
+      hide.push(value);
+    }
+    if (a.contentType) headers['Content-Type'] = a.contentType;
+    const started = performance.now();
+    let res;
+    try {
+      res = await fetch(a.url, { method: a.method, headers, body: a.body === undefined ? undefined : a.body, credentials: 'include', redirect: 'manual', cache: 'no-store', signal: AbortSignal.timeout(a.timeoutMs) });
+    } catch (e) {
+      return { error: 'fetch', message: String((e && e.message) || e).slice(0, 300) };
+    }
+    let body = '';
+    try { body = await res.text(); } catch {}
+    const durationMs = Math.round(performance.now() - started);
+    const bodyChars = body.length;
+    for (const v of hide.sort((x, y) => y.length - x.length)) {
+      if (v.length < 4) continue;
+      body = body.split(v).join('[hidden]');
+      const enc = encodeURIComponent(v);
+      if (enc !== v) body = body.split(enc).join('[hidden]');
+      const esc = JSON.stringify(v).slice(1, -1);
+      if (esc !== v) body = body.split(esc).join('[hidden]');
+    }
+    return { status: res.status, statusText: res.statusText, type: res.type, contentType: res.headers.get('content-type') || '', url: res.url, body: body.slice(0, a.maxBodyChars), bodyChars, durationMs };
+  }, a);
+  return JSON.stringify(out);
+}`;
 }
 
 /// A screenshot's file name from whatever the worker asked for: no folder,
@@ -270,6 +402,25 @@ const OWN_TOOLS: ToolInfo[] = [
     name: 'sign_in_again',
     description: 'Sign in to the open app again, and reopen the page you were on. Use it if you end up signed out and it wasn’t done for you.',
     inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'api_request',
+    description:
+      'Call the open app’s API as the signed-in user, to check data behind a screen or set up a case. Runs from inside the signed-in page, so the session’s token is never shown to you. ' +
+      'Open the app with open_system first. Paths are relative and start with the app’s API prefix (usually /api/); query parameters go in query. Returns the status, content type, body (trimmed) and how long it took. ' +
+      'Only change data the test needs, on test environments.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        system: { type: 'string', description: 'The app’s name. Optional: the one open_system last opened.' },
+        method: { type: 'string', enum: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'] },
+        path: { type: 'string', description: 'A relative path under the app’s API prefix, like /api/users/42.' },
+        query: { type: 'object', description: 'Query parameters: names to strings, numbers, booleans, or lists of them.' },
+        body: { description: 'The request body: an object (sent as JSON) or a string.', oneOf: [{ type: 'object' }, { type: 'array' }, { type: 'string' }] },
+        maxBodyChars: { type: 'number', description: `How much of the response body to return. Default ${API_BODY_CHARS}, at most ${MAX_API_BODY_CHARS}.` },
+      },
+      required: ['method', 'path'],
+    },
   },
   {
     name: 'start_video',
@@ -464,7 +615,8 @@ export class TestSystemsSession {
     } catch {
       // The browser couldn't start: the own tools still say why on use.
     }
-    return [...OWN_TOOLS, ...passed];
+    const api = this.visible().some((s) => s.api);
+    return [...OWN_TOOLS.filter((t) => api || t.name !== 'api_request'), ...passed];
   }
 
   async call(name: string, args: Record<string, unknown>): Promise<ToolResult> {
@@ -474,6 +626,7 @@ export class TestSystemsSession {
       if (name === 'sign_in_again') return await this.signInAgain();
       if (name === 'start_video') return await this.startVideo(args);
       if (name === 'stop_video') return await this.stopVideo();
+      if (name === 'api_request') return await this.apiRequest(args);
       if (!SAFE_BROWSER_TOOLS.has(name)) return text(`${name} isn’t available here. Use the browser tools listed, and open_system to get signed in.`, true);
       return await this.forward(name, args);
     } catch (err) {
@@ -527,6 +680,7 @@ export class TestSystemsSession {
     const intro = [
       `${system.name} is open${where.env ? ` on the ${where.env} environment` : ''} at ${where.base}${system.signIn.kind === 'none' ? '.' : ', signed in.'}`,
       'Use the browser tools from here. If a page sends you to sign in, it is done again for you. Screenshots you take are kept with this run: give one a file name, not a folder.',
+      system.api ? `Its API can be called as this signed-in user with api_request, on paths under ${system.api.pathPrefix}.` : null,
       this.recording
         ? 'The video you started is still recording.'
         : 'To keep a video of the test for people to watch, start_video before its first step and stop_video when it is done.',
@@ -887,6 +1041,116 @@ export class TestSystemsSession {
     }
     lines.push(...rec.problems);
     return text(lines.join('\n') || 'No video was saved.', !rec.kept.length);
+  }
+
+  // ---- API ----------------------------------------------------------------
+
+  private async apiRequest(args: Record<string, unknown>): Promise<ToolResult> {
+    const open = this.open;
+    const named = typeof args.system === 'string' ? args.system.trim() : '';
+    if (!open) return text('Nothing is open yet. Use open_system first: API calls go as the user it signs in.', true);
+    if (named) {
+      const want = this.find(named);
+      if (!want) return text(`No app called “${named}” is open to you.`, true);
+      if (want.id !== open.system.id) return text(`${want.name} isn’t the open app (${open.system.name} is). Open it with open_system first.`, true);
+    }
+    // Read afresh: a change on Setup → Apps to test applies at once, a removal too.
+    const system = this.find(open.system.id);
+    if (!system) return text(`${open.system.name} is no longer one you may test.`, true);
+    const api: TestApi | undefined = system.api;
+    if (!api) return text(`${system.name} isn’t set up for API calls. An admin adds them on Setup → Apps to test.`, true);
+    const method = String(args.method ?? '').toUpperCase() as ApiMethod;
+    if (!API_METHODS.includes(method)) return text(`method should be one of ${API_METHODS.join(', ')}.`, true);
+    const rawPath = typeof args.path === 'string' ? args.path.trim() : '';
+    const pathWhy = refusedApiPath(rawPath, api.pathPrefix);
+    if (pathWhy) return text(pathWhy, true);
+    const query = apiQuery(args.query);
+    if (!query.ok) return text(query.error, true);
+    // Only one of the app's own environments: never an address outside it.
+    const where = resolveEnvironment(system, open.base);
+    if (!where.ok) return text(where.error, true);
+    const origin = new URL(where.base).origin;
+    const url = new URL(`${rawPath}${query.search}`, origin);
+    if (url.origin !== origin || !url.pathname.startsWith(api.pathPrefix)) return text(refusedApiPath('', api.pathPrefix) ?? 'That path isn’t allowed.', true);
+    let body: string | undefined;
+    let contentType: string | undefined;
+    if (args.body !== undefined && args.body !== null) {
+      if (method === 'GET') return text('A GET has no body. Put its parameters in query.', true);
+      if (typeof args.body === 'string') {
+        body = args.body;
+        contentType = (() => {
+          try {
+            JSON.parse(args.body);
+            return 'application/json';
+          } catch {
+            return 'text/plain;charset=UTF-8';
+          }
+        })();
+      } else if (typeof args.body === 'object') {
+        body = JSON.stringify(args.body);
+        contentType = 'application/json';
+      } else {
+        return text('body should be an object or a string.', true);
+      }
+      if (body.length > MAX_API_REQUEST_CHARS) return text(`The body is over ${MAX_API_REQUEST_CHARS} characters.`, true);
+    }
+    const asked = typeof args.maxBodyChars === 'number' && Number.isFinite(args.maxBodyChars) ? Math.round(args.maxBodyChars) : API_BODY_CHARS;
+    const maxBodyChars = Math.min(MAX_API_BODY_CHARS, Math.max(100, asked));
+    const logged = { system: system.id, ...(open.env ? { env: open.env } : {}), method, path: rawPath };
+    const finish = (result: ToolResult, extra: { status?: number; durationMs?: number; error?: string }): ToolResult => {
+      this.logCall({ ...logged, ...extra });
+      return result;
+    };
+
+    const script = apiScript({ origin, url: url.href, method, ...(body !== undefined ? { body, contentType } : {}), maxBodyChars, storageKey: api.storageKey, headers: api.headers });
+    const res = await this.callBrowser('browser_run_code_unsafe', { code: script });
+    if (res.isError) {
+      return finish(text(`The API call couldn’t be made: ${this.scrub(res.content.map((c) => c.text ?? '').join(' ').split('```')[0])}`, true), { error: 'browser' });
+    }
+    let out: Record<string, unknown>;
+    try {
+      out = JSON.parse(resultValue(res) ?? '') as Record<string, unknown>;
+    } catch {
+      return finish(text('The API call ran but its answer couldn’t be read.', true), { error: 'unreadable' });
+    }
+    if (out.error === 'off-app') {
+      return finish(text(`The browser isn’t on ${system.name} (${origin}) any more, so nothing was sent. Use open_system again, then retry.`, true), { error: 'off-app' });
+    }
+    if (out.error === 'signed-out') {
+      return finish(text(`Not signed in to ${system.name}: the page holds no session to call the API with. Call open_system or sign_in_again, then retry.`, true), { error: 'signed-out' });
+    }
+    if (out.error === 'fetch') {
+      return finish(text(`The API call to ${rawPath} failed in the browser: ${this.scrub(String(out.message ?? ''))}`, true), { error: 'fetch' });
+    }
+    const status = typeof out.status === 'number' ? out.status : 0;
+    const durationMs = typeof out.durationMs === 'number' ? out.durationMs : undefined;
+    const bodyText = typeof out.body === 'string' ? out.body : '';
+    const bodyChars = typeof out.bodyChars === 'number' ? out.bodyChars : bodyText.length;
+    const redirected = out.type === 'opaqueredirect';
+    const reply: Record<string, unknown> = {
+      status,
+      statusText: redirected ? 'Redirect (not followed)' : String(out.statusText ?? ''),
+      headers: { 'content-type': String(out.contentType ?? '') },
+      body: bodyText,
+      durationMs,
+      url: `${url.pathname}${url.search}`,
+      ...(bodyChars > bodyText.length ? { truncated: `${bodyText.length} of ${bodyChars} characters; raise maxBodyChars for more` } : {}),
+      ...(status === 401 || redirected ? { hint: 'The session may have run out: call sign_in_again, then retry.' } : {}),
+    };
+    return finish({ content: [{ type: 'text', text: this.hideSecrets(JSON.stringify(reply, null, 2)) }] }, { status: redirected ? 0 : status, ...(durationMs !== undefined ? { durationMs } : {}) });
+  }
+
+  private logCall(entry: Omit<ApiCallLog, 'at' | 'tool' | 'worker' | 'run'>): void {
+    try {
+      this.deps.log?.({ at: new Date(this.now()).toISOString(), tool: 'api_request', ...(this.deps.worker ? { worker: this.deps.worker } : {}), ...(this.deps.run ? { run: this.deps.run } : {}), ...entry });
+    } catch {
+      // The log is a record, never a reason a call fails.
+    }
+  }
+
+  /// The credentials taken out of a text, with no length cap.
+  private hideSecrets(t: string): string {
+    return this.secrets().reduce((acc, s) => acc.split(s).join('[hidden]'), t);
   }
 
   private async signInNow(open: Open): Promise<{ ok: true } | { ok: false; error: string }> {

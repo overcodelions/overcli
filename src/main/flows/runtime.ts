@@ -38,7 +38,7 @@ import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import { log } from '../diagnostics';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
-import { readsOnlyWithin, writesOnlyIn } from '../permissionPolicy';
+import { readsOnlyWithin, writesOnlyIn, type ReadOptions } from '../permissionPolicy';
 import { fetchesChecked, judgeFetch, judgeFetchResolved, noteSeen, seedOnce, type FetchVerdict } from '../safeFetch';
 import { workerFilesDir } from './workerFiles';
 
@@ -925,19 +925,24 @@ export class FlowRuntimeImpl {
       if (run.readsOnly) {
         const roots = [run.projectPath, ...(run.workspaceWorktrees ?? []).map((m) => m.worktreePath)];
         const own = run.workerId ? workerFilesDir(run.workerId) : null;
+        // A test run reads as its real run does: a step that grants
+        // `git fetch` (a review fetching the pull request) may fetch here too.
+        const fetches = !!run.trial && grantsGitFetch(run.flowSnapshot.steps.find((s) => s.id === currentStepId)?.tools ?? []);
         for (const ev of event.events) {
           if (ev.kind.type !== 'permissionRequest' || ev.kind.info.decided) continue;
           const tool = ev.kind.info.toolName;
           if (tool !== 'Bash' && !READER_CHECKED.has(tool)) continue;
-          const allow = readerAllows(tool, ev.kind.info.toolInput, run.projectPath, roots, own);
+          const allow = readerAllows(tool, ev.kind.info.toolInput, run.projectPath, roots, own, { fetches });
           const note = tool === 'Bash'
-            ? 'Refused by policy, not by a person: this worker reads code and does not change it, so only shell commands that read run here (git log, git show, git blame, git grep, rg, grep, ls, cat; cd into a folder first if you like). Run what you need as plain reads, and say in your reply if something could not be read.'
+            ? run.trial
+              ? `Refused by policy, not by a person: this is a test run, so only shell commands that read run here (git diff, git log, git show, git blame, git grep, rg, grep, ls, cat${fetches ? ', git fetch' : ''}; cd into a folder first if you like). No writing to files with >, no $(...), no -c config. Run what you need as plain reads. If something still could not be read, say it was not checked; do not guess its answer from other sources.`
+              : 'Refused by policy, not by a person: this worker reads code and does not change it, so only shell commands that read run here (git log, git show, git blame, git grep, rg, grep, ls, cat; cd into a folder first if you like). Run what you need as plain reads, and say in your reply if something could not be read.'
             : `Refused by policy, not by a person: this worker reads code and does not change it, so it can't write in the repos. To keep a file, write it in your own files folder (${own ?? 'not set up'}) and name its full path in your reply.`;
           log('info', 'flows.permission', `${allow ? 'allowed' : 'refused'} "${tool}" for reader run ${runId}`);
           this.runner.respondPermission(event.conversationId, ev.kind.info.requestId, allow, undefined, undefined, undefined, allow ? undefined : note);
           ev.kind.info.decided = allow ? 'allow' : 'deny';
           ev.kind.info.decidedBy = 'policy';
-          ev.kind.info.decisionNote = allow ? 'Allowed: a read.' : 'Refused: this worker only reads here.';
+          ev.kind.info.decisionNote = allow ? 'Allowed: a read.' : (run.trial ? 'Refused: a test run only reads here.' : 'Refused: this worker only reads here.');
         }
       }
       // Safe fetches (safeFetch.ts): a page it may open is one it was shown
@@ -6853,10 +6858,16 @@ export function forRenderer(run: FlowRun): FlowRun {
 // callers want the type or the constructor.
 export { FlowRuntimeImpl as FlowRuntime };
 
+/// Whether a step's tools let it run `git fetch`: the whole shell, all of
+/// git, or a `git fetch` prefix.
+export function grantsGitFetch(tools: readonly string[]): boolean {
+  return tools.some((t) => t === 'Bash' || t === 'Bash(git:*)' || t.startsWith('Bash(git fetch'));
+}
+
 /// What a reader's run (`FlowRun.readsOnly`) may do with a call that comes
 /// to the check: a shell line only when it reads inside its folders, and a
 /// file edit only inside its own files folder.
-export function readerAllows(tool: string, input: unknown, projectPath: string, roots: string[], ownDir: string | null): boolean {
-  if (tool === 'Bash') return readsOnlyWithin('Bash', input, projectPath, roots);
+export function readerAllows(tool: string, input: unknown, projectPath: string, roots: string[], ownDir: string | null, opts?: ReadOptions): boolean {
+  if (tool === 'Bash') return readsOnlyWithin('Bash', input, projectPath, roots, opts);
   return !!ownDir && writesOnlyIn(tool, input, ownDir);
 }

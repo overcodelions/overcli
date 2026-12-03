@@ -249,6 +249,10 @@ export interface OutboundScrub {
   /// tool, shared/org/ephemeral.ts): personal data is scrubbed out of it
   /// too (`redactPersonalData`), whatever `enabled` says.
   personal?(ctx: OutboundContext): boolean;
+  /// The most lines of code one message or source file may carry to people
+  /// (`OrgPolicy.slackCodeLines`); past it, the code is kept out
+  /// (`withholdCode`). 0 or absent: no limit.
+  codeLines?(): number;
 }
 
 /// Where a message is going and who it is from, as far as its payload says.
@@ -284,10 +288,12 @@ export function scrubOutboundText<T>(value: T, method?: string): T {
   if (!outbound) return value;
   const secrets = outbound.enabled();
   const personal = (method === 'chat.update' && personalPosts.has(postKey(value) ?? '')) || isPersonal(contextOf(value));
-  if (!secrets && !personal) return value;
+  const codeLines = codeLimit();
+  if (!secrets && !personal && !codeLines) return value;
   const clean = (t: string) => {
     const once = secrets ? scrubOutbound(t) : t;
-    return personal ? redactPersonalData(once).text : once;
+    const twice = personal ? redactPersonalData(once).text : once;
+    return codeLines ? withholdCode(twice, codeLines).text : twice;
   };
   const walk = (v: unknown, key?: string): unknown => {
     if (typeof v === 'string') return key === 'text' ? clean(v) : v;
@@ -302,7 +308,15 @@ export function scrubOutboundText<T>(value: T, method?: string): T {
 /// as it is otherwise. Binary files (images, office documents) pass through.
 const TEXT_FILE = /\.(md|markdown|txt|csv|tsv|json|ya?ml|log|html?|xml|sql|sh|env|ini|toml|js|ts|py)$/i;
 export function scrubOutboundFile(filename: string, bytes: Buffer, ctx: OutboundContext = {}): Buffer {
-  if (!outbound || !TEXT_FILE.test(filename)) return bytes;
+  if (!outbound) return bytes;
+  // A source file longer than the org lets one message carry: its code stays
+  // out of Slack, as a message's would.
+  const codeLines = codeLimit();
+  if (codeLines && CODE_FILE.test(filename)) {
+    const lines = countLines(bytes.toString('utf8'));
+    if (lines > codeLines) return Buffer.from(withheldNote(lines), 'utf8');
+  }
+  if (!TEXT_FILE.test(filename)) return bytes;
   const secrets = outbound.enabled();
   const personal = isPersonal(ctx);
   if (!secrets && !personal) return bytes;
@@ -310,6 +324,44 @@ export function scrubOutboundFile(filename: string, bytes: Buffer, ctx: Outbound
   const once = secrets ? scrubOutbound(text) : text;
   const clean = personal ? redactPersonalData(once).text : once;
   return clean === text ? bytes : Buffer.from(clean, 'utf8');
+}
+
+// ---- code ------------------------------------------------------------------
+
+/// Source files, as their names say. Not `.diff`: a run's changes go to the
+/// people who may see them (an approval's thread, its manager's DM).
+const CODE_FILE = /\.(js|jsx|mjs|cjs|ts|tsx|py|go|java|kt|kts|rb|rs|c|cc|cpp|h|hpp|cs|php|swift|scala|sql|sh|bash|vue|svelte|tf)$/i;
+
+function codeLimit(): number {
+  try {
+    const n = outbound?.codeLines?.() ?? 0;
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function countLines(text: string): number {
+  if (!text) return 0;
+  return text.replace(/\n$/, '').split('\n').length;
+}
+
+function withheldNote(lines: number): string {
+  return `[${lines} lines of code kept out of Slack by the org's rules. The full answer is in the console.]`;
+}
+
+/// `text` with its fenced code blocks emptied when, together, they run past
+/// `limit` lines: each block keeps its fence and says how much it held.
+/// Prose stays. Under the limit, unchanged. Counts only fenced code: code
+/// pasted without fences reads as prose here, and the ground rules and
+/// audiences are what stand behind this.
+export function withholdCode(text: string, limit: number): { text: string; withheld: number } {
+  if (!text || limit <= 0 || !text.includes('```')) return { text, withheld: 0 };
+  const FENCE = /```([^\n`]*)\n([\s\S]*?)```/g;
+  let total = 0;
+  for (const m of text.matchAll(FENCE)) total += countLines(m[2]);
+  if (total <= limit) return { text, withheld: 0 };
+  return { text: text.replace(FENCE, (_m, lang: string, body: string) => `\`\`\`${lang}\n${withheldNote(countLines(body))}\n\`\`\``), withheld: total };
 }
 
 /// Messages posted as an ephemeral worker's, by channel and ts, so an edit
