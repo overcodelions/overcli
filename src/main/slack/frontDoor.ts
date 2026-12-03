@@ -2014,7 +2014,7 @@ export class FrontDoor {
           // The answer takes the card's place: the card's message is edited
           // into it. Taking the card down and posting below it made the
           // thread jump, with Slack's "message deleted" showing in between.
-          await deliverText(this.intoCard(liveTs, req.channel, drop), req.channel, root, worker.name, res.reply, `${slug(text)}.md`, worker.id, as);
+          await deliverText(this.intoCard(liveTs, req.channel, drop), req.channel, root, worker.name, res.reply, `${slug(text)}.md`, worker.id, as, false, text);
         }
         await this.notify(req.channel, root, worker.name, res.reply);
         await this.offer(req.channel, root, worker.name, res.choices);
@@ -2078,7 +2078,7 @@ export class FrontDoor {
           if (gone) delete gone.done;
           return this.hand(req, key, caller, worker, text, files, '', true);
         }
-        await deliverText(this.io(), req.channel, root, worker.name, res.reply, `${slug(text)}.md`, worker.id, { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) });
+        await deliverText(this.io(), req.channel, root, worker.name, res.reply, `${slug(text)}.md`, worker.id, { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) }, false, text);
         await this.notify(req.channel, root, worker.name, res.reply);
       })
       .catch((err: unknown) => this.deps.log(`Front door: ${worker.name}'s answer could not be posted: ${String(err)}`))
@@ -2435,8 +2435,8 @@ export class FrontDoor {
           delete thread.done;
           this.save();
         }
-        // With a footer to hang it on, a written-up document also opens from
-        // there, in a pop-up; it is attached either way (deliverText).
+        // With a footer to hang it on, a written-up document opens from there,
+        // in a pop-up; it isn't attached unless asked for (deliverText).
         const footer = !!(this.deps.slack.openView && this.deps.slack.postTs);
         const held = await deliverText(this.io(), f.channel, f.threadTs, f.workerName, res.reply, `${slug(f.workerName)}-answer.md`, f.workerId, { name: f.workerName, ...(f.avatarUrl ? { iconUrl: f.avatarUrl } : {}) }, footer);
         // "Writing it up…" has nothing left to say once the answer is under it.

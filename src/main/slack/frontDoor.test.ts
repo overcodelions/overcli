@@ -491,10 +491,10 @@ describe('the front door', () => {
     expect(flat(footer.blocks)).toMatch(/^Worked out in \d+ min · 1 step · 1 source/);
     expect(h.posts.at(-1)).toContain('[as Vantage] Worked out in');
     expect(JSON.stringify(footer.blocks)).toContain('"value":"orch-t"');
-    // The write-up opens from the footer, and is attached too, for whoever
-    // can't press a button; the answer names it, never its server path.
-    expect(h.uploads).toEqual(['sender.md']);
-    expect(h.posts.find((x) => x.includes('It moved'))).toContain('sender.md (attached)');
+    // The write-up opens from the footer and isn't attached unless asked for;
+    // the answer is just the answer, without the line pointing at it.
+    expect(h.uploads).toEqual([]);
+    expect(h.posts.find((x) => x.includes('It moved'))).not.toContain('sender.md');
     expect(h.posts.find((x) => x.includes('It moved'))).not.toContain('/data/worker-files');
     const writeUp = (footer.blocks[1] as { elements: Array<{ action_id: string; value: string }> }).elements[1];
     expect(writeUp.action_id).toBe(`${DOOR_WRITEUP_ACTION}_0`);
