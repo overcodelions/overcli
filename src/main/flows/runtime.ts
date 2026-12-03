@@ -498,6 +498,12 @@ export class FlowRuntimeImpl {
   /// summing them is what makes `FlowRun.costUSD` a whole-run figure rather
   /// than one participant's. Dropped with the run's conversation routing.
   private lastConvCostUSD = new Map<UUID, number>();
+  /// The model each conversation was last sent to, so `accrueRunCost` can say
+  /// which model the dollars went on (`FlowRun.costByModel`).
+  private convModel = new Map<UUID, string>();
+  private noteConvModel(convId: UUID, backend: string, model: string | undefined): void {
+    this.convModel.set(convId, model || backend);
+  }
   /// Completion can await an asynchronous cumulative diff. Keep duplicate
   /// terminal events from finalizing the same step twice while it is pending.
   private completingSteps = new Set<string>();
@@ -1640,6 +1646,7 @@ export class FlowRuntimeImpl {
       for (const convId of Object.values(victim.conversationIds)) {
         this.convIdToRun.delete(convId);
         this.lastConvCostUSD.delete(convId);
+        this.convModel.delete(convId);
       }
       this.stepBuffers.delete(victim.id);
       this.diffSnapshots.delete(victim.id);
@@ -2329,6 +2336,7 @@ export class FlowRuntimeImpl {
       });
     });
 
+    this.noteConvModel(convId, participant.backend, effectiveParticipantModel(run, prior.participantId));
     const sendResult = this.runner.send({
       conversationId: convId,
       prompt: finalizePrompt,
@@ -2695,6 +2703,7 @@ export class FlowRuntimeImpl {
       this.dropPrewarmed(convId);
       this.convIdToRun.delete(convId);
       this.lastConvCostUSD.delete(convId);
+      this.convModel.delete(convId);
     }
     this.stepBuffers.delete(args.runId);
     this.diffSnapshots.delete(args.runId);
@@ -2781,6 +2790,10 @@ export class FlowRuntimeImpl {
       }
       run.costUSD = (run.costUSD ?? 0) + delta;
       run.costByDay = addCostToDay(run.costByDay, Date.now(), delta);
+      // And by the model it went on: Reports splits spend by model. Cost
+      // from before models were kept stays out of the split.
+      const model = this.convModel.get(convId);
+      if (model) run.costByModel = { ...(run.costByModel ?? {}), [model]: (run.costByModel?.[model] ?? 0) + delta };
     }
     this.enforceCostCeiling(run);
   }
@@ -3356,6 +3369,7 @@ export class FlowRuntimeImpl {
     prompt: string;
     displayText: string;
   }): ReturnType<RunnerManager['send']> {
+    this.noteConvModel(args.convId, args.backend, args.model);
     return this.runner.send({
       conversationId: args.convId,
       prompt: args.prompt,
@@ -3693,6 +3707,7 @@ export class FlowRuntimeImpl {
         resolve();
       });
     });
+    this.noteConvModel(convId, participant.backend, effectiveParticipantModel(run, participantId));
     const sent = this.runner.send({
       conversationId: convId,
       prompt: args.text,
@@ -3886,6 +3901,7 @@ export class FlowRuntimeImpl {
     const attachments = step.inputs.includes(FLOW_USER_PROMPT_REF)
       ? this.pendingAttachments.get(runId)
       : undefined;
+    this.noteConvModel(convId, stepModel.backend, stepModel.model);
     const sendResult = this.runner.send({
       conversationId: convId,
       prompt,
@@ -4525,6 +4541,7 @@ export class FlowRuntimeImpl {
     // Usage and cost stay — they belong to this attempt either way.
     if (buf) buf.assistantText = '';
 
+    this.noteConvModel(convId, stepModel.backend, stepModel.model);
     const sendResult = this.runner.send({
       conversationId: convId,
       prompt: missingOutputReaskPrompt(

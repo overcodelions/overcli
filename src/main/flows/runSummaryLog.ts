@@ -12,6 +12,7 @@
 //   - lazy compaction on first read: if the file is > 1 MB or carries
 //     more lines than unique ids × 2, rewrite it deduped
 
+import type { DatedRunCost } from '../../shared/org/spendView';
 import fs from 'node:fs';
 import path from 'node:path';
 import { host } from '../host';
@@ -56,6 +57,8 @@ export interface RunSummary {
   /// window counts only what was spent inside it. Absent on lines written
   /// before this field existed: those count whole, on `terminalAt`.
   costByDay?: CostByDay;
+  /// `costUSD` by model (`FlowRun.costByModel`). Absent before it was kept.
+  costByModel?: Record<string, number>;
 }
 
 const COMPACT_BYTES = 1024 * 1024;
@@ -143,6 +146,7 @@ export function summarizeRun(run: FlowRun): RunSummary | null {
     ...(run.createdAt ? { createdAt: run.createdAt } : {}),
     pullRequestsOpened: openedBy(run),
     ...(run.costByDay && Object.keys(run.costByDay).length ? { costByDay: { ...run.costByDay } } : {}),
+    ...(run.costByModel && Object.keys(run.costByModel).length ? { costByModel: { ...run.costByModel } } : {}),
   };
 }
 
@@ -235,11 +239,39 @@ export function workerRunCostsSince(sinceMs: number): Array<{ id: string; worker
 }
 
 /// Each worker run's cost and when it was spent, in [fromMs, toMs): the
-/// spend-by-day chart. A run that spent on several days gives one row a day.
-export function workerRunCostsBetween(fromMs: number, toMs: number): Array<{ id: string; workerId: string; costUSD: number; at: number; parentOrchestrationId?: string }> {
-  return loadRunSummaries().flatMap((s) =>
-    s.workerId ? chargedBetween(s, fromMs, toMs).map((c) => ({ id: s.id, workerId: s.workerId!, costUSD: c.costUSD, at: c.at, ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}) })) : [],
-  ).concat(workerTurnCostsBetween(fromMs, toMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, costUSD: t.costUSD, at: t.at })));
+/// spend report. A run that spent on several days gives one row a day. Each
+/// row says what it was (the flow, or the turn's kind) and its cost by model
+/// where that was kept, scaled to the row.
+export function workerRunCostsBetween(fromMs: number, toMs: number): DatedRunCost[] {
+  return loadRunSummaries().flatMap((s): DatedRunCost[] => {
+    if (!s.workerId) return [];
+    const kept = s.costByModel ? Object.values(s.costByModel).reduce((n, v) => n + v, 0) : 0;
+    return chargedBetween(s, fromMs, toMs).map((c) => ({
+      id: s.id,
+      workerId: s.workerId!,
+      costUSD: c.costUSD,
+      at: c.at,
+      kind: 'run' as const,
+      name: s.flowName,
+      ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}),
+      ...(kept > 0 ? { models: modelShares(s.costByModel!, kept, c.costUSD) } : {}),
+    }));
+  }).concat(workerTurnCostsBetween(fromMs, toMs).map((t): DatedRunCost => ({
+    id: `turn:${t.id}`,
+    workerId: t.workerId!,
+    costUSD: t.costUSD,
+    at: t.at,
+    kind: 'turn' as const,
+    name: t.kind,
+    ...(t.model || t.backend ? { models: { [t.model || t.backend]: t.costUSD } } : {}),
+  })));
+}
+
+/// A row's cost split the way its run's kept cost by model splits.
+function modelShares(byModel: Record<string, number>, kept: number, rowUSD: number): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [m, v] of Object.entries(byModel)) if (v > 0) out[m] = (v / kept) * rowUSD;
+  return out;
 }
 
 /// One worker's spend in [fromMs, toMs), itemised: every run line charged
@@ -263,6 +295,8 @@ export interface WorkerSpendItem {
   model?: string;
 }
 
+/// Every row, biggest first: the totals need them all. What leaves the
+/// server is cut to the biggest (`OrgService.workerSpend`).
 export function workerSpendItems(workerId: string, fromMs: number, toMs = Infinity): WorkerSpendItem[] {
   const runs: WorkerSpendItem[] = loadRunSummaries().flatMap((s) => {
     if (s.workerId !== workerId) return [];

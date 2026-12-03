@@ -13,7 +13,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import type { OrgService } from '../main/org/orgService';
+import { WORKER_SPEND_ROWS, WORKER_SPEND_ROWS_MAX, type OrgService } from '../main/org/orgService';
 import type { AccessService } from '../main/org/accessService';
 import { parseAudience, type Audience, type OrgCaller } from '../shared/org/policy';
 import { SERVER_TOOL } from '../shared/org/roleTools';
@@ -528,20 +528,23 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
     'worker_spend',
     {
       description:
-        "What a worker's spend is made of, for its manager or an admin: every run charged to it this month (or from `from`), biggest first, " +
+        "What a worker's spend is made of, for its manager or an admin: the runs charged to it this month (or from `from`), biggest first, " +
         'with its whole cost beside what was charged to the window, when it started and ended, and the days it spent on; and each planning, ' +
-        'desk or Slack turn outside a run. Includes runs whose records are gone, by flow name. Use it when a worker\'s spend jumps or it hits its budget.',
+        'desk or Slack turn outside a run. Includes runs whose records are gone, by flow name. Returns the biggest `limit` rows (default ' +
+        `${WORKER_SPEND_ROWS}); \`omitted\` gives how many more there were and their cost, and the totals count every row. ` +
+        'Use it when a worker\'s spend jumps or it hits its budget.',
       inputSchema: {
         worker: z.string().describe('Worker name or id.'),
         from: z.string().optional().describe('ISO date or time, e.g. 2026-11-01. Default: the 1st of this month.'),
         to: z.string().optional().describe('ISO date or time, exclusive.'),
+        limit: z.number().int().min(1).max(WORKER_SPEND_ROWS_MAX).optional().describe(`Rows to return, biggest first. Default ${WORKER_SPEND_ROWS}, at most ${WORKER_SPEND_ROWS_MAX}.`),
       },
     },
-    async ({ worker, from, to }) => {
+    async ({ worker, from, to, limit }) => {
       const f = from ? Date.parse(from) : NaN;
       const t = to ? Date.parse(to) : NaN;
       if ((from && !Number.isFinite(f)) || (to && !Number.isFinite(t))) return failure('from and to should be dates, like 2026-11-01.');
-      return out(org.workerSpend(caller, worker, { ...(from ? { from: f } : {}), ...(to ? { to: t } : {}) }));
+      return out(org.workerSpend(caller, worker, { ...(from ? { from: f } : {}), ...(to ? { to: t } : {}), ...(limit ? { limit } : {}) }));
     },
   );
 

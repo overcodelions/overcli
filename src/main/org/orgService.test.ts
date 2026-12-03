@@ -6,7 +6,7 @@ import type { FlowRun } from '../../shared/flows/schema';
 import type { Worker } from '../../shared/flows/worker';
 import type { Team, TeamTask } from '../../shared/flows/team';
 import { DEFAULT_ORG_POLICY, type OrgCaller, type OrgPolicy } from '../../shared/org/policy';
-import { OrgService, type PendingHire } from './orgService';
+import { OrgService, spendModelLabel, type PendingHire } from './orgService';
 import { portraitOf } from '../../shared/flows/avatars';
 import type { DraftedHire } from './hireDraft';
 
@@ -1530,6 +1530,18 @@ describe('spend by day', () => {
     expect(h.svc.spendDaysView(boss, { ...range, all: true, workerId: 'c' })).toMatchObject({ ok: true, totalUSD: 5 });
   });
 
+  it('compares with the days before, and splits the range', () => {
+    const h = setUp();
+    const deps = (h.svc as unknown as { deps: { workers: { runCostsBetween: (a: number, b: number) => unknown[] } } }).deps.workers;
+    const inRange = deps.runCostsBetween(0, 0);
+    deps.runCostsBetween = (fromMs) => (fromMs < Date.parse('2026-11-01T00:00:00Z') ? [{ workerId: 'a', costUSD: 4, at: Date.parse('2026-10-30T12:00:00Z') }] : inRange);
+    const view = h.svc.spendDaysView(boss, { ...range, all: true });
+    if (!view.ok) throw new Error(view.error);
+    expect(view.previous).toEqual({ from: '2026-10-29', to: '2026-10-31', totalUSD: 4 });
+    expect(view.breakdown.byWorker.map((w) => [w.workerId, w.spentUSD])).toEqual([['c', 5], ['a', 2]]);
+    expect(view.breakdown.byModel).toEqual([{ key: '', costUSD: 7, count: 2, label: 'Model not recorded' }]);
+  });
+
   it('won’t show a worker that isn’t theirs, or a bad range', () => {
     const h = setUp();
     expect(h.svc.spendDaysView(pat, { ...range, workerId: 'c' }).ok).toBe(false);
@@ -1844,5 +1856,16 @@ describe('telling a running run something, and stopping it', () => {
     expect(svc.stopRun(kim, 'r1' as never)).toMatchObject({ ok: false });
     expect(svc.stopRun(pat, 'r1' as never)).toMatchObject({ ok: true });
     expect(stopped).toEqual(['r1']);
+  });
+});
+
+describe('spendModelLabel', () => {
+  it('names models as the pickers do, and a backend’s default by the backend', () => {
+    expect(spendModelLabel('ergo-1.0')).toBe('Amazon Ergo 1.0 (Codex, Bedrock)');
+    expect(spendModelLabel('claude-opus-4-7')).toBe('Claude Opus 4.7');
+    expect(spendModelLabel('opus')).toBe('Claude Opus');
+    expect(spendModelLabel('gpt-5.5')).toBe('GPT-5.5 (Codex)');
+    expect(spendModelLabel('claude')).toBe('Claude, its default model');
+    expect(spendModelLabel('')).toBe('Model not recorded');
   });
 });

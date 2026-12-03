@@ -207,4 +207,11 @@ describe('spend by the day it was spent', () => {
     expect(items.map((i) => [i.id, i.chargedUSD, i.totalUSD])).toEqual([['b', 10, 50], ['a', 2, 2]]);
     expect(items[0].days).toEqual([{ day: '2026-12-02', costUSD: 10 }]);
   });
+
+  it('splits each day of a run by the models its cost went on', async () => {
+    const store = await freshStore();
+    store.appendRunSummary(makeRun({ id: 'm', workerId: 'w1', flowSnapshot: { name: 'Triage' }, costUSD: 4, costByDay: { '2026-12-02': 4 }, costByModel: { 'ergo-1.0': 1, 'claude-opus-4-7': 3 } } as unknown as Partial<FlowRun>));
+    const rows = store.workerRunCostsBetween(dec1, Infinity).filter((r) => r.id === 'm');
+    expect(rows).toMatchObject([{ kind: 'run', name: 'Triage', costUSD: 4, models: { 'ergo-1.0': 1, 'claude-opus-4-7': 3 } }]);
+  });
 });

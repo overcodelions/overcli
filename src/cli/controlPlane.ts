@@ -1477,7 +1477,8 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
       handle: (c, _b, [id], url) => {
         const from = Date.parse(url.searchParams.get('from') ?? '');
         const to = Date.parse(url.searchParams.get('to') ?? '');
-        return org.workerSpend(c, decodeURIComponent(id), { ...(Number.isFinite(from) ? { from } : {}), ...(Number.isFinite(to) ? { to } : {}) });
+        const limit = Number(url.searchParams.get('limit') ?? '');
+        return org.workerSpend(c, decodeURIComponent(id), { ...(Number.isFinite(from) ? { from } : {}), ...(Number.isFinite(to) ? { to } : {}), ...(limit > 0 ? { limit } : {}) });
       },
     },
     {

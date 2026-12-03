@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_ORG_POLICY, otherPeopleLimit, otherPeopleLimitFor, parseOrgPolicy } from './policy';
-import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, useOfOthers, usersByWorker, spendByDay, spendDayWindow } from './spendView';
+import { type DatedRunCost, limitState, managerBudgets, paceFor, personSpendOn, runTracer, useOfOthers, usersByWorker, spendBreakdown, spendByDay, spendDayWindow } from './spendView';
 
 describe('who a worker’s month went on', () => {
   const asks = [
@@ -229,5 +229,30 @@ describe('spendByDay', () => {
     expect(spendDayWindow('2026-02-30', '2026-03-01', 0)).toBeNull();
     expect(spendDayWindow('2024-01-01', '2026-01-01', 0)).toBeNull();
     expect(spendDayWindow('2026-11-01', '2026-11-01', -60)).toEqual({ fromMs: at('2026-10-31T23:00:00Z'), toMs: at('2026-11-01T23:00:00Z'), days: 1 });
+  });
+});
+
+describe('spendBreakdown', () => {
+  const trace = runTracer([{ workerId: 'w1', orchestrationId: 'o1', by: 'Riley', slackUserId: 'U0ACMERILEY', via: 'slack' }], []);
+  const rows: DatedRunCost[] = [
+    // One run spending on two days.
+    { id: 'r1', workerId: 'w1', costUSD: 3, at: 1, kind: 'run', name: 'Triage', parentOrchestrationId: 'o1', models: { 'ergo-1.0': 3 } },
+    { id: 'r1', workerId: 'w1', costUSD: 1, at: 2, kind: 'run', name: 'Triage', parentOrchestrationId: 'o1', models: { 'ergo-1.0': 1 } },
+    { id: 'r2', workerId: 'w2', costUSD: 5, at: 3, kind: 'run', name: 'Release notes' },
+    { id: 'turn:t1', workerId: 'w1', costUSD: 0.5, at: 4, kind: 'turn', name: 'slack', parentOrchestrationId: 'o1', models: { 'claude-opus-4-7': 0.5 } },
+  ];
+
+  it('counts a run spread over days once, and turns apart', () => {
+    const b = spendBreakdown(rows, trace);
+    expect(b).toMatchObject({ totalUSD: 9.5, runs: 2, turns: 1, runsUSD: 9, turnsUSD: 0.5 });
+    expect(b.topRuns.map((r) => [r.id, r.costUSD, r.by])).toEqual([['r2', 5, undefined], ['r1', 4, 'Riley']]);
+    expect(b.byWorker.find((w) => w.workerId === 'w1')).toMatchObject({ spentUSD: 4.5, runs: 1, turns: 1, users: [{ by: 'Riley', spentUSD: 4.5 }] });
+  });
+
+  it('splits by model, process and person', () => {
+    const b = spendBreakdown(rows, trace);
+    expect(b.byModel.map((m) => [m.key, m.costUSD])).toEqual([['', 5], ['ergo-1.0', 4], ['claude-opus-4-7', 0.5]]);
+    expect(b.byFlow.map((f) => [f.key, f.costUSD, f.count])).toEqual([['Release notes', 5, 1], ['Triage', 4, 1]]);
+    expect(b.byPerson.map((p) => [p.key, p.costUSD])).toEqual([['', 5], ['Riley', 4.5]]);
   });
 });

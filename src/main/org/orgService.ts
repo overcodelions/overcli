@@ -13,7 +13,7 @@ import type { CheckTrial } from './repoSetup';
 import { collectKnownSecretValues, redactSecrets, scrubOutbound } from '../secretScrub';
 import type { LoginResult } from './toolLogin';
 import { draftPrompt, generalize, readDraft, readShape, readToolCall, setupPrompt } from './watchSetup';
-import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
+import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendBreakdown, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendBreakdown, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
 import { randomUUID } from 'node:crypto';
 import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
@@ -2439,6 +2439,10 @@ export class OrgService {
     bySource: Partial<Record<SpendSource, number>>;
     days: SpendDay[];
     workers: Array<{ id: UUID; name: string }>;
+    /// The range split by worker, model, process, person and run.
+    breakdown: SpendBreakdown & { byModel: Array<SpendBreakdown['byModel'][number] & { label: string }> };
+    /// The same number of days just before, for comparison.
+    previous: { from: string; to: string; totalUSD: number };
   }> {
     const win = spendDayWindow(opts.from, opts.to, opts.tzOffsetMin);
     if (!win) return { ok: false, error: 'Pick a start and end date, the start first, at most a year apart.' };
@@ -2449,7 +2453,12 @@ export class OrgService {
     const ids = new Set(opts.workerId ? [opts.workerId] : shown.map((w) => w.id));
     const { asks, teamRuns } = this.spendTrace();
     const trace = runTracer(asks, teamRuns);
-    const days = spendByDay(read(win.fromMs, win.toMs).filter((r) => ids.has(r.workerId)), opts.from, opts.to, opts.tzOffsetMin, (r) => trace(r).source);
+    const rows = read(win.fromMs, win.toMs).filter((r) => ids.has(r.workerId));
+    const days = spendByDay(rows, opts.from, opts.to, opts.tzOffsetMin, (r) => trace(r).source);
+    const split = spendBreakdown(rows, trace);
+    const span = win.toMs - win.fromMs;
+    const before = read(win.fromMs - span, win.fromMs).filter((r) => ids.has(r.workerId));
+    const ymdOf = (ms: number) => new Date(ms - opts.tzOffsetMin * 60_000).toISOString().slice(0, 10);
     const bySource: Partial<Record<SpendSource, number>> = {};
     for (const d of days) for (const x of d.bySource) bySource[x.source] = (bySource[x.source] ?? 0) + x.costUSD;
     return {
@@ -2461,6 +2470,8 @@ export class OrgService {
       bySource,
       days,
       workers: shown.map((w) => ({ id: w.id, name: w.name })).sort((a, b) => a.name.localeCompare(b.name)),
+      breakdown: { ...split, byModel: split.byModel.map((m) => ({ ...m, label: spendModelLabel(m.key) })) },
+      previous: { from: ymdOf(win.fromMs - span), to: ymdOf(win.fromMs - 1), totalUSD: before.reduce((n, r) => n + r.costUSD, 0) },
     };
   }
 
@@ -2469,8 +2480,10 @@ export class OrgService {
   /// when it started and ended and the days it spent on, and each turn
   /// outside a run, biggest first. For the worker's manager and admins, the
   /// same people its spend page shows it to. A run whose record has been
-  /// evicted still appears, by its flow's name.
-  workerSpend(caller: OrgCaller, idOrName: string, opts: { from?: number; to?: number } = {}): Result<{
+  /// evicted still appears, by its flow's name. Only the biggest `limit`
+  /// rows (50 unless asked, at most 500) come back; `omitted` says how many
+  /// more there were and what they came to. The totals count every row.
+  workerSpend(caller: OrgCaller, idOrName: string, opts: { from?: number; to?: number; limit?: number } = {}): Result<{
     worker: string;
     from: number;
     to?: number;
@@ -2480,6 +2493,7 @@ export class OrgService {
     runsUSD: number;
     turnsUSD: number;
     items: Array<WorkerSpendItem & { title?: string; state?: string }>;
+    omitted?: { count: number; chargedUSD: number };
   }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
@@ -2489,12 +2503,16 @@ export class OrgService {
     if (!items) return { ok: false, error: 'Itemised spend is not available on this server.' };
     const d = new Date(this.now());
     const from = opts.from ?? new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+    const all = items(w.id, from, opts.to);
+    const sum = (k: 'run' | 'turn') => all.filter((r) => r.kind === k).reduce((n, r) => n + r.chargedUSD, 0);
+    // Biggest first (as `spendItems` sorts them), so the cut keeps what matters.
+    const limit = Math.min(WORKER_SPEND_ROWS_MAX, Math.max(1, Math.floor(opts.limit ?? WORKER_SPEND_ROWS)));
+    const rest = all.slice(limit);
     const live = new Map(this.deps.runs.listRuns().map((r) => [r.id, r]));
-    const rows = items(w.id, from, opts.to).map((it) => {
+    const rows = all.slice(0, limit).map((it) => {
       const run = it.kind === 'run' ? live.get(it.id) : undefined;
       return run ? { ...it, title: flowRunTitle(run), state: run.state.kind } : it;
     });
-    const sum = (k: 'run' | 'turn') => rows.filter((r) => r.kind === k).reduce((n, r) => n + r.chargedUSD, 0);
     return {
       ok: true,
       worker: w.name,
@@ -2506,6 +2524,7 @@ export class OrgService {
       runsUSD: sum('run'),
       turnsUSD: sum('turn'),
       items: rows,
+      ...(rest.length ? { omitted: { count: rest.length, chargedUSD: rest.reduce((n, r) => n + r.chargedUSD, 0) } } : {}),
     };
   }
 
@@ -10877,4 +10896,22 @@ function planningOf(w: Worker, healthy: Backend[] | undefined, codexBedrock: boo
         .filter((b) => here.has(b))
         .flatMap((b) => PREMIUM_MODELS[b].filter((id) => offered(b, id)).map((id) => ({ backend: b as Backend, id, tier: modelSpeed(id), label: friendlyModelLabel(b, id) })));
   return { planning: { backend, model: w.heartbeatModel, choices } };
+}
+
+/// Rows a worker's itemised spend returns unless asked for more, and the most it will.
+export const WORKER_SPEND_ROWS = 50;
+export const WORKER_SPEND_ROWS_MAX = 500;
+
+const SPEND_BACKENDS: Record<string, string> = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot', ollama: 'Ollama' };
+
+/// A model as Reports names it: its id as pickers show it, a backend's
+/// default by the backend, and cost from before models were kept as such.
+export function spendModelLabel(key: string): string {
+  if (!key) return 'Model not recorded';
+  if (SPEND_BACKENDS[key]) return `${SPEND_BACKENDS[key]}, its default model`;
+  const backend = /^(claude-|opus|sonnet|haiku|fable)/i.test(key) ? 'claude'
+    : /^gemini-/i.test(key) ? 'gemini'
+    : /^(gpt-|ergo-|o\d|codex)/i.test(key) ? 'codex'
+    : 'ollama';
+  return friendlyModelLabel(backend, /^claude-/i.test(key) || backend !== 'claude' ? key : `claude-${key}`);
 }

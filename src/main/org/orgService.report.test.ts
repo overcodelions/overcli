@@ -280,3 +280,53 @@ describe('OrgService.report', () => {
     expect(res.report.byWorker.every((r) => r.daily.length === 1)).toBe(true);
   });
 });
+
+describe('OrgService.workerSpend', () => {
+  it('returns the biggest rows, says what it left out, and totals every row', () => {
+    const roster = [worker('ana', { manager: { name: 'Pat', slackUserId: PAT } })];
+    // 60 runs and 5 turns, a cent apart: more than one page.
+    const items = [
+      ...Array.from({ length: 60 }, (_, i) => ({ kind: 'run' as const, id: `r${i}`, name: 'acme-check', chargedUSD: (i + 1) / 100, totalUSD: (i + 1) / 100, endedAt: NOW - i })),
+      ...Array.from({ length: 5 }, (_, i) => ({ kind: 'turn' as const, id: `t${i}`, name: 'planning', chargedUSD: 1, totalUSD: 1, endedAt: NOW - i })),
+    ].sort((a, b) => b.chargedUSD - a.chargedUSD);
+    const deps: OrgServiceDeps = {
+      workers: {
+        roster: () => roster,
+        get: (id) => roster.find((w) => w.id === id) ?? null,
+        save: (w) => ({ ok: true, worker: w }),
+        setEnabled: () => ({ ok: true }),
+        remove: () => ({ ok: true }),
+        runErrand: async () => ({ ok: false, error: 'no' }),
+        journalFor: () => [],
+        spentThisMonth: () => new Map(),
+        spendItems: () => items,
+        workerNames: () => roster.map((w) => w.name),
+      },
+      runs: { listRuns: () => [], getRun: () => null, steerRun: () => ({ ok: true }), resumeRun: () => ({ ok: true }) },
+      rejectRun: () => ({ ok: true }),
+      policy: () => ({ ...DEFAULT_ORG_POLICY }),
+      draft: async () => ({ ok: false, error: 'not in this test' }),
+      saveHire: () => ({ ok: false, error: 'not in this test' }),
+      hires: { list: () => [], save: () => {} },
+      now: () => NOW,
+    };
+    const svc = new OrgService(deps);
+    const runsUSD = (60 * 61) / 2 / 100;
+    const all = svc.workerSpend(pat, 'ana');
+    if (!all.ok) throw new Error(all.error);
+    expect(all.items).toHaveLength(50);
+    expect(all.items[0]).toMatchObject({ kind: 'turn', chargedUSD: 1 });
+    expect(all.runsUSD).toBeCloseTo(runsUSD);
+    expect(all.turnsUSD).toBeCloseTo(5);
+    expect(all.chargedUSD).toBeCloseTo(runsUSD + 5);
+    // The 15 smallest runs, 1 to 15 cents.
+    expect(all.omitted?.count).toBe(15);
+    expect(all.omitted?.chargedUSD).toBeCloseTo((15 * 16) / 2 / 100);
+    const few = svc.workerSpend(pat, 'ana', { limit: 3 });
+    expect(few.ok && few.items.map((r) => r.id)).toEqual(['t0', 't1', 't2']);
+    expect(few.ok && few.omitted?.count).toBe(62);
+    const every = svc.workerSpend(pat, 'ana', { limit: 10_000 });
+    expect(every.ok && every.items).toHaveLength(65);
+    expect(every.ok && every.omitted).toBeUndefined();
+  });
+});
