@@ -1,6 +1,7 @@
 // Build the org control plane over the engines — shared by the app and
 // `overcli serve`, like the Slack bridge, so both enforce one set of rules.
 
+import { noteHealthyBackends } from '../backendsNow';
 import { workerRunCostsBetween, workerRunCostsSince } from '../flows/runSummaryLog';
 import os from 'node:os';
 import { checkoutHealth, discardCheckouts, folderBytes, keptCheckouts, sweepWorktrees, volumeOf } from './worktreeSweep';
@@ -134,6 +135,7 @@ let lastHealthy: Backend[] | undefined;
 function noteHealthy(healthy: Iterable<Backend>): Backend[] {
   const disabled = Store.load().settings.disabledBackends ?? {};
   lastHealthy = [...healthy].filter((b) => disabled[b] !== true);
+  noteHealthyBackends(lastHealthy);
   return [...healthy];
 }
 

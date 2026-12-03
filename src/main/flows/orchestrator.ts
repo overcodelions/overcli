@@ -16,6 +16,7 @@
 // it persists across restarts and remembers the producer turn so "why did I
 // launch these" stays answerable.
 
+import { orgTierModelsFor, pickWorkerTurn } from '../../shared/flows/tierModels';
 import { codexReachesBedrock, servedByBedrock } from '../backends/ergo';
 import { readsOnlyWithin, writesOnlyIn } from '../permissionPolicy';
 import { workerFilesDir } from './workerFiles';
@@ -404,13 +405,29 @@ export class OrchestratorImpl {
     const healthy = await healthyBackends(settings.backendPaths);
     // Ergo on Codex needs Bedrock, not an OpenAI sign-in (backends/ergo.ts).
     const bedrock = codexReachesBedrock(settings.backendPaths?.codex);
-    const backend = pickDrafterBackend({
+    const isReady = (b: Backend, m: string | undefined) => healthy.has(b) || servedByBedrock(b, m, bedrock);
+    const isEnabled = (b: Backend) => settings.disabledBackends[b] !== true;
+    // A worker's turn: its tier's model here, under the org's limit
+    // (shared/flows/tierModels.ts). Anything else: the backend it asked for.
+    const workerTurn = args.progressWorkerId
+      ? pickWorkerTurn({
+          backend: args.backend,
+          model: args.model,
+          preferredBackend: settings.preferredBackend,
+          isReady,
+          isEnabled,
+          ceiling: workerModelCeiling(args.progressWorkerId),
+          defaults: settings.flowModelDefaults,
+          tiers: orgTierModelsFor(args.progressWorkerId),
+        })
+      : null;
+    const backend = workerTurn?.backend ?? pickDrafterBackend({
       preferred: args.backend ?? settings.preferredBackend,
-      isHealthy: (b: Backend) => healthy.has(b) || servedByBedrock(b, args.model, bedrock),
-      isEnabled: (b: Backend) => settings.disabledBackends[b] !== true,
+      isHealthy: (b: Backend) => isReady(b, args.model),
+      isEnabled,
     });
     if (backend && args.backend && backend !== args.backend) {
-      log('warn', 'flows', `${args.backend} isn't available here, so this turn runs on ${backend}${args.model ? ` instead of ${args.model}` : ''}.`);
+      log('info', 'flows', `This turn runs on ${backend}${workerTurn ? ` (${workerTurn.model})` : ''} rather than ${args.backend}${args.model ? ` ${args.model}` : ''}: the org's tier model, or ${args.backend} isn't available here.`);
     }
     if (!backend) {
       return {
@@ -432,9 +449,7 @@ export class OrchestratorImpl {
     // A worker's turn with no planning model of its own runs on the fast tier,
     // not the flagship (`resolveWorkerModel`).
     // and never above the org's ceiling for it (`workerModelCeiling`).
-    const model = args.progressWorkerId
-      ? capModel(backend, resolveWorkerModel(backend, args.model, settings.flowModelDefaults), workerModelCeiling(args.progressWorkerId), settings.flowModelDefaults)
-      : resolveProducerModel(backend, args.model, settings.flowModelDefaults);
+    const model = workerTurn ? workerTurn.model : resolveProducerModel(backend, args.model, settings.flowModelDefaults);
     // Run in the project so MCP servers scoped to that repo (and the model's
     // own file tools) resolve; fall back to home if no project path given.
     const cwd = args.projectPath?.trim();

@@ -2,6 +2,7 @@
 // `overcli serve` (cli/engines.ts), so the two hosts cannot drift on how an
 // answer reaches a run or how a rejection settles its batch item.
 
+import { setOrgTierModels } from '../../shared/flows/tierModels';
 import { adminReply, statusReply } from './statusReply';
 import { initialsPicture } from '../../shared/flows/avatars';
 import { log } from '../diagnostics';
@@ -134,6 +135,9 @@ export function createOrgControl(
   setProviderModels(() => loadOrgPolicy().policy.providerModels);
   // Which model each tier means here (Setup → Models), over the machine's own settings.
   setOrgModelDefaults(() => loadOrgPolicy().policy.modelDefaults);
+  // The org's own tiers (Setup → Models): a step or worker turn at a tier set
+  // there runs on its model, from whichever provider (shared/flows/tierModels.ts).
+  setOrgTierModels(() => loadOrgPolicy().policy.tierModels);
   // Each person's own Google Drive. Its client comes from Setup → Secrets
   // (or the environment); its encryption key stays in the secrets store.
   const secrets = engines.secrets;

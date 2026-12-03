@@ -14940,27 +14940,48 @@ export const CONSOLE_JS = String.raw`
 
       // Which model each tier means here, and the most a worker that doesn't
       // write code may run. Over each machine's own Settings → Flows.
-      var md = R.modelDefaults || {}, choices = R.modelChoices || [];
+      // One model per tier, from any provider this server can run. A tier set
+      // here moves every step and worker turn at it onto its model; Auto
+      // leaves each step on the model its flow names.
+      var md = R.modelDefaults || {}, tm = R.tierModels || {}, tierChoices = R.tierChoices || [];
+      var PROVIDER = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot' };
       var TIER_ROWS = [
         ['fast', 'Fast', 'Routing, quick answers, workers’ planning turns, pull request descriptions.'],
         ['standard', 'Standard', 'Mid-weight steps, and reviewing a worker’s work.'],
         ['thinking', 'Thinking', 'Planning, and the reviews that judge it.'],
         ['frontier', 'Frontier', 'Only a step that names it. The most expensive models.']];
+      // Two rows: workers that write code (and runs no worker started), and
+      // everyone else. A worker's Writes code decides which it takes.
       var tierSelects = [];
-      var providerTiers = function (c) {
-        var mine = md[c.backend] || {};
+      var tierRowFor = function (kind) {
+        var row = tm[kind] || {};
         return h('div', { class: 'grid2' }, TIER_ROWS.map(function (t) {
-          var auto = c.auto[t[0]];
-          var autoText = auto ? 'Auto (' + auto + ')' : 'Auto (same as ' + (t[0] === 'frontier' ? 'Thinking' : 'Fast') + ')';
-          var sel = h('select', { 'aria-label': c.backend + ' ' + t[1] }, [h('option', { value: '', text: autoText, selected: !mine[t[0]] })].concat(c.models.map(function (m) {
-            return h('option', { value: m.id, text: (m.label || m.id) + (m.tier !== t[0] ? ' (' + m.tier + ')' : ''), selected: mine[t[0]] === m.id });
+          var mine = row[t[0]];
+          var current = mine ? mine.backend + '|' + mine.model : '';
+          var sel = h('select', { 'aria-label': (kind === 'code' ? 'Coders ' : 'Everyone else ') + t[1] + ' model' }, [h('option', { value: '', text: 'Auto: as each flow names it', selected: !current })].concat(tierChoices.map(function (c) {
+            return h('optgroup', { label: PROVIDER[c.backend] || c.backend }, c.models.map(function (m) {
+              var v = c.backend + '|' + m.id;
+              return h('option', { value: v, text: (m.label || m.id) + (m.tier !== t[0] ? ' (' + m.tier + ')' : ''), selected: v === current });
+            }));
           })));
-          tierSelects.push({ backend: c.backend, tier: t[0], sel: sel });
+          tierSelects.push({ kind: kind, tier: t[0], sel: sel });
           return h('label', { class: 'field' }, h('span', null, t[1], h('span', { class: 'faint', style: 'font-size:12.5px;font-weight:400', text: ' · ' + t[2] })), sel);
         }));
       };
-      var claudeChoice = choices.filter(function (c) { return c.backend === 'claude'; })[0];
-      var otherChoices = choices.filter(function (c) { return c.backend !== 'claude'; });
+      var tierRow = h('div', { class: 'stack', style: 'gap:16px' },
+        h('div', { class: 'stack', style: 'gap:8px' },
+          h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Workers that write code' }),
+          h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'Also every run no worker started, such as a person running a flow from the library.' }),
+          tierRowFor('code')),
+        h('div', { class: 'stack', style: 'gap:8px' },
+          h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Everyone else' }),
+          h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'Workers that only read: research, answers, digests, triage. A worker’s Writes code setting decides which row it takes.' }),
+          tierRowFor('other')));
+      // Per-provider tier models set before this page had one row: still in
+      // force for those providers' Auto, shown so they aren't invisible.
+      var legacy = Object.keys(md).filter(function (b) { return md[b] && Object.keys(md[b]).length; });
+      var clearLegacy = legacy.length ? h('input', { type: 'checkbox' }) : null;
+      var legacyNote = legacy.length ? h('label', { class: 'row', style: 'gap:8px;font-size:13px' }, clearLegacy, h('span', { class: 'faint', text: 'Clear the per-provider tier models set before: ' + legacy.map(function (b) { return (PROVIDER[b] || b) + ' ' + Object.keys(md[b]).map(function (t) { return t + ' ' + md[b][t]; }).join(', '); }).join('; ') + '.' })) : null;
       var preview = R.ceilingPreview;
       var ceil = h('select', { 'aria-label': 'Model limit', style: 'max-width:520px' },
         [['', 'No limit: each step runs the model its flow names'], ['thinking', 'Up to Thinking (no Frontier)'], ['standard', 'Up to Standard'], ['fast', 'Fast only: every step and turn on the fast model']].map(function (o) {
@@ -14972,20 +14993,24 @@ export const CONSOLE_JS = String.raw`
         ceilNote.textContent = !v ? 'Nothing is held back.' : !preview ? '' : preview[v] ? plural(preview[v], 'worker', 'workers') + ' that don’t write code would run a cheaper model somewhere under this limit.' : 'No worker that doesn’t write code runs anything above it now.';
       };
       ceil.onchange = syncCeil; syncCeil();
-      var tiers = ruleSection('Which model does what', 'Each tier’s model on this server. Auto follows the catalog, so newer models arrive by themselves. This applies over each machine’s own Settings → Flows.',
+      var tiers = ruleSection('Which model does what', 'Each tier’s model on this server, from the models it can run. Every step and worker turn at a tier set here runs on its model, whatever its flow names. Auto leaves each step on the model its flow names.',
         h('div', { class: 'stack', style: 'gap:18px' },
-          claudeChoice ? h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Claude' }), providerTiers(claudeChoice)) : null,
-          otherChoices.length ? h('details', null, h('summary', { text: 'Other providers' }), h('div', { class: 'stack', style: 'gap:14px;padding-top:10px' }, otherChoices.map(function (c) {
-            return h('div', { class: 'stack', style: 'gap:8px' }, h('h3', { style: 'margin:0;font-size:15px;font-weight:650;text-transform:capitalize', text: c.backend }), providerTiers(c));
-          }))) : null,
+          tierChoices.length ? tierRow : h('p', { class: 'faint', style: 'margin:0', text: 'No model CLI is signed in on this server yet.' }),
+          legacyNote,
           h('div', { class: 'stack', style: 'gap:8px;padding-top:18px;border-top:1px solid var(--line)' },
             h('h3', { style: 'margin:0;font-size:15px;font-weight:650', text: 'Most expensive model for workers that don’t write code' }),
             h('p', { class: 'hint', style: 'font-size:13px;margin:0', text: 'A research, digest or triage worker’s planning and review steps otherwise run on the Thinking model. Under a limit, a step or turn above it runs at the limit instead. Workers that write code are never limited, and an admin can tick Can use any model on one worker’s Where it works page.' }),
             ceil, ceilNote)),
         function () {
           var out = {};
-          tierSelects.forEach(function (t) { if (t.sel.value) (out[t.backend] = out[t.backend] || {})[t.tier] = t.sel.value; });
-          return { modelDefaults: Object.keys(out).length ? out : null, workerModelCeiling: ceil.value || null };
+          tierSelects.forEach(function (t) {
+            if (!t.sel.value) return;
+            var cut = t.sel.value.indexOf('|');
+            (out[t.kind] = out[t.kind] || {})[t.tier] = { backend: t.sel.value.slice(0, cut), model: t.sel.value.slice(cut + 1) };
+          });
+          var patch = { tierModels: Object.keys(out).length ? out : null, workerModelCeiling: ceil.value || null };
+          if (clearLegacy && clearLegacy.checked) patch.modelDefaults = null;
+          return patch;
         });
 
       var signin = ssoSection(R)[0], servers = fleetSection(R)[0];
