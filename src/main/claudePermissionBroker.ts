@@ -45,9 +45,14 @@ export class ClaudePermissionBroker {
   /// went to another and times out.
   private requestSockets = new Map<string, net.Socket>();
   private handler: Handler;
+  /// A request whose connection closed before it was answered: a Codex
+  /// gate hook that gave up (its wrapper refuses after 540 s), or a helper
+  /// that died. Nothing can answer it any more.
+  private abandoned?: (conversationId: UUID, requestId: string) => void;
 
-  constructor(handler: Handler) {
+  constructor(handler: Handler, abandoned?: (conversationId: UUID, requestId: string) => void) {
     this.handler = handler;
+    this.abandoned = abandoned;
   }
 
   /// Start (if needed) and return this instance's loopback port.
@@ -198,7 +203,12 @@ export class ClaudePermissionBroker {
     });
     sock.on('close', () => {
       if (authed && authed.socket === sock) authed.socket = undefined;
-      for (const [key, s] of this.requestSockets) if (s === sock) this.requestSockets.delete(key);
+      for (const [key, s] of this.requestSockets) {
+        if (s !== sock) continue;
+        this.requestSockets.delete(key);
+        const [conversationId, requestId] = key.split('\n');
+        this.abandoned?.(conversationId as UUID, requestId);
+      }
     });
     sock.on('error', () => {});
   }

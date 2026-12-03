@@ -19,7 +19,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { ruleCovers, splitCommands, words } from './permissionPolicy';
+import { isReadOnlyBashCommand, ruleCovers, splitCommands, words } from './permissionPolicy';
 import type { PermissionMode } from '../shared/types';
 
 export const CODEX_GATE_REQUIREMENTS = '/etc/codex/requirements.toml';
@@ -124,9 +124,53 @@ const DB_CLIENTS = new Set(['psql', 'mysql', 'mariadb', 'sqlite3', 'redis-cli', 
 const ALWAYS_INTERACTIVE = new Set(['ssh', 'telnet', 'nc', 'ncat', 'netcat', 'socat', 'ftp', 'sftp', 'lftp', 'sudo', 'su', 'doas', 'gdb', 'lldb', 'expect', 'script', 'screen', 'tmux']);
 const WRAPPERS = new Set(['env', 'exec', 'nohup', 'time', 'command', 'nice', 'ionice', 'stdbuf', 'timeout', 'setsid', 'unbuffer']);
 
+/// Programs that run what they read on their input as commands, given no
+/// input of their own (a pipe or a `<`): typed-in lines would run unchecked.
+const STDIN_RUNNERS = new Set(['xargs', 'parallel']);
+const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk']);
+/// An awk program that runs commands: `system()`, a pipe to or from one.
+const AWK_RUNS = /\bsystem\s*\(|\|\s*getline|\|&|\b(print|printf)\b[^;}]*\|/;
+/// A shell script that runs what it reads: `read` then `eval`, `source` or a
+/// shell, or the variable it read run as a command (`read x; $x`).
+function shellRunsWhatItReads(script: string): boolean {
+  if (!/\bread\b/.test(script)) return false;
+  if (/\b(eval|source)\b|(^|[\s;|&(])\.\s|\b(ba|z|k|da)?sh\b/.test(script)) return true;
+  const vars = [...script.matchAll(/\bread\s+(?:-[a-zA-Z]+\s+(?:\S+\s+)?)*([A-Za-z_]\w*)/g)].map((m) => m[1]);
+  if (!vars.length) vars.push('REPLY');
+  return vars.some((v) => new RegExp(`(^|[;&|({]|\\bdo|\\bthen|\\belse)\\s*"?\\$\\{?${v}\\b`).test(script));
+}
+const STDIN_PATHS = new Set(['-', '/dev/stdin', '/dev/fd/0', '/proc/self/fd/0', '/dev/tty']);
+
+/// Whether a program would run, as commands, lines it reads from its input
+/// (whose input isn't otherwise given: no pipe into it, no `<`).
+function runsWhatItReads(prog: string, args: string[], operands: string[]): boolean {
+  if (STDIN_RUNNERS.has(prog)) return true;
+  if (AWKS.has(prog)) {
+    const script = operands[0] ?? '';
+    return AWK_RUNS.test(script) && (operands.length <= 1 || operands.slice(1).some((a) => STDIN_PATHS.has(a)));
+  }
+  if (prog === 'perl' || prog === 'ruby') {
+    // `-n`/`-p` loop over input lines; with no file, that is stdin.
+    const loops = args.some((a) => /^-[a-zA-Z]*[np][a-zA-Z]*$/.test(a) && !a.startsWith('--'));
+    const scripts = args.filter((a, i) => i > 0 && /^-[a-zA-Z]*[eE]$/.test(args[i - 1])).length;
+    return loops && operands.length - scripts <= 0;
+  }
+  if (prog === 'sed' || prog === 'gsed') {
+    // GNU sed's `e` runs the pattern space as a command.
+    const script = operands[0] ?? '';
+    return /(^|[;\n}])\s*e(\s|;|$)|s(.)(?:(?!\3).)*\3(?:(?!\3).)*\3[gpiImM0-9]*e/.test(script) && operands.length <= 1;
+  }
+  if (SHELLS.has(prog)) {
+    const at = args.findIndex((a) => a === '-c' || /^-[a-zA-Z]*c$/.test(a));
+    return at >= 0 && shellRunsWhatItReads(args[at + 1] ?? '');
+  }
+  return false;
+}
+
 /// Whether one command (no pipes or `&&`) starts a program that would read
-/// commands from its input.
-function commandOpensInput(command: string): boolean {
+/// commands from its input. `piped`: its input is a pipe from the command
+/// before it, so nothing typed later reaches it.
+function commandOpensInput(command: string, piped = false): boolean {
   let w = words(command);
   // Past assignments and wrappers (`FOO=1 env timeout 5 python3`).
   for (;;) {
@@ -142,6 +186,9 @@ function commandOpensInput(command: string): boolean {
   const readsStdin = args.some((a) => a === '-' || a === '/dev/stdin' || a === '-i' || a === '--interactive' || /^-[a-zA-Z]*i[a-zA-Z]*$/.test(a) && SHELLS.has(prog));
   const operands = args.filter((a) => !a.startsWith('-'));
   if (ALWAYS_INTERACTIVE.has(prog)) return true;
+  if ((prog === 'source' || prog === '.') && args.some((a) => STDIN_PATHS.has(a))) return true;
+  const fed = piped || /(^|[^<])<(?!<)/.test(command.replace(/'[^']*'|"[^"]*"/g, ''));
+  if (!fed && runsWhatItReads(prog, args, operands)) return true;
   if ((prog === 'docker' || prog === 'podman' || prog === 'kubectl' || prog === 'nerdctl') && args.some((a) => /^-[a-zA-Z]*[it][a-zA-Z]*$/.test(a) || a === '--interactive' || a === '--stdin' || a === '--tty')) return true;
   if (SHELLS.has(prog)) return readsStdin || args.includes('-s') || !args.some((a) => a === '-c' || /^-[a-zA-Z]*c$/.test(a)) && operands.length === 0;
   if (INTERPRETERS.test(prog)) return readsStdin || (!args.some((a) => a === '-c' || a === '-e' || a === '--eval' || a === '-p' || a === '--print' || a === '-r') && operands.length === 0);
@@ -152,7 +199,13 @@ function commandOpensInput(command: string): boolean {
 /// Whether a shell line starts anything that would take typed-in commands.
 export function opensInteractiveInput(line: string): boolean {
   const { commands } = splitCommands(line);
-  return [...commands, line].some((c) => commandOpensInput(c));
+  let from = 0;
+  return commands.some((c) => {
+    const at = line.indexOf(c, from);
+    const before = at >= 0 ? line.slice(0, at).trimEnd() : '';
+    if (at >= 0) from = at + c.length;
+    return commandOpensInput(c, /[^|]\|$|^\|$/.test(before));
+  }) || commandOpensInput(line);
 }
 
 /// Whether an allow rule names this call. As `ruleCovers`, and an explicit
@@ -180,7 +233,9 @@ const insideAny = (file: string, roots: string[]) =>
   });
 
 /// What overcli says about one call before anyone is asked, by the rules a
-/// Claude run with the same arguments has: its deny list refuses, an ask rule
+/// Claude run with the same arguments has: its deny list refuses, a program
+/// that would take typed-in commands is refused, a read-only turn refuses
+/// anything but reads, an ask rule
 /// asks, bypassPermissions allows, its allowlist allows, acceptEdits allows
 /// edits in its folders, plan mode refuses edits. Everything else is asked:
 /// the per-call check, a flow step's policy, or a person's card.
@@ -193,12 +248,21 @@ export function codexGateVerdict(
     askRules?: string[];
     cwd: string;
     allowedDirs?: string[];
+    /// A turn held to reading (`codexReadsOnly`): Codex's read-only sandbox
+    /// stood in for its allowlist, and the gate runs Codex without one, so
+    /// here only reads may run, whatever the allowlist's shell entries say.
+    readOnly?: boolean;
   },
 ): GateVerdict {
   const covers = (rules: string[] | undefined) => (rules ?? []).some((r) => ruleCovers(r, call.toolName, call.input));
   if (covers(ctx.denyRules)) return 'deny';
-  if (ctx.permissionMode === 'bypassPermissions') return 'allow';
+  // Before bypass too: what is typed into such a program skips every rule.
   if (call.toolName === 'Bash' && opensInteractiveInput(String(call.input.command ?? ''))) return 'deny';
+  if (ctx.readOnly) {
+    if (call.toolName === 'Edit' || call.toolName === 'Write' || call.toolName === 'apply_patch') return 'deny';
+    if (call.toolName === 'Bash' && !isReadOnlyBashCommand(String(call.input.command ?? ''))) return 'deny';
+  }
+  if (ctx.permissionMode === 'bypassPermissions') return 'allow';
   if (covers(ctx.askRules)) return 'ask';
   if ((ctx.allowRules ?? []).some((r) => allowRuleCovers(r, call))) return 'allow';
   const edit = call.toolName === 'Edit' || call.toolName === 'Write';

@@ -51,6 +51,7 @@ import { collapsePartialAssistants, extractCodexExecSnapshot } from './streamSna
 import os from 'node:os';
 import {
   AGENT_WORKING_LABEL,
+  codexMcpConfig,
   askUserQuestionHasData,
   isBrokerPromptToolMissingError,
   isStaleSessionError,
@@ -1600,5 +1601,91 @@ describe('chatAskRules', () => {
     expect(chatAskRules({ interactive: true, backend: 'claude', permissionMode: 'bypassPermissions' })).toBeUndefined();
     expect(chatAskRules({ interactive: true, backend: 'codex', permissionMode: 'default' })).toBeUndefined();
     expect(chatAskRules({ backend: 'claude', permissionMode: 'default' })).toBeUndefined();
+  });
+});
+
+// RRW-codex-gate-untested: a call a gated Codex run's hook asks about, through
+// the runner, as the broker hands it over.
+describe('a gated Codex call', () => {
+  const setUp = (sent: Record<string, unknown>) => {
+    const events: Array<{ type: string; events?: Array<{ id: string; revision: number; kind: { type: string; info?: Record<string, unknown> } }> }> = [];
+    const manager = new RunnerManager((e) => void events.push(e as never), () => ({ backends: {} }) as never);
+    const priv = manager as unknown as {
+      claudeBroker: { resolve: (...a: unknown[]) => boolean };
+      procs: Map<string, unknown>;
+      handleClaudeApproval: (req: unknown) => void;
+      codexCallAbandoned: (conv: string, requestId: string) => void;
+    };
+    const answers: Array<[string, Record<string, unknown>]> = [];
+    priv.claudeBroker.resolve = (_c, requestId, decision) => (answers.push([requestId as string, decision as Record<string, unknown>]), true);
+    const active = {
+      backend: 'codex',
+      cwd: '/w',
+      allowedDirs: [],
+      pendingPermissions: new Map(),
+      sessionAllowedTools: new Set(),
+      guarded: false,
+      lastSendArgs: { conversationId: 'gated', backend: 'codex', model: '', prompt: 'q', cwd: '/w', permissionMode: 'default', ...sent },
+    };
+    priv.procs.set('gated', active);
+    let n = 0;
+    const ask = (toolName: string, toolInput: unknown) => {
+      const requestId = `r${++n}`;
+      priv.handleClaudeApproval({ conversationId: 'gated', requestId, toolName, toolInput, toolUseId: '' });
+      return requestId;
+    };
+    const cards = () => events.flatMap((e) => e.events ?? []).filter((ev) => ev.kind.type === 'permissionRequest');
+    return { ask, answers, active, cards, abandon: (id: string) => priv.codexCallAbandoned('gated', id) };
+  };
+
+  it('holds a read-only turn to reads, its allowlist’s shell entries notwithstanding', () => {
+    const h = setUp({ permissionMode: 'plan', readOnlyTools: true, enabledTools: ['Read', 'Bash', 'Bash(npm test:*)'] });
+    h.ask('Bash', { command: 'git log -3' });
+    h.ask('Bash', { command: 'npm test' });
+    h.ask('Bash', { command: 'git push origin main' });
+    expect(h.answers.map(([id, d]) => [id, d.behavior])).toEqual([['r1', 'allow'], ['r2', 'deny'], ['r3', 'deny']]);
+  });
+
+  it('refuses what the worker’s scope refuses, even when the run bypasses permissions', () => {
+    const h = setUp({ permissionMode: 'bypassPermissions', mcpDeniedTools: ['mcp__acme_git__merge_pull_request'] });
+    h.ask('mcp__acme_git__merge_pull_request', { number: 7 });
+    h.ask('mcp__acme_git__list_pulls', {});
+    expect(h.answers.map(([id, d]) => [id, d.behavior])).toEqual([['r1', 'deny'], ['r2', 'allow']]);
+  });
+
+  it('lets Codex’s own tools through, and asks about the rest on a card', () => {
+    const h = setUp({ enabledTools: ['Read'] });
+    h.ask('update_plan', {});
+    expect(h.answers).toEqual([['r1', { behavior: 'allow' }]]);
+    h.ask('Bash', { command: 'make deploy' });
+    expect(h.answers).toHaveLength(1);
+    expect(h.cards().map((c) => c.kind.info?.requestId)).toEqual(['r2:0']);
+  });
+
+  it('closes a card as refused when the hook stops waiting for it', () => {
+    const h = setUp({ enabledTools: ['Read'] });
+    const id = h.ask('Bash', { command: 'make deploy' });
+    h.abandon(id);
+    const [open, closed] = h.cards();
+    expect(closed).toMatchObject({ id: open.id, revision: 1, kind: { info: { decided: 'deny', decidedBy: 'policy' } } });
+    expect(h.active.pendingPermissions.size).toBe(0);
+  });
+});
+
+// RRW-mcp-allowlist-legacy-failopen: a worker with no tool list, on Codex.
+describe('the MCP servers a Codex run with no allowlist gets', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-codex-home-'));
+  fs.writeFileSync(path.join(home, 'config.toml'), '[mcp_servers.acme_crm]\ncommand = "acme-crm-mcp"\n');
+  const env = { CODEX_HOME: home, HOME: home };
+  const args = { backend: 'codex' as const, cwd: home, conversationId: 'no-list' as never };
+  afterEach(() => setActiveWorkerUser(null));
+
+  it('is Codex’s own config on a desktop', () => {
+    expect(codexMcpConfig(args, env)).toBeUndefined();
+  });
+
+  it('turns every configured server off on a server', () => {
+    setActiveWorkerUser({ uid: 1001, gid: 1001 });
+    expect(codexMcpConfig(args, env)).toMatchObject({ 'mcp_servers.acme_crm.enabled': false });
   });
 });

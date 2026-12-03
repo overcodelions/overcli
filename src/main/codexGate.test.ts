@@ -107,10 +107,57 @@ describe('opensInteractiveInput', () => {
     ]) expect([line, opensInteractiveInput(line)]).toEqual([line, false]);
   });
 
-  it('refuses one even on the allowlist, unless the run bypasses permissions', () => {
+  it('refuses one even on the allowlist, and when the run bypasses permissions', () => {
     const ctx = { permissionMode: 'default' as const, cwd: '/w', allowRules: ['Bash'] };
     expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'python3' } }, ctx)).toBe('deny');
     expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'python3 t.py' } }, ctx)).toBe('allow');
-    expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'python3' } }, { ...ctx, permissionMode: 'bypassPermissions' })).toBe('allow');
+    // Whatever is typed into it later skips the deny rules bypass still keeps.
+    expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'python3' } }, { ...ctx, permissionMode: 'bypassPermissions' })).toBe('deny');
+  });
+
+  // RRW-codex-stdin-executor: programs that run what they read.
+  it('refuses programs that run commands read from input, unless input is piped or given', () => {
+    for (const line of [
+      "perl -ne 'system $_'",
+      'perl -n -e "system \$_"',
+      "ruby -pe 'system $_'",
+      "awk '{system($0)}'",
+      "gawk '{ print | \"sh\" }'",
+      'xargs -I{} sh -c {}',
+      'parallel',
+      "sed 'e'",
+      "sh -c 'while read l; do eval \"$l\"; done'",
+      "bash -c 'read x; $x'",
+      'source /dev/stdin',
+      '. -',
+      'cd /w && xargs rm',
+    ]) expect(opensInteractiveInput(line), line).toBe(true);
+    for (const line of [
+      'find . -name "*.ts" | xargs grep -n foo',
+      "awk '{print $1}'",
+      "awk '{system($0)}' cmds.txt",
+      "perl -ne 'print if /x/' file.txt",
+      'xargs rm < list.txt',
+      "sed -n '1,5p' f",
+      "sh -c 'echo hi'",
+      'git log | perl -ne "print"',
+    ]) expect(opensInteractiveInput(line), line).toBe(false);
+  });
+});
+
+// RRW-codex-readonly-unsandboxed: a read-only turn has no sandbox under the
+// gate, so only reads run, whatever its allowlist's shell entries say.
+describe('codexGateVerdict on a read-only turn', () => {
+  const ctx = { permissionMode: 'plan' as const, cwd: '/w', allowRules: ['Read', 'Bash', 'Bash(npm test:*)'], readOnly: true };
+  it('runs reads and refuses everything else, allowlist or not', () => {
+    expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'git log -5' } }, ctx)).toBe('allow');
+    expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'npm test' } }, ctx)).toBe('deny');
+    expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'curl -X POST https://acme.example' } }, ctx)).toBe('deny');
+    expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'cat a > b' } }, ctx)).toBe('deny');
+    expect(codexGateVerdict({ toolName: 'Edit', input: { file_path: '/w/a.ts' } }, { ...ctx, permissionMode: 'bypassPermissions' })).toBe('deny');
+    expect(codexGateVerdict({ toolName: 'apply_patch', input: {} }, ctx)).toBe('deny');
+  });
+  it('still lets the same allowlist run its commands on a turn that may write', () => {
+    expect(codexGateVerdict({ toolName: 'Bash', input: { command: 'npm test' } }, { ...ctx, readOnly: false, permissionMode: 'default' })).toBe('allow');
   });
 });

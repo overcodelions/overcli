@@ -879,6 +879,10 @@ export function selectedClaudeMcpConfig(
 /// would load from its own config files (codexMcp.ts). A read-only turn gets
 /// its relayed tools alone, in the relay's read-only mode (`oneShot`): an
 /// unrelayed one would run with nothing between its calls and the model.
+/// On a server (the gate installed, or workers running as their own user) a
+/// run with no allowlist gets overcli's own tools and none of the servers in
+/// Codex's shared config, which carry the server's credentials: a worker with
+/// no tool list is no reason to hand it every one.
 /// Undefined: nothing narrows it, Codex loads its config as it is.
 export function codexMcpConfig(
   args: Pick<SendArgs, 'backend' | 'mcpAllowlist' | 'cwd' | 'conversationId' | 'skipGlobalMcp'> & Partial<Pick<SendArgs, 'sandboxFsWrites' | 'permissionMode' | 'allowedDirs' | 'readOnlyTools'>>,
@@ -887,11 +891,14 @@ export function codexMcpConfig(
 ): Record<string, unknown> | undefined {
   if (args.backend !== 'codex') return undefined;
   const allowlist = effectiveMcpAllowlist(args.mcpAllowlist);
-  if (!allowlist && !args.skipGlobalMcp && !args.readOnlyTools) return undefined;
+  const onServer = codexGateInstalled() || !!activeWorkerUser();
+  if (!allowlist && !args.skipGlobalMcp && !args.readOnlyTools && !onServer) return undefined;
   let servers: Record<string, McpServerConfig> = {};
   let databases: Record<string, McpServerConfig> = {};
   try {
-    if (allowlist) {
+    if (!allowlist && onServer && !args.skipGlobalMcp) {
+      servers = builtinGatewayTools(args.conversationId);
+    } else if (allowlist) {
       const raw = bindToolGateway(buildClaudeMcpConfigArg(allowlist, args.cwd) ?? '', args.conversationId);
       const configured: Record<string, McpServerConfig> = { ...(raw ? JSON.parse(raw).mcpServers ?? {} : {}), ...builtinGatewayTools(args.conversationId) };
       databases = overdbToolsForRun(() => configured, args.conversationId);
@@ -1249,6 +1256,9 @@ interface ActiveProcess {
   /// write takes effect on the NEXT spawn; this set covers the narrower case
   /// where Claude re-invokes the same tool later in the current turn.
   sessionAllowedTools: Set<string>;
+  /// A Codex gate call's open card, by request id: closed if its hook gives
+  /// up before anyone answers (`codexCallAbandoned`).
+  permissionCards?: Map<string, { eventId: string; info: PermissionRequestInfo }>;
   /// Whether the chat permission policy applies. See SendArgs.interactive.
   guarded: boolean;
   /// Opaque per-backend parser state, owned by the spec via
@@ -1509,7 +1519,7 @@ export class RunnerManager {
     );
     this.settingsProvider = settingsProvider;
     this.reviewer = new ReviewerManager(emit);
-    this.claudeBroker = new ClaudePermissionBroker((req) => this.handleClaudeApproval(req));
+    this.claudeBroker = new ClaudePermissionBroker((req) => this.handleClaudeApproval(req), (conv, requestId) => this.codexCallAbandoned(conv, requestId));
     // Unlike the running sweep, this one is armed for the manager's whole
     // life: an idle session produces no event to arm it on.
     this.idleReapTimer = setInterval(() => this.reapIdleSessions(), IDLE_REAP_INTERVAL_MS);
@@ -2167,10 +2177,14 @@ export class RunnerManager {
     const ctx = {
       permissionMode: sent?.permissionMode ?? ('default' as const),
       allowRules: b?.allowedTools,
-      denyRules: b?.disallowedTools,
+      // What a Claude run is refused (`deniedTools`): the servers kept off,
+      // and the calls the worker's scope refuses and the credential files,
+      // which `deniedTools` only hands Claude's own flag.
+      denyRules: [...new Set([...(b?.disallowedTools ?? []), ...(sent?.mcpDeniedTools ?? []), ...credentialDenyRules()])],
       askRules: b?.askRules,
       cwd: active.cwd,
       allowedDirs: active.allowedDirs,
+      readOnly: !!sent?.readOnlyTools,
     };
     const verdicts = calls.map((c) => codexGateVerdict(c, ctx));
     const refused = verdicts.indexOf('deny');
@@ -2186,6 +2200,32 @@ export class RunnerManager {
       );
     };
     next(0);
+  }
+
+  /// A Codex gate call whose hook stopped waiting (codex-hook.sh refuses
+  /// after 540 s): its open cards are closed as refused, so a late Allow
+  /// can't look as if it did something.
+  private codexCallAbandoned(conversationId: UUID, requestId: string): void {
+    const active = this.procs.get(conversationId);
+    if (!active || active.backend !== 'codex') return;
+    for (const key of [...active.pendingPermissions.keys()]) {
+      if (key !== requestId && !key.startsWith(`${requestId}:`)) continue;
+      active.pendingPermissions.delete(key);
+      const card = active.permissionCards?.get(key);
+      active.permissionCards?.delete(key);
+      if (!card) continue;
+      this.emit({
+        type: 'stream',
+        conversationId,
+        events: [{
+          id: card.eventId,
+          timestamp: Date.now(),
+          raw: '',
+          kind: { type: 'permissionRequest', info: { ...card.info, decided: 'deny', decidedBy: 'policy', decisionNote: 'Nobody answered in time, so Codex was told no. Ask it to try again.' } },
+          revision: 1,
+        }],
+      });
+    }
   }
 
   /// The question a call overcli didn't already allow becomes: the session's
@@ -2218,31 +2258,35 @@ export class RunnerManager {
     // Do NOT auto-allow — fall through to the pending-permission path so
     // the plan card's Approve/Deny drives the decision (allow → implement,
     // deny → keep planning). Auto-allowing here silently defeated plan mode.
-    active.pendingPermissions.set(requestId, (approved: boolean, message?: string) => decide(approved, message));
+    active.pendingPermissions.set(requestId, (approved: boolean, message?: string) => {
+      active.permissionCards?.delete(requestId);
+      decide(approved, message);
+    });
     const toolInputStr = typeof toolInput === 'string' ? toolInput : JSON.stringify(toolInput, null, 2);
     const requestedPath = extractRequestedPath(toolName, toolInput);
     const outsideAllowedDirs = !!requestedPath && !isInsideAllowedDirs(requestedPath, active.cwd, active.allowedDirs);
+    const info: PermissionRequestInfo = {
+      backend: active.backend === 'codex' ? 'codex' : 'claude',
+      requestId,
+      toolName,
+      description: '',
+      toolInput: toolInputStr,
+      requestedPath: requestedPath ?? undefined,
+      outsideAllowedDirs: outsideAllowedDirs || undefined,
+      ...this.permissionHints(active, toolName, toolInput),
+    };
+    const eventId = randomUUID();
+    // Kept for a gate call, so the card can be closed if its hook gives up.
+    if (active.backend === 'codex') (active.permissionCards ??= new Map()).set(requestId, { eventId, info });
     this.emit({
       type: 'stream',
       conversationId,
       events: [
         {
-          id: randomUUID(),
+          id: eventId,
           timestamp: Date.now(),
           raw: JSON.stringify({ toolName, toolInput }),
-          kind: {
-            type: 'permissionRequest',
-            info: {
-              backend: active.backend === 'codex' ? 'codex' : 'claude',
-              requestId,
-              toolName,
-              description: '',
-              toolInput: toolInputStr,
-              requestedPath: requestedPath ?? undefined,
-              outsideAllowedDirs: outsideAllowedDirs || undefined,
-              ...this.permissionHints(active, toolName, toolInput),
-            },
-          },
+          kind: { type: 'permissionRequest', info },
           revision: 0,
         },
       ],
