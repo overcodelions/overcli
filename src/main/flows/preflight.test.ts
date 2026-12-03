@@ -11,8 +11,13 @@ vi.mock('node:fs', async (importOriginal) => {
 });
 vi.mock('../health', () => ({ probeBackendHealth: vi.fn() }));
 vi.mock('../ollama', () => ({ detectOllama: vi.fn() }));
+vi.mock('../backends/ergo', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../backends/ergo')>()),
+  codexReachesBedrock: vi.fn(() => false),
+}));
 
 import fs from 'node:fs';
+import { codexReachesBedrock, ERGO_MODEL } from '../backends/ergo';
 import { probeBackendHealth } from '../health';
 import { detectOllama } from '../ollama';
 import { formatPreflight, preflightRun } from './preflight';
@@ -207,6 +212,27 @@ describe('preflightRun — backend health', () => {
     expect(result.ok).toBe(false);
     const p = result.problems.find(p => p.path.includes('steps[0]'));
     expect(p?.message).toContain('unauthenticated');
+  });
+
+  // A new server with Codex installed and no OpenAI sign-in refused every
+  // step its tier rows put on Ergo, which runs on Bedrock.
+  it('runs an Ergo step with no OpenAI sign-in when Bedrock is in reach', async () => {
+    mockProbeBackendHealth.mockResolvedValue({ kind: 'unauthenticated' });
+    const ergo = flow([participant({ backend: 'codex', model: ERGO_MODEL })], [step()]);
+    vi.mocked(codexReachesBedrock).mockReturnValue(true);
+    const reached = await preflightRun({ flow: ergo, projectPath: '/tmp', settings: SETTINGS });
+    expect(reached.problems.filter((p) => p.message.includes('not ready'))).toEqual([]);
+    // Codex turned off still stops it.
+    const off = await preflightRun({ flow: ergo, projectPath: '/tmp', settings: { ...SETTINGS, disabledBackends: { codex: true } } as AppSettings });
+    expect(off.problems.some((p) => p.message.includes('not ready'))).toBe(true);
+    // Out of reach, it says what Ergo needs, not an OpenAI sign-in.
+    vi.mocked(codexReachesBedrock).mockReturnValue(false);
+    const unreached = await preflightRun({ flow: ergo, projectPath: '/tmp', settings: SETTINGS });
+    expect(unreached.problems.find((p) => p.message.includes('not ready'))?.hint).toContain('Bedrock');
+    // Another Codex model still needs the sign-in.
+    vi.mocked(codexReachesBedrock).mockReturnValue(true);
+    const gpt = await preflightRun({ flow: flow([participant({ backend: 'codex', model: 'gpt-5.5' })], [step()]), projectPath: '/tmp', settings: SETTINGS });
+    expect(gpt.problems.find((p) => p.message.includes('not ready'))?.hint).toBe('Log in to codex.');
   });
 
   it('errors when the backend is missing (CLI not installed)', async () => {
