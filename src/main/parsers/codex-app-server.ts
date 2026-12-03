@@ -1,3 +1,4 @@
+import { codexModelPrice, codexUsageCost, type ModelPrice } from '../../shared/modelPricing';
 import { randomUUID } from 'node:crypto';
 import {
   ModelUsage,
@@ -24,13 +25,23 @@ export interface CodexAppServerParserState {
   lastErrorNotice?: { text: string; at: number };
   /// Previously-seen cumulative token total from `thread/tokenUsage/updated`,
   /// so the next update can be emitted as a delta (see tokenUsageDelta).
-  lastTotalTokens?: { inputTokens: number; outputTokens: number; cachedInputTokens: number };
+  lastTotalTokens?: { inputTokens: number; outputTokens: number; cachedInputTokens: number; cacheWriteInputTokens?: number };
+  /// Cache-write tokens in the latest usage delta, for pricing only: the
+  /// usage the meters sum keeps its old shape.
+  lastCacheWriteDelta?: number;
+  /// The price of the model this process runs, when overcli knows it (Ergo,
+  /// shared/modelPricing.ts), and what its usage has cost so far. Reported on
+  /// each turn's result, cumulative for the conversation like Claude's.
+  price?: ModelPrice | null;
+  costUSD: number;
 }
 
-export function makeCodexAppServerParserState(): CodexAppServerParserState {
+export function makeCodexAppServerParserState(model?: string): CodexAppServerParserState {
   return {
     assistantByItemId: {},
     reasoningByItemId: {},
+    price: codexModelPrice(model),
+    costUSD: 0,
   };
 }
 
@@ -72,6 +83,7 @@ export function parseCodexAppServerNotification(
       // (ChatView gates those out) but its usage still counts.
       const usage = tokenUsageDelta(params?.tokenUsage?.total, state);
       if (!usage) return { events: [] };
+      if (state.price) state.costUSD += codexUsageCost(state.price, { ...usage, cacheWriteInputTokens: state.lastCacheWriteDelta ?? 0 });
       return {
         events: [
           event(
@@ -98,7 +110,8 @@ export function parseCodexAppServerNotification(
               subtype: params?.turn?.status ?? 'completed',
               isError: params?.turn?.status != null && params.turn.status !== 'completed',
               durationMs: params?.turn?.durationMs ?? 0,
-              totalCostUSD: 0,
+              // Cumulative for the conversation; 0 for a model overcli has no price for.
+              totalCostUSD: state.costUSD ?? 0,
               modelUsage: {},
             },
           },
@@ -387,7 +400,9 @@ function tokenUsageDelta(total: any, state: CodexAppServerParserState): ModelUsa
   const inputTokens = numOrZero(total.inputTokens ?? total.input_tokens);
   const outputTokens = numOrZero(total.outputTokens ?? total.output_tokens);
   const cachedInputTokens = numOrZero(total.cachedInputTokens ?? total.cached_input_tokens);
+  const cacheWriteInputTokens = numOrZero(total.cacheWriteInputTokens ?? total.cache_write_input_tokens);
   const prev = state.lastTotalTokens ?? { inputTokens: 0, outputTokens: 0, cachedInputTokens: 0 };
+  state.lastCacheWriteDelta = Math.max(0, cacheWriteInputTokens - (prev.cacheWriteInputTokens ?? 0));
   const delta: ModelUsage = {
     // Clamp to >= 0: a thread can be compacted, which lowers the running
     // total; a negative delta would corrupt the step's sum.
@@ -396,7 +411,7 @@ function tokenUsageDelta(total: any, state: CodexAppServerParserState): ModelUsa
     cacheReadInputTokens: Math.max(0, cachedInputTokens - prev.cachedInputTokens),
     cacheCreationInputTokens: 0,
   };
-  state.lastTotalTokens = { inputTokens, outputTokens, cachedInputTokens };
+  state.lastTotalTokens = { inputTokens, outputTokens, cachedInputTokens, cacheWriteInputTokens };
   if (delta.inputTokens === 0 && delta.outputTokens === 0 && delta.cacheReadInputTokens === 0) {
     return undefined;
   }

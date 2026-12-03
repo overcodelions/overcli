@@ -12,6 +12,9 @@ export interface ModelPrice {
   /// USD per million cache-read tokens, for models whose cache reads aren't
   /// the usual tenth of input. Absent means 0.1× input.
   cacheRead?: number;
+  /// USD per million cache-write tokens, where a provider reports them
+  /// separately (Codex on Bedrock). Absent means 1.25× input.
+  cacheWrite?: number;
 }
 
 /// First prefix match wins, so older, pricier ids sit above the family
@@ -44,6 +47,38 @@ export function claudeModelPrice(model: string): ModelPrice {
     if (model.startsWith(prefix)) return price;
   }
   return FALLBACK;
+}
+
+/// Amazon Ergo on Bedrock (Dec 2026 list prices): the global inference
+/// profile, and 10% more through the US one. Cache reads have their own rate.
+const ERGO_GLOBAL: ModelPrice = { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 };
+const ERGO_US: ModelPrice = { input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 };
+
+/// The price of a model Codex runs, when overcli knows it: Ergo, by the
+/// profile its Bedrock id names. Null for the rest (OpenAI's own models,
+/// whose turns stay unpriced).
+export function codexModelPrice(model: string | undefined): ModelPrice | null {
+  const m = (model ?? '').trim().toLowerCase();
+  if (!/(^|\.)amazon\.ergo-|^ergo-/.test(m)) return null;
+  return m.startsWith('us.') ? ERGO_US : ERGO_GLOBAL;
+}
+
+/// What a Codex usage delta costs at `price`. Codex counts cache reads and
+/// cache writes inside `inputTokens`, so both come off fresh input before
+/// pricing, each at its own rate.
+export function codexUsageCost(
+  price: ModelPrice,
+  usage: { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheWriteInputTokens?: number },
+): number {
+  const cached = Math.min(usage.cacheReadInputTokens, usage.inputTokens);
+  const written = Math.min(usage.cacheWriteInputTokens ?? 0, usage.inputTokens - cached);
+  const fresh = usage.inputTokens - cached - written;
+  return (
+    fresh * price.input +
+    cached * (price.cacheRead ?? price.input * 0.1) +
+    written * (price.cacheWrite ?? price.input * 1.25) +
+    usage.outputTokens * price.output
+  ) / 1e6;
 }
 
 export interface TokenMix {

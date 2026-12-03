@@ -135,3 +135,34 @@ describe('Ergo on a Codex with no OpenAI sign-in', () => {
     expect(rebindMissingBackends(flow, { healthyBackends: ['claude'] }).flow.steps.every((s) => s.model?.backend === 'claude')).toBe(true);
   });
 });
+
+describe('what Ergo costs', () => {
+  it('prices Codex usage on Ergo by its profile, cached input at its own rate, and leaves other models unpriced', async () => {
+    const { codexModelPrice, codexUsageCost } = await import('../../shared/modelPricing');
+    expect(codexModelPrice('global.amazon.ergo-1.0')).toEqual({ input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 });
+    expect(codexModelPrice('us.amazon.ergo-1.0')).toEqual({ input: 1.1, output: 3.3, cacheRead: 0.033, cacheWrite: 1.375 });
+    expect(codexModelPrice('ergo-1.0')).toEqual({ input: 1, output: 3, cacheRead: 0.03, cacheWrite: 1.25 });
+    // A real Ergo turn (2.9M input: 2.63M cache reads, 261k cache writes, 11k output) costs about 45 cents.
+    expect(codexUsageCost(codexModelPrice('global.amazon.ergo-1.0')!, { inputTokens: 2_899_750, outputTokens: 11_337, cacheReadInputTokens: 2_632_708, cacheWriteInputTokens: 261_076 })).toBeCloseTo(0.445, 3);
+    expect(codexModelPrice('gpt-6.2-sol')).toBeNull();
+    // 1M input of which 400k cached, 100k output: 600k × $1 + 400k × $0.03 + 100k × $3.
+    expect(codexUsageCost(codexModelPrice('global.amazon.ergo-1.0')!, { inputTokens: 1_000_000, outputTokens: 100_000, cacheReadInputTokens: 400_000 })).toBeCloseTo(0.6 + 0.012 + 0.3, 6);
+  });
+
+  it('reports a cumulative cost on each Codex turn for Ergo, and none for a GPT model', async () => {
+    const { makeCodexAppServerParserState, parseCodexAppServerNotification } = await import('../parsers/codex-app-server');
+    const run = (model: string) => {
+      const state = makeCodexAppServerParserState(model);
+      const costs: number[] = [];
+      for (const total of [{ inputTokens: 1_000_000, outputTokens: 0 }, { inputTokens: 1_000_000, outputTokens: 1_000_000 }]) {
+        parseCodexAppServerNotification('thread/tokenUsage/updated', { tokenUsage: { total } }, state, '');
+        const done = parseCodexAppServerNotification('turn/completed', { turn: { status: 'completed' } }, state, '');
+        const result = done.events.find((e) => e.kind.type === 'result');
+        costs.push(result && result.kind.type === 'result' ? result.kind.info.totalCostUSD ?? -1 : -1);
+      }
+      return costs;
+    };
+    expect(run('global.amazon.ergo-1.0').map((c) => +c.toFixed(6))).toEqual([1, 4]);
+    expect(run('gpt-6.2-sol')).toEqual([0, 0]);
+  });
+});

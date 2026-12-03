@@ -5038,7 +5038,8 @@ export class RunnerManager {
       stdoutBuffer: '',
       stderrBuffer: '',
       recentStderr: '',
-      codexAppServerState: makeCodexAppServerParserState(),
+      // Priced by the model codex actually calls (Ergo's Bedrock id).
+      codexAppServerState: makeCodexAppServerParserState(codexRoute?.model ?? args.model),
       codexAppServer: client,
       codexMode: 'app-server',
       codexRoute,
