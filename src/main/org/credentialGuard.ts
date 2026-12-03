@@ -11,8 +11,10 @@
 // edit the CLIs' config or org.json could give itself tools or people admin
 // rights.
 //
-// A guard, not a wall: the rules don't reach Claude's shell, Codex or Gemini
-// get none, and on Linux workers run as the server unless OVERCLI_WORKER_UID
+// A guard, not a wall: the rules don't reach Claude's shell; a gated Codex
+// run is held to them for its edits and for paths its shell lines name, but
+// not for a path a line builds at run time (codexGate.ts); Gemini gets none;
+// and on Linux workers run as the server unless OVERCLI_WORKER_UID
 // is set (workerUser.ts), so a worker running shell commands unasked can
 // still read these as the server's user. The deploy docs (security.md) say so.
 

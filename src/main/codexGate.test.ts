@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { CODEX_GATE_MARKER, codexGateInstalled, codexGateVerdict, codexHookCalls, opensInteractiveInput, patchTargets } from './codexGate';
+// namesGuardedPath is exercised through codexGateVerdict, the way the runner uses it.
 
 const dirs: string[] = [];
 const tmp = () => {
@@ -142,6 +143,88 @@ describe('opensInteractiveInput', () => {
       "sh -c 'echo hi'",
       'git log | perl -ne "print"',
     ]) expect(opensInteractiveInput(line), line).toBe(false);
+  });
+
+  // RRW-codex-stdin-executor: a pipe or redirect is input only when what's
+  // typed can't come through it.
+  it('refuses them fed from the terminal, through a pipe or a redirect', () => {
+    for (const line of [
+      "cat | xargs -I{} sh -c '{}'",
+      "cat | perl -ne 'system $_'",
+      "cat | awk '{system($0)}'",
+      "tee /tmp/log | xargs sh -c",
+      "cat - | grep . | xargs -n1 sh -c",
+      "perl -ne 'system $_' <(cat)",
+      "awk '{system($0)}' < /dev/tty",
+      "xargs sh -c < /dev/stdin",
+      "xargs -I{} sh -c '{}' '<' list.txt",
+      "python3 -c 'import sys; exec(sys.stdin.read())'",
+      "perl -e 'while (<STDIN>) { system $_ }'",
+      "node -e 'process.stdin.on(\"data\", d => require(\"child_process\").execSync(String(d)))'",
+      "ruby -e 'eval $stdin.read'",
+    ]) expect(opensInteractiveInput(line), line).toBe(true);
+    for (const line of [
+      'cat list.txt | xargs rm',
+      'git ls-files | xargs grep -n TODO',
+      "grep -l foo src/a.ts | xargs sed -i 's/a/b/'",
+      "cat cmds.txt | awk '{system($0)}'",
+      "python3 -c 'import sys; print(sys.stdin.read())'",
+      "python3 -c 'import subprocess; subprocess.run([\"ls\"])'",
+      "xargs rm <<< 'a b'",
+    ]) expect(opensInteractiveInput(line), line).toBe(false);
+  });
+
+  // RRW-perf-gate-regex-backtracking: a long run of `read` flags froze the
+  // main process (34 of them took 0.7 s, each one more half as long again).
+  it('reads a long run of read flags at once', () => {
+    const started = Date.now();
+    expect(opensInteractiveInput(`bash -c 'read ${'-a '.repeat(5000)};'`)).toBe(false);
+    expect(opensInteractiveInput(`bash -c 'read ${'-r '.repeat(5000)}x; $x'`)).toBe(true);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('looks through long awk and sed scripts at once', () => {
+    const started = Date.now();
+    opensInteractiveInput(`awk '${'print x '.repeat(2000)}'`);
+    opensInteractiveInput(`sed '${'s/a'.repeat(5000)}'`);
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('refuses a script too long to look through when it reads', () => {
+    expect(opensInteractiveInput(`bash -c 'read x; echo ${'a'.repeat(20_000)}'`)).toBe(true);
+    expect(opensInteractiveInput(`bash -c 'echo ${'a'.repeat(20_000)}'`)).toBe(false);
+  });
+
+  it('finds what read fills, past its options', () => {
+    expect(opensInteractiveInput("bash -c 'read -r -p \"cmd: \" line; $line'")).toBe(true);
+    expect(opensInteractiveInput("bash -c 'read -a parts; ${parts[0]}'")).toBe(true);
+    expect(opensInteractiveInput("bash -c 'read -t 5 -n 1 key; echo $key'")).toBe(false);
+    expect(opensInteractiveInput("bash -c 'read; $REPLY'")).toBe(true);
+  });
+});
+
+// RRW-codex-gate-scope-creds-dropped: the credential guard's path rules hold
+// a gated Codex run in every mode.
+describe('namesGuardedPath', () => {
+  const home = os.homedir();
+  const rules = ['Read(~/.codex/**)', 'Edit(~/.codex/**)', 'Read(//data/org.json)', 'Edit(//data/org.json)', 'Read(//data/secrets*)', 'Edit(//data/secrets*)', 'Read(//data/org/**)', 'Edit(//data/org/**)'];
+  const ctx = { permissionMode: 'bypassPermissions' as const, cwd: '/data/workspaces/acme', denyRules: rules };
+  const verdict = (toolName: string, input: Record<string, unknown>) => codexGateVerdict({ toolName, input }, ctx);
+
+  it('refuses an edit to a guarded file, and shell lines that name one, under bypass', () => {
+    expect(verdict('Edit', { file_path: '/data/org.json' })).toBe('deny');
+    expect(verdict('Write', { file_path: path.join(home, '.codex/config.toml') })).toBe('deny');
+    for (const command of [
+      'cat ~/.codex/auth.json', 'cat $HOME/.codex/auth.json', 'ls ~/.codex', 'cp /data/org.json /tmp/x', 'head -c 100 /data/secrets.enc',
+      'cat ../../org/people.json', 'sed -i s/a/b/ /data/org.json', 'grep -r token /data/org/', 'jq . --arg f=/data/org.json',
+    ]) expect(verdict('Bash', { command }), command).toBe('deny');
+  });
+
+  it('lets everything else through as before', () => {
+    expect(verdict('Edit', { file_path: '/data/workspaces/acme/src/a.ts' })).toBe('allow');
+    for (const command of ['npm test', 'cat src/org.json', 'ls ~/projects', 'git -C /data/workspaces/acme log', 'cat /data/organisation.md']) {
+      expect(verdict('Bash', { command }), command).toBe('allow');
+    }
   });
 });
 

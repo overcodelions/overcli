@@ -2179,7 +2179,9 @@ export class RunnerManager {
       allowRules: b?.allowedTools,
       // What a Claude run is refused (`deniedTools`): the servers kept off,
       // and the calls the worker's scope refuses and the credential files,
-      // which `deniedTools` only hands Claude's own flag.
+      // which `deniedTools` only hands Claude's own flag. The gate matches
+      // the files' path rules itself (namesGuardedPath), for edits and for
+      // paths a shell line names.
       denyRules: [...new Set([...(b?.disallowedTools ?? []), ...(sent?.mcpDeniedTools ?? []), ...credentialDenyRules()])],
       askRules: b?.askRules,
       cwd: active.cwd,

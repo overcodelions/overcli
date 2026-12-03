@@ -17,6 +17,7 @@
 // lets a call through when a hook crashes or times out (checked).
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 import { isReadOnlyBashCommand, ruleCovers, splitCommands, words } from './permissionPolicy';
@@ -130,35 +131,89 @@ const STDIN_RUNNERS = new Set(['xargs', 'parallel']);
 const AWKS = new Set(['awk', 'gawk', 'mawk', 'nawk']);
 /// An awk program that runs commands: `system()`, a pipe to or from one.
 const AWK_RUNS = /\bsystem\s*\(|\|\s*getline|\|&|\b(print|printf)\b[^;}]*\|/;
+/// The longest shell script, and the most variables `read` fills, the check
+/// below looks through. It runs in the main process on every shell call, so
+/// what it does is bounded; a script past either is taken to run what it
+/// reads, and refused.
+const SCRIPT_CAP = 16_384;
+const READ_VARS_CAP = 64;
+/// `read`'s options that take an argument (`-a` names an array it fills).
+const READ_ARG_FLAGS = /[dnNptui]$/;
+/// A script's words and its separators, quotes kept whole. Each alternative
+/// starts on a different character, so matching is linear.
+const SCRIPT_TOKENS = /'[^']*'|"(?:[^"\\]|\\.)*"|[;&|(){}\n]|[^\s;&|(){}'"]+/g;
+
 /// A shell script that runs what it reads: `read` then `eval`, `source` or a
 /// shell, or the variable it read run as a command (`read x; $x`).
 function shellRunsWhatItReads(script: string): boolean {
   if (!/\bread\b/.test(script)) return false;
+  if (script.length > SCRIPT_CAP) return true;
   if (/\b(eval|source)\b|(^|[\s;|&(])\.\s|\b(ba|z|k|da)?sh\b/.test(script)) return true;
-  const vars = [...script.matchAll(/\bread\s+(?:-[a-zA-Z]+\s+(?:\S+\s+)?)*([A-Za-z_]\w*)/g)].map((m) => m[1]);
-  if (!vars.length) vars.push('REPLY');
-  return vars.some((v) => new RegExp(`(^|[;&|({]|\\bdo|\\bthen|\\belse)\\s*"?\\$\\{?${v}\\b`).test(script));
+  // The variables each `read` fills: past its options (and the arguments of
+  // those that take one), the names up to the end of the command.
+  const tokens = script.match(SCRIPT_TOKENS) ?? [];
+  const vars = new Set<string>();
+  for (let i = 0; i < tokens.length; i++) {
+    if (tokens[i] !== 'read') continue;
+    let j = i + 1;
+    let named = false;
+    for (; j < tokens.length && tokens[j].startsWith('-') && tokens[j].length > 1; j++) {
+      if (tokens[j].endsWith('a') && /^[A-Za-z_]\w*$/.test(tokens[j + 1] ?? '')) {
+        vars.add(tokens[++j]);
+        named = true;
+      } else if (READ_ARG_FLAGS.test(tokens[j])) j++;
+    }
+    for (; j < tokens.length && /^[A-Za-z_]\w*$/.test(tokens[j]); j++) {
+      vars.add(tokens[j]);
+      named = true;
+    }
+    if (!named) vars.add('REPLY');
+    if (vars.size > READ_VARS_CAP) return true;
+  }
+  if (!vars.size) vars.add('REPLY');
+  return [...vars].some((v) => new RegExp(`(^|[;&|({]|\\bdo|\\bthen|\\belse)\\s*"?\\$\\{?${v}\\b`).test(script));
 }
 const STDIN_PATHS = new Set(['-', '/dev/stdin', '/dev/fd/0', '/proc/self/fd/0', '/dev/tty']);
+/// An operand that is the program's own input, or a process substitution
+/// whose input is (`<(cat)`): not a file of its own.
+const isStdinOperand = (a: string) => STDIN_PATHS.has(a) || a.startsWith('<(');
+
+/// Interpreter code given on the command line (`-c`, `-e`) that reads its
+/// input and runs what it read.
+const CODE_READS_STDIN = /\bsys\.stdin\b|<STDIN>|<>|\bprocess\.stdin\b|\$stdin\b|\bSTDIN\b|\bARGF\b|\bgets\b|\binput\s*\(|\breadline\b|\bio\.read\b|\/dev\/stdin|readFileSync\(\s*0\b|\bfileinput\b/;
+const CODE_RUNS = /\b(exec|eval|system|popen|spawn|spawnSync|execSync|execFileSync|subprocess|Function|load|loadstring|dofile|passthru|shell_exec|proc_open|instance_eval|class_eval)\b|`|%x\{|\bopen\s*\(\s*["']?\|/;
+
+/// Programs that pass on what they read when given no file of their own:
+/// typed into them, it comes out the other end of a pipe.
+const FILTERS = new Set(['cat', 'tac', 'tee', 'head', 'tail', 'sort', 'uniq', 'tr', 'cut', 'nl', 'rev', 'paste', 'fold', 'fmt', 'column', 'iconv', 'base64', 'xxd', 'od', 'dd', 'pv', 'strings', 'stdbuf', 'buffer', 'mbuffer', 'sponge']);
+/// Filters whose first operand is a pattern or program, not a file.
+const PATTERN_FILTERS = new Set(['grep', 'egrep', 'fgrep', 'rg', 'sed', 'gsed', 'awk', 'gawk', 'mawk', 'nawk', 'jq', 'yq']);
 
 /// Whether a program would run, as commands, lines it reads from its input
 /// (whose input isn't otherwise given: no pipe into it, no `<`).
 function runsWhatItReads(prog: string, args: string[], operands: string[]): boolean {
   if (STDIN_RUNNERS.has(prog)) return true;
+  // Scripts past the cap aren't searched (the patterns below can take time
+  // that grows faster than the script): they're taken to run what they read.
   if (AWKS.has(prog)) {
     const script = operands[0] ?? '';
-    return AWK_RUNS.test(script) && (operands.length <= 1 || operands.slice(1).some((a) => STDIN_PATHS.has(a)));
+    return (script.length > SCRIPT_CAP || AWK_RUNS.test(script)) && (operands.length <= 1 || operands.slice(1).some(isStdinOperand));
+  }
+  // Code on the command line that reads its input and runs it.
+  if (INTERPRETERS.test(prog)) {
+    const code = args.filter((a, i) => i > 0 && /^(-[a-zA-Z]*[ceE]|--eval|--command)$/.test(args[i - 1])).join('\n');
+    if (code && CODE_READS_STDIN.test(code) && CODE_RUNS.test(code)) return true;
   }
   if (prog === 'perl' || prog === 'ruby') {
     // `-n`/`-p` loop over input lines; with no file, that is stdin.
     const loops = args.some((a) => /^-[a-zA-Z]*[np][a-zA-Z]*$/.test(a) && !a.startsWith('--'));
     const scripts = args.filter((a, i) => i > 0 && /^-[a-zA-Z]*[eE]$/.test(args[i - 1])).length;
-    return loops && operands.length - scripts <= 0;
+    return loops && operands.filter((a) => !isStdinOperand(a)).length - scripts <= 0;
   }
   if (prog === 'sed' || prog === 'gsed') {
     // GNU sed's `e` runs the pattern space as a command.
     const script = operands[0] ?? '';
-    return /(^|[;\n}])\s*e(\s|;|$)|s(.)(?:(?!\3).)*\3(?:(?!\3).)*\3[gpiImM0-9]*e/.test(script) && operands.length <= 1;
+    return (script.length > SCRIPT_CAP || /(^|[;\n}])\s*e(\s|;|$)|s(.)(?:(?!\3).)*\3(?:(?!\3).)*\3[gpiImM0-9]*e/.test(script)) && operands.length <= 1;
   }
   if (SHELLS.has(prog)) {
     const at = args.findIndex((a) => a === '-c' || /^-[a-zA-Z]*c$/.test(a));
@@ -167,11 +222,61 @@ function runsWhatItReads(prog: string, args: string[], operands: string[]): bool
   return false;
 }
 
+/// One command's words with its redirections taken out, and where its input
+/// comes from: 'file' (a `<` from a file, a heredoc or here-string), 'typed'
+/// (`<` from the terminal or its own input, or a process substitution), or
+/// nothing said.
+function parseCommand(command: string): { w: string[]; input?: 'file' | 'typed' } {
+  const out: string[] = [];
+  let input: 'file' | 'typed' | undefined;
+  const from = (target: string) => (target.startsWith('(') || isStdinOperand(target) ? 'typed' : 'file');
+  // As `words`, but a quoted word is never a redirection: `'<'` is an argument.
+  const all: Array<{ t: string; quoted: boolean }> = [];
+  const re = /"((?:\\.|[^"\\])*)"|'([^']*)'|(\S+)/g;
+  for (let m: RegExpExecArray | null; (m = re.exec(command)); ) all.push({ t: m[1] ?? m[2] ?? m[3], quoted: m[3] === undefined });
+  for (let i = 0; i < all.length; i++) {
+    const { t, quoted } = all[i];
+    if (quoted) { out.push(t); continue; }
+    if (/^0?<<<?-?/.test(t)) { input = 'file'; if (/^0?<<<?-?$/.test(t)) i++; continue; }
+    const lt = /^0?<(?!\()(.*)$/.exec(t);
+    if (lt) {
+      const target = lt[1] || all[++i]?.t || '';
+      input = from(target);
+      continue;
+    }
+    // Output redirections and their targets say nothing about input.
+    const gt = /^(\d*|&)>>?(&?)(.*)$/.exec(t);
+    if (gt) { if (!gt[3]) i++; continue; }
+    out.push(t);
+  }
+  return { w: out, ...(input ? { input } : {}) };
+}
+
+/// Whether what's typed into a command can come out of it: it reads its
+/// own input (a filter with no file of its own, or told to read it) and that
+/// input is the terminal's.
+function passesTypedInput(command: string, fed: boolean): boolean {
+  const { w, input } = parseCommand(command);
+  if (input === 'file' || (fed && input !== 'typed')) return false;
+  if (input === 'typed') return true;
+  if (!w.length) return false;
+  const prog = path.basename(w[0]);
+  const operands = w.slice(1).filter((a) => !a.startsWith('-'));
+  if (operands.some(isStdinOperand)) return true;
+  // tee's files are where it writes: what it reads always comes through.
+  if (prog === 'tee') return true;
+  if (FILTERS.has(prog)) return operands.length === 0;
+  if (PATTERN_FILTERS.has(prog)) return operands.length <= 1;
+  // Anything that runs what it reads, or reads its input, passes it on too.
+  return STDIN_RUNNERS.has(prog) || INTERPRETERS.test(prog) || SHELLS.has(prog);
+}
+
 /// Whether one command (no pipes or `&&`) starts a program that would read
-/// commands from its input. `piped`: its input is a pipe from the command
-/// before it, so nothing typed later reaches it.
+/// commands from its input. `fed`: its input is a pipe from a command that
+/// can't pass on what's typed, so nothing typed later reaches it.
 function commandOpensInput(command: string, piped = false): boolean {
-  let w = words(command);
+  const parsed = parseCommand(command);
+  let w = parsed.w;
   // Past assignments and wrappers (`FOO=1 env timeout 5 python3`).
   for (;;) {
     while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) w = w.slice(1);
@@ -187,7 +292,7 @@ function commandOpensInput(command: string, piped = false): boolean {
   const operands = args.filter((a) => !a.startsWith('-'));
   if (ALWAYS_INTERACTIVE.has(prog)) return true;
   if ((prog === 'source' || prog === '.') && args.some((a) => STDIN_PATHS.has(a))) return true;
-  const fed = piped || /(^|[^<])<(?!<)/.test(command.replace(/'[^']*'|"[^"]*"/g, ''));
+  const fed = parsed.input === 'file' || (piped && parsed.input !== 'typed');
   if (!fed && runsWhatItReads(prog, args, operands)) return true;
   if ((prog === 'docker' || prog === 'podman' || prog === 'kubectl' || prog === 'nerdctl') && args.some((a) => /^-[a-zA-Z]*[it][a-zA-Z]*$/.test(a) || a === '--interactive' || a === '--stdin' || a === '--tty')) return true;
   if (SHELLS.has(prog)) return readsStdin || args.includes('-s') || !args.some((a) => a === '-c' || /^-[a-zA-Z]*c$/.test(a)) && operands.length === 0;
@@ -200,11 +305,17 @@ function commandOpensInput(command: string, piped = false): boolean {
 export function opensInteractiveInput(line: string): boolean {
   const { commands } = splitCommands(line);
   let from = 0;
+  // Fed through a pipe only when nothing upstream passes on what's typed:
+  // `cat | xargs sh -c` is typed input all the way down.
+  let typedOut = false;
   return commands.some((c) => {
     const at = line.indexOf(c, from);
     const before = at >= 0 ? line.slice(0, at).trimEnd() : '';
     if (at >= 0) from = at + c.length;
-    return commandOpensInput(c, /[^|]\|$|^\|$/.test(before));
+    const piped = /[^|]\|$|^\|$/.test(before);
+    const fed = piped && !typedOut;
+    typedOut = passesTypedInput(c, fed);
+    return commandOpensInput(c, fed);
   }) || commandOpensInput(line);
 }
 
@@ -232,6 +343,54 @@ const insideAny = (file: string, roots: string[]) =>
     return f === root || f.startsWith(root + path.sep);
   });
 
+/// A path rule's pattern (`~/…` under home, `//…` from the root, `*` within a
+/// folder, `**` across them) as a matcher. Patterns are the guard's own, few
+/// and short, and paths are capped, so the regex stays cheap.
+const pathMatchers = new Map<string, RegExp>();
+function pathMatcher(pattern: string, home: string): RegExp {
+  const key = `${home}\n${pattern}`;
+  let re = pathMatchers.get(key);
+  if (!re) {
+    const abs = pattern.startsWith('~/') ? path.join(home, pattern.slice(2)) : pattern.startsWith('//') ? pattern.slice(1) : pattern;
+    const body = abs.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\/\*\*$/, '\u0001').replace(/\*\*/g, '\u0002').replace(/\*/g, '[^/]*');
+    re = new RegExp(`^${body.replace('\u0001', '(?:/.*)?').replace(/\u0002/g, '.*')}$`);
+    pathMatchers.set(key, re);
+  }
+  return re;
+}
+
+/// The files a call names: an edit's file, and in a shell line every word
+/// that looks like a path (`~/…`, `$HOME/…`, `/…`, `./…`, `a/b`), resolved
+/// against the run's folder.
+function pathsNamed(call: GateCall, cwd: string, home: string): string[] {
+  if ((call.toolName === 'Edit' || call.toolName === 'Write') && typeof call.input.file_path === 'string') return [path.resolve(cwd, call.input.file_path)];
+  if (call.toolName !== 'Bash') return [];
+  const out: string[] = [];
+  for (const word of words(String(call.input.command ?? '')).slice(0, 2000)) {
+    for (let p of word.split(/[;|&()<>=`,:]/)) {
+      p = p.replace(/^\$\{?HOME\}?(?=\/|$)/, '~');
+      if (!p || p.length > 4096 || !(p.startsWith('~') || p.includes('/'))) continue;
+      out.push(p === '~' ? home : p.startsWith('~/') ? path.join(home, p.slice(2)) : path.resolve(cwd, p));
+    }
+  }
+  return out;
+}
+
+/// Whether a call names a file the deny rules' paths guard (the credential
+/// guard: credentialGuard.ts). An edit is held to the `Edit(…)` rules; a shell
+/// line to `Read(…)` and `Edit(…)` both, since it can do either. A guard, not
+/// a wall: a path a shell line builds at run time isn't seen.
+export function namesGuardedPath(call: GateCall, denyRules: string[] | undefined, cwd: string, home = os.homedir()): boolean {
+  const kinds = call.toolName === 'Bash' ? ['Read', 'Edit'] : call.toolName === 'Edit' || call.toolName === 'Write' ? ['Edit'] : [];
+  if (!kinds.length || !denyRules?.length) return false;
+  const patterns = denyRules.flatMap((r) => {
+    const m = /^(\w+)\((.+)\)$/.exec(r);
+    return m && kinds.includes(m[1]) && (m[2].startsWith('~/') || m[2].startsWith('//')) ? [pathMatcher(m[2], home)] : [];
+  });
+  if (!patterns.length) return false;
+  return pathsNamed(call, cwd, home).some((p) => patterns.some((re) => re.test(p)));
+}
+
 /// What overcli says about one call before anyone is asked, by the rules a
 /// Claude run with the same arguments has: its deny list refuses, a program
 /// that would take typed-in commands is refused, a read-only turn refuses
@@ -256,6 +415,8 @@ export function codexGateVerdict(
 ): GateVerdict {
   const covers = (rules: string[] | undefined) => (rules ?? []).some((r) => ruleCovers(r, call.toolName, call.input));
   if (covers(ctx.denyRules)) return 'deny';
+  // The credential guard's files, in every mode, bypass included.
+  if (namesGuardedPath(call, ctx.denyRules, ctx.cwd)) return 'deny';
   // Before bypass too: what is typed into such a program skips every rule.
   if (call.toolName === 'Bash' && opensInteractiveInput(String(call.input.command ?? ''))) return 'deny';
   if (ctx.readOnly) {
