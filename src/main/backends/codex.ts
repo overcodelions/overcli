@@ -10,6 +10,7 @@
 import { randomUUID } from 'node:crypto';
 import { codexTransportPermissions } from '../permissionRules';
 import { withBatchingDirective } from './turbo';
+import { codexConfigFlags } from './ergo';
 import { extractCodexExecSnapshot } from '../streamSnapshot';
 import { resolveSymlinkWritableRoots } from '../workspace';
 import type { StreamEvent } from '../../shared/types';
@@ -70,6 +71,7 @@ export const codexBackend: BackendSpec = {
     if (args.networkAccess && sandbox === 'workspace-write') {
       a.push('-c', 'sandbox_workspace_write.network_access=true');
     }
+    if (args.codexConfig) a.push(...codexConfigFlags(args.codexConfig));
     a.push('-s', sandbox, '-a', approval, 'exec', '--skip-git-repo-check');
     // Coordinator-style cwds (folders of symlinks pointing into each
     // member worktree) need their symlink targets explicitly granted as

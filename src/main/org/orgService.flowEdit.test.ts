@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { Flow, FlowStep } from '../../shared/flows/schema';
 import type { Worker } from '../../shared/flows/worker';
 import type { Backend } from '../../shared/types';
@@ -234,7 +234,7 @@ describe('planning model, by hand', () => {
   it('shows its model and its backend\u2019s choices, lets its manager pick one, and refuses one its backend lacks', () => {
     const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
     const before = h.svc.update(pat, 'triage', {});
-    expect(before.ok && before.worker.planning).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-5', choices: expect.arrayContaining([{ id: 'claude-opus-5-5', tier: 'thinking' }]) });
+    expect(before.ok && before.worker.planning).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-5', choices: expect.arrayContaining([{ backend: 'claude', id: 'claude-opus-5-5', tier: 'thinking', label: 'Claude Opus 5.5' }]) });
     const res = h.svc.update(pat, 'triage', { heartbeatModel: 'claude-opus-5-5' });
     expect(res.ok && res.worker.planning?.model).toBe('claude-opus-5-5');
     expect(h.svc.update(pat, 'triage', { heartbeatModel: 'gpt-6.2-sol' })).toMatchObject({ ok: false, error: expect.stringContaining('isn\u2019t a claude model') });
@@ -251,7 +251,64 @@ describe('planning model, by hand', () => {
     const hist = h.svc.workerHistory(admin, 'Triage');
     if (!hist.ok) throw new Error(hist.error);
     expect(hist.versions[0].changed).toEqual(expect.arrayContaining(['its conversation model', 'the model limit']));
-    expect(said.some((x) => x.includes('its conversation model to claude-opus-5-5') && x.includes('let it use any model'))).toBe(true);
+    expect(said.some((x) => x.includes('its conversation model to Claude Opus 5.5') && x.includes('let it use any model'))).toBe(true);
+  });
+
+  it('offers only the backends signed in here, and Ergo only where Bedrock is in reach', () => {
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const deps = (h.svc as unknown as { deps: Record<string, unknown> }).deps;
+    const backendsOffered = () => {
+      const r = h.svc.update(pat, 'triage', {});
+      return [...new Set((r.ok && r.worker.planning?.choices || []).map((c) => c.backend))];
+    };
+    // Before the first sign-in check: its own backend only.
+    expect(backendsOffered()).toEqual(['claude']);
+    // Codex with no OpenAI sign-in, but Bedrock in reach: Ergo alone.
+    vi.stubEnv('AWS_REGION', 'us-east-1');
+    deps.models = { flows: () => [], save: () => ({ ok: true }), healthy: async () => ['claude'], healthyNow: () => ['claude'], codexBedrock: () => true };
+    const bedrockOnly = h.svc.update(pat, 'triage', {});
+    expect((bedrockOnly.ok && bedrockOnly.worker.planning?.choices || []).filter((c) => c.backend === 'codex').map((c) => c.id)).toEqual(['ergo-1.0']);
+    vi.unstubAllEnvs();
+    deps.models = { flows: () => [], save: () => ({ ok: true }), healthy: async () => ['claude', 'codex'], healthyNow: () => ['claude', 'codex'] };
+    expect(backendsOffered()).toEqual(['claude', 'codex']);
+    vi.stubEnv('AWS_REGION', '');
+    vi.stubEnv('AWS_DEFAULT_REGION', '');
+    vi.stubEnv('AWS_BEARER_TOKEN_BEDROCK', '');
+    vi.stubEnv('OVERCLI_BEDROCK_GATEWAY', '');
+    try {
+      const r = h.svc.update(pat, 'triage', {});
+      expect((r.ok && r.worker.planning?.choices || []).map((c) => c.id)).not.toContain('ergo-1.0');
+      vi.stubEnv('AWS_REGION', 'us-east-1');
+      const r2 = h.svc.update(pat, 'triage', {});
+      expect((r2.ok && r2.worker.planning?.choices || []).map((c) => c.id)).toContain('ergo-1.0');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('moves it to another backend with a model of that backend, and only then', () => {
+    vi.stubEnv('AWS_REGION', 'us-east-1');
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const said: string[] = [];
+    (h.svc as unknown as { deps: Record<string, unknown> }).deps.audit = { append: (e: { what: string }) => said.push(e.what), list: () => [] };
+    (h.svc as unknown as { deps: Record<string, unknown> }).deps.models = { flows: () => [], save: () => ({ ok: true }), healthy: async () => ['claude', 'codex'], healthyNow: () => ['claude', 'codex'] };
+    const before = h.svc.update(pat, 'triage', {});
+    expect(before.ok && before.worker.planning?.choices).toEqual(expect.arrayContaining([{ backend: 'codex', id: 'ergo-1.0', tier: 'thinking', label: 'Amazon Ergo 1.0 (Codex, Bedrock)' }]));
+    expect(h.svc.update(pat, 'triage', { heartbeatBackend: 'codex' })).toMatchObject({ ok: false, error: expect.stringContaining('Pick a model') });
+    expect(h.svc.update(pat, 'triage', { heartbeatBackend: 'codex', heartbeatModel: 'claude-opus-5-5' })).toMatchObject({ ok: false, error: expect.stringContaining('isn\u2019t a codex model') });
+    expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'claude', heartbeatModel: 'claude-sonnet-5-5' });
+    const res = h.svc.update(pat, 'triage', { heartbeatBackend: 'codex', heartbeatModel: 'ergo-1.0' });
+    expect(res.ok && res.worker.planning).toMatchObject({ backend: 'codex', model: 'ergo-1.0' });
+    expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'codex', heartbeatModel: 'ergo-1.0' });
+    expect(said.some((x) => x.includes('its conversation model to Amazon Ergo 1.0 (Codex, Bedrock)'))).toBe(true);
+    const hist = h.svc.workerHistory(pat, 'Triage');
+    if (!hist.ok) throw new Error(hist.error);
+    expect(hist.versions[0].changed).toEqual(['its conversation model']);
+    // Restore puts the backend back with the model.
+    const back = h.svc.restoreWorker(pat, 'Triage', hist.versions[1].id);
+    expect(back).toMatchObject({ ok: true });
+    expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'claude', heartbeatModel: 'claude-sonnet-5-5' });
+    vi.unstubAllEnvs();
   });
 });
 

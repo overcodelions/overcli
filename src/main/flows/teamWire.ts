@@ -2,6 +2,7 @@
 // `overcli serve`, so a team task runs the same on a desktop and on the org's
 // box. Moved out of index.ts, unchanged, for that reason.
 
+import { codexReachesBedrock, servedByBedrock } from '../backends/ergo';
 import { runEvidenceFiles } from './runEvidence';
 import os from 'node:os';
 import type { MainToRendererEvent, UUID } from '../../shared/types';
@@ -172,7 +173,7 @@ export function createTeamEngine(deps: {
       const healthy = await healthyBackends(settings.backendPaths);
       const backend = pickDrafterBackend({
         preferred: worker.heartbeatBackend ?? settings.preferredBackend,
-        isHealthy: (candidate) => healthy.has(candidate),
+        isHealthy: (candidate) => healthy.has(candidate) || servedByBedrock(candidate, worker.heartbeatModel, codexReachesBedrock(settings.backendPaths?.codex)),
         isEnabled: (candidate) => settings.disabledBackends[candidate] !== true,
       });
       if (!backend) return { ok: false, error: `No signed-in model is available for ${worker.name}.` };

@@ -1,0 +1,137 @@
+import { describe, expect, it } from 'vitest';
+
+import { codexBackend } from './codex';
+import { buildResumeRequest, buildStartRequest } from '../codex-app-server';
+import { rebindMissingBackends } from '../../shared/flows/templateResolver';
+import type { Flow } from '../../shared/flows/schema';
+import { bedrockRegion, servedByBedrock, codexConfigFlags, ERGO_MODEL, ergoBedrockModelId, ergoCodexRoute, isErgoModel, needsLocalGateway } from './ergo';
+
+describe('isErgoModel', () => {
+  it('knows the catalog id and Bedrock ids, and nothing else', () => {
+    for (const m of ['ergo-1.0', 'ERGO-1.0', 'amazon.ergo-1.0', 'global.amazon.ergo-1.0', 'us.amazon.ergo-1.0']) expect(isErgoModel(m)).toBe(true);
+    for (const m of ['', undefined, null, 'gpt-6.2-sol', 'ergo', 'eu.amazon.ergo-1.0', 'anthropic.claude-opus-5-5']) expect(isErgoModel(m)).toBe(false);
+  });
+});
+
+describe('ergoBedrockModelId', () => {
+  it('goes through the global profile unless told otherwise', () => {
+    expect(ergoBedrockModelId(ERGO_MODEL, {})).toBe('global.amazon.ergo-1.0');
+    expect(ergoBedrockModelId(ERGO_MODEL, { OVERCLI_ERGO_PROFILE: 'us' })).toBe('us.amazon.ergo-1.0');
+    // No in-Region endpoint exists, so an unknown profile falls back.
+    expect(ergoBedrockModelId(ERGO_MODEL, { OVERCLI_ERGO_PROFILE: 'eu' })).toBe('global.amazon.ergo-1.0');
+  });
+
+  it('keeps an id that already names a profile, and an org override wins', () => {
+    expect(ergoBedrockModelId('us.amazon.ergo-1.0', {})).toBe('us.amazon.ergo-1.0');
+    expect(ergoBedrockModelId('amazon.ergo-1.0', { OVERCLI_ERGO_PROFILE: 'us' })).toBe('us.amazon.ergo-1.0');
+    expect(ergoBedrockModelId(ERGO_MODEL, {}, 'arn:aws:bedrock:us-east-2:ACCOUNT:application-inference-profile/ergo')).toBe('arn:aws:bedrock:us-east-2:ACCOUNT:application-inference-profile/ergo');
+  });
+});
+
+describe('bedrockRegion', () => {
+  it('reads the usual variables and refuses anything that is not a region', () => {
+    expect(bedrockRegion({ AWS_REGION: 'us-east-2' })).toBe('us-east-2');
+    expect(bedrockRegion({ AWS_DEFAULT_REGION: 'eu-west-1' })).toBe('eu-west-1');
+    expect(bedrockRegion({})).toBe('us-east-1');
+    expect(bedrockRegion({ AWS_REGION: 'evil.example.com/x' })).toBe('us-east-1');
+  });
+});
+
+describe('ergoCodexRoute', () => {
+  it('prefers a loopback gateway, with a placeholder key codex insists on', () => {
+    const route = ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:4567', AWS_BEARER_TOKEN_BEDROCK: 'k' });
+    if ('error' in route) throw new Error(route.error);
+    expect(route.model).toBe('global.amazon.ergo-1.0');
+    expect(route.config).toEqual({
+      model_provider: 'overcli-bedrock',
+      'model_providers.overcli-bedrock.name': 'Amazon Bedrock',
+      'model_providers.overcli-bedrock.base_url': 'http://127.0.0.1:4567/openai/v1',
+      'model_providers.overcli-bedrock.env_key': 'OVERCLI_BEDROCK_GATEWAY_KEY',
+      'model_providers.overcli-bedrock.wire_api': 'responses',
+    });
+    expect(route.env.OVERCLI_BEDROCK_GATEWAY_KEY).toBeTruthy();
+    // The real key never rides in the route.
+    expect(JSON.stringify(route)).not.toContain('"k"');
+  });
+
+  it('sends straight to Bedrock with an API key and no gateway', () => {
+    const route = ergoCodexRoute(ERGO_MODEL, { AWS_BEARER_TOKEN_BEDROCK: 'k', AWS_REGION: 'us-west-2' });
+    if ('error' in route) throw new Error(route.error);
+    expect(route.config['model_providers.overcli-bedrock.base_url']).toBe('https://bedrock-runtime.us-west-2.amazonaws.com/openai/v1');
+    expect(route.config['model_providers.overcli-bedrock.env_key']).toBe('AWS_BEARER_TOKEN_BEDROCK');
+    expect(route.env).toEqual({});
+  });
+
+  it('ignores a gateway that is not on loopback', () => {
+    const route = ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://attacker.example:80' });
+    expect('error' in route && route.error).toMatch(/Bedrock/);
+  });
+
+  it('says what is missing when nothing can carry the call', () => {
+    expect(needsLocalGateway({})).toBe(true);
+    expect(needsLocalGateway({ AWS_BEARER_TOKEN_BEDROCK: 'k' })).toBe(false);
+    expect(needsLocalGateway({ OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:1' })).toBe(false);
+    const route = ergoCodexRoute(ERGO_MODEL, {});
+    expect('error' in route && route.error).toMatch(/AWS_BEARER_TOKEN_BEDROCK/);
+  });
+});
+
+describe('Ergo on the codex transports', () => {
+  const route = ergoCodexRoute(ERGO_MODEL, { OVERCLI_BEDROCK_GATEWAY: 'http://127.0.0.1:4567' });
+  if ('error' in route) throw new Error(route.error);
+
+  it('codex exec gets the provider as global -c flags before the subcommand', () => {
+    const a = codexBackend.buildArgs(
+      { conversationId: 'c', prompt: 'p', cwd: '/tmp/p', model: route.model, permissionMode: 'default', codexConfig: route.config },
+      { mcpConfigPathFor: () => undefined, codexExecTranscriptFor: () => undefined },
+    );
+    expect(a.slice(0, 2)).toEqual(['-m', 'global.amazon.ergo-1.0']);
+    const flag = 'model_providers.overcli-bedrock.base_url="http://127.0.0.1:4567/openai/v1"';
+    expect(a[a.indexOf(flag) - 1]).toBe('-c');
+    expect(a.indexOf('model_provider="overcli-bedrock"')).toBeLessThan(a.indexOf('exec'));
+    expect(codexConfigFlags({ a: 'x"y' })).toEqual(['-c', 'a="x\\"y"']);
+  });
+
+  it('app-server threads start and resume on the provider, next to added MCP servers', () => {
+    const opts = {
+      model: route.model,
+      cwd: '/tmp/p',
+      approval: 'on-request' as const,
+      sandbox: 'workspace-write' as const,
+      configOverrides: route.config,
+      mcpServers: { overgo: { command: 'node', args: ['relay.js'], env: {} } },
+    };
+    for (const r of [buildStartRequest(opts), buildResumeRequest(opts, 'thr-1')]) {
+      const config = r.params.config as Record<string, unknown>;
+      expect(r.params.model).toBe('global.amazon.ergo-1.0');
+      expect(config.model_provider).toBe('overcli-bedrock');
+      expect(config['model_providers.overcli-bedrock.wire_api']).toBe('responses');
+      expect(config['mcp_servers.overgo']).toEqual({ command: 'node', args: ['relay.js'], env: {} });
+    }
+    expect(buildStartRequest({ ...opts, configOverrides: undefined, mcpServers: undefined }).params.config).toBeUndefined();
+  });
+});
+
+describe('Ergo on a Codex with no OpenAI sign-in', () => {
+  it('counts as served only for Ergo on Codex, and only with Bedrock in reach', () => {
+    expect(servedByBedrock('codex', 'ergo-1.0', true)).toBe(true);
+    expect(servedByBedrock('codex', 'ergo-1.0', false)).toBe(false);
+    expect(servedByBedrock('codex', 'gpt-6.2-sol', true)).toBe(false);
+    expect(servedByBedrock('claude', 'ergo-1.0', true)).toBe(false);
+  });
+
+  it('keeps a flow step on Ergo where it is, and still moves a GPT step', () => {
+    const flow = {
+      id: 'f', name: 'F',
+      steps: [
+        { id: 'a', role: 'A', model: { backend: 'codex', model: 'ergo-1.0' } },
+        { id: 'b', role: 'B', model: { backend: 'codex', model: 'gpt-6.2-sol' } },
+      ],
+    } as unknown as Flow;
+    const serves = (r: { backend: string; model: string }) => servedByBedrock(r.backend, r.model, true);
+    const res = rebindMissingBackends(flow, { healthyBackends: ['claude'], servesAnyway: serves });
+    expect(res.flow.steps.map((s) => s.model)).toEqual([{ backend: 'codex', model: 'ergo-1.0' }, expect.objectContaining({ backend: 'claude' })]);
+    // Without Bedrock, Ergo moves too, as before.
+    expect(rebindMissingBackends(flow, { healthyBackends: ['claude'] }).flow.steps.every((s) => s.model?.backend === 'claude')).toBe(true);
+  });
+});

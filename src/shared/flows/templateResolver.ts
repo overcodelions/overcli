@@ -136,9 +136,16 @@ export function pickForParticipant(
 /// with only Claude. Returns the input itself when nothing moved.
 export function rebindMissingBackends(
   flow: Flow,
-  ctx: { healthyBackends: Backend[]; preferredBackend?: Backend; modelDefaults?: FlowModelDefaults },
+  ctx: {
+    healthyBackends: Backend[];
+    preferredBackend?: Backend;
+    modelDefaults?: FlowModelDefaults;
+    /// A model this machine runs although its backend isn't signed in (Ergo
+    /// on Codex, served by Bedrock): it stays where it is.
+    servesAnyway?: (r: FlowModelRef) => boolean;
+  },
 ): { flow: Flow; moved: Array<{ from: string; to: string }> } {
-  const missing = (r: FlowModelRef) => !ctx.healthyBackends.includes(r.backend);
+  const missing = (r: FlowModelRef) => !ctx.healthyBackends.includes(r.backend) && !ctx.servesAnyway?.(r);
   const refs: FlowModelRef[] = [...(flow.participants ?? []), ...flow.steps.flatMap((s) => (!s.participantId && s.model ? [s.model] : []))];
   if (!ctx.healthyBackends.length || !refs.some(missing)) return { flow, moved: [] };
   const out: Flow = JSON.parse(JSON.stringify(flow));

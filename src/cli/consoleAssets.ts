@@ -8416,17 +8416,30 @@ export const CONSOLE_JS = String.raw`
               var TIER = { fast: 'Fast', standard: 'Standard', thinking: 'Thinking', frontier: 'Frontier' };
               var said = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
               if (!p.choices.length) return h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: p.model + ' on ' + p.backend + '.' });
-              var known = p.choices.some(function (c) { return c.id === p.model; });
+              // Grouped by backend, valued backend|model: picking a model on
+              // another backend (Codex, for Ergo on Bedrock) moves it there.
+              var keyOf = function (b, id) { return b + '|' + id; };
+              var current = keyOf(p.backend, p.model);
+              var known = p.choices.some(function (c) { return keyOf(c.backend || p.backend, c.id) === current; });
+              var groups = [];
+              p.choices.forEach(function (c) {
+                var b = c.backend || p.backend;
+                var g = groups.filter(function (x) { return x.b === b; })[0];
+                if (!g) { g = { b: b, opts: [] }; groups.push(g); }
+                g.opts.push(h('option', { value: keyOf(b, c.id), text: (c.label || c.id) + ' · ' + (TIER[c.tier] || c.tier), selected: keyOf(b, c.id) === current }));
+              });
               var sel = h('select', { 'aria-label': 'Conversation model', style: 'max-width:420px', disabled: !w.youManage },
-                (known ? [] : [h('option', { value: p.model, text: p.model + ' (no longer offered)', selected: true })]).concat(p.choices.map(function (c) {
-                  return h('option', { value: c.id, text: c.id + ' · ' + (TIER[c.tier] || c.tier), selected: c.id === p.model });
+                (known ? [] : [h('option', { value: current, text: p.model + ' (no longer offered)', selected: true })]).concat(groups.map(function (g) {
+                  return h('optgroup', { label: ({ claude: 'Claude', codex: 'Codex', gemini: 'Gemini', copilot: 'Copilot' })[g.b] || g.b }, g.opts);
                 })));
               sel.onchange = function () {
-                var was = p.model;
+                var was = current;
+                var cut = sel.value.indexOf('|');
+                var nb = sel.value.slice(0, cut), nm = sel.value.slice(cut + 1);
                 sel.disabled = true;
-                api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { heartbeatModel: sel.value } }).then(function (x) {
+                api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: nb === p.backend ? { heartbeatModel: nm } : { heartbeatBackend: nb, heartbeatModel: nm } }).then(function (x) {
                   sel.disabled = false; said.textContent = ''; said.appendChild(msg(x, 'Saved. Its next turn uses it.'));
-                  if (x.ok !== false) p.model = sel.value; else sel.value = was;
+                  if (x.ok !== false) { p.model = nm; p.backend = nb; current = sel.value; } else sel.value = was;
                 });
               };
               // Its flows' steps and their models, read only: where the work runs.
@@ -14940,7 +14953,7 @@ export const CONSOLE_JS = String.raw`
           var auto = c.auto[t[0]];
           var autoText = auto ? 'Auto (' + auto + ')' : 'Auto (same as ' + (t[0] === 'frontier' ? 'Thinking' : 'Fast') + ')';
           var sel = h('select', { 'aria-label': c.backend + ' ' + t[1] }, [h('option', { value: '', text: autoText, selected: !mine[t[0]] })].concat(c.models.map(function (m) {
-            return h('option', { value: m.id, text: m.id + (m.tier !== t[0] ? ' (' + m.tier + ')' : ''), selected: mine[t[0]] === m.id });
+            return h('option', { value: m.id, text: (m.label || m.id) + (m.tier !== t[0] ? ' (' + m.tier + ')' : ''), selected: mine[t[0]] === m.id });
           })));
           tierSelects.push({ backend: c.backend, tier: t[0], sel: sel });
           return h('label', { class: 'field' }, h('span', null, t[1], h('span', { class: 'faint', style: 'font-size:12.5px;font-weight:400', text: ' · ' + t[2] })), sel);

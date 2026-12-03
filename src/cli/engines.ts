@@ -1,3 +1,4 @@
+import { codexReachesBedrock, servedByBedrock } from '../main/backends/ergo';
 import type { NotifyPerson } from '../main/slack/wire';
 import { runEvidenceDir } from '../main/flows/runEvidence';
 import { roleToolsFor } from '../shared/org/roleTools';
@@ -329,7 +330,7 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
       const healthy = await healthyBackends(settings.backendPaths);
       const backend = pickDrafterBackend({
         preferred: worker.heartbeatBackend ?? settings.preferredBackend,
-        isHealthy: (candidate) => healthy.has(candidate),
+        isHealthy: (candidate) => healthy.has(candidate) || servedByBedrock(candidate, worker.heartbeatModel, codexReachesBedrock(settings.backendPaths?.codex)),
         isEnabled: (candidate) => settings.disabledBackends[candidate] !== true,
       });
       if (!backend) return { ok: false, error: 'No signed-in model is available to answer the flow.' };
@@ -584,23 +585,29 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
       log: (m) => log('info', 'org.cloud', m),
     });
     const onBedrock = /^(1|true|yes)$/i.test(process.env.CLAUDE_CODE_USE_BEDROCK?.trim() ?? '') && !process.env.AWS_BEARER_TOKEN_BEDROCK?.trim();
+    if (onBedrock && !region) throw new Error('CLAUDE_CODE_USE_BEDROCK is on but AWS_REGION is not set: workers could not reach the model.');
+    // The proxy also carries Codex's calls to Bedrock-hosted open models
+    // (Ergo, backends/ergo.ts), so it runs wherever a region is set, not only
+    // for Claude on Bedrock. Its signer loads on the first call, so an idle
+    // proxy costs one loopback listener. With a Bedrock API key on the server
+    // those calls carry the key instead of the role's signature.
     let proxy: BedrockProxy | null = null;
-    if (onBedrock) {
-      if (!region) throw new Error('CLAUDE_CODE_USE_BEDROCK is on but AWS_REGION is not set: workers could not reach the model.');
+    if (region) {
       let signer: Promise<BedrockSigner> | null = null;
       proxy = new BedrockProxy({
         region,
         signer: { sign: async (r) => (await (signer ??= sdk().then((m) => m.bedrockSigner(region)))).sign(r) },
+        bearerToken: () => process.env.AWS_BEARER_TOKEN_BEDROCK?.trim() || undefined,
         log: (m) => log('warn', 'org.cloud', m),
       });
     }
-    addRunEnv((env) => ({ ...lockedCloudEnv(env, emptyConfig), ...(proxy?.env() ?? {}) }));
+    addRunEnv((env) => ({ ...lockedCloudEnv(env, emptyConfig), ...(onBedrock ? (proxy?.env() ?? {}) : {}), ...(proxy?.gatewayEnv() ?? {}) }));
     addConversationEnv((id) => broker.envFor(id));
     // Saved tools run as the server through the relay: give them the
     // worker's role too, except the server's own.
     setRelayToolEnv((ctx, env, toolEnv) => relayToolCloudEnv(ctx.tool, env, toolEnv, { serverTools: [OVERDB_TOOL, TEST_SYSTEMS_TOOL], emptyConfig, worker: broker.envFor(ctx.conversationId) }));
     void Promise.all([broker.start(), proxy?.start()]).then(
-      () => log('info', 'org.cloud', `workers get cloud roles of their own${proxy ? ', and Claude on Bedrock through the server' : ''}`),
+      () => log('info', 'org.cloud', `workers get cloud roles of their own${onBedrock ? ', and Claude on Bedrock through the server' : ''}${proxy ? '; Bedrock-hosted models reach Codex through the server' : ''}`),
       (err) => log('error', 'org.cloud', `worker cloud access did not start: ${err instanceof Error ? err.message : String(err)}`),
     );
   }

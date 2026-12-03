@@ -21,7 +21,7 @@ import { STARTER_ROLES, asCatalogRole, starterRole, type StarterRole } from '../
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
 import { isAdmin, parseOrgPolicy, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
 import { isSlackUserId } from '../../shared/flows/worker';
-import { PREMIUM_MODELS, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
+import { PREMIUM_MODELS, friendlyModelLabel, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
 import type { Backend } from '../../shared/types';
 import { modelProvider, type ModelProviderKind } from '../backends/providerModels';
@@ -150,7 +150,7 @@ const TIERS: ModelSpeed[] = ['fast', 'standard', 'thinking', 'frontier'];
 function modelChoices(): EditableRules['modelChoices'] {
   return (Object.keys(PREMIUM_MODELS) as Array<Exclude<Backend, 'ollama'>>).map((backend) => ({
     backend,
-    models: PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id) })),
+    models: PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id), label: friendlyModelLabel(backend, id) })),
     auto: Object.fromEntries(TIERS.map((t) => [t, latestAtTier(backend, t)]).filter(([, m]) => !!m)),
   }));
 }
@@ -212,7 +212,7 @@ export interface EditableRules {
   /// Read only, for Setup → Models: each provider's models with their tier,
   /// what Auto means at each tier, and how many workers each ceiling would
   /// move down (null: this server can't count them).
-  modelChoices: Array<{ backend: Exclude<Backend, 'ollama'>; models: Array<{ id: string; tier: ModelSpeed }>; auto: Partial<Record<ModelSpeed, string>> }>;
+  modelChoices: Array<{ backend: Exclude<Backend, 'ollama'>; models: Array<{ id: string; tier: ModelSpeed; label: string }>; auto: Partial<Record<ModelSpeed, string>> }>;
   ceilingPreview: Record<ModelCeiling, number> | null;
   workerAccess: WorkerAccess | null;
   /// Read only, for the Permissions page: whether this server lets the

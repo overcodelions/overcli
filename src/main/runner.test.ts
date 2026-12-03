@@ -80,7 +80,7 @@ import {
   chatAskRules,
 } from './runner';
 import type { Backend, StreamEvent } from '../shared/types';
-import { closeRunToolRelay, runToolLaunch } from './org/runToolRelay';
+import { closeRunToolRelay, readOnlyRunAllows, runToolLaunch } from './org/runToolRelay';
 import { setOrgChatSource } from './org/orgChatTools';
 import { setActiveWorkerUser } from './org/workerUser';
 import { clearHost, hasHost, host, setHost } from './host';
@@ -136,7 +136,7 @@ describe('oneShot unattended tool allowlists', () => {
     expect(send).toHaveBeenCalledWith(expect.objectContaining({ chrome: expected }));
   });
 
-  it.each(['codex', 'gemini', 'copilot'] as const)(
+  it.each(['gemini', 'copilot'] as const)(
     'rejects %s rather than silently launching with an unenforceable deny or allow list',
     async (backend) => {
       const manager = new RunnerManager(() => {}, () => ({ backends: {} }) as never);
@@ -147,6 +147,38 @@ describe('oneShot unattended tool allowlists', () => {
       }
     },
   );
+
+  it('holds a codex turn on a reads-only allowlist to reading, and still rejects anything more', async () => {
+    const manager = new RunnerManager(() => {}, () => ({ backends: {} }) as never);
+    for (const enabledTools of [[], ['Edit'], ['Grep', 'Bash(git log:*)'], ['WebSearch'], ['Read', 'Write'], ['Read', 'Bash(git log:*)', 'Edit']]) {
+      await expect(
+        manager.oneShot({ backend: 'codex', model: '', prompt: 'test', cwd: '/repo', enabledTools }),
+      ).resolves.toMatchObject({ ok: false, error: expect.stringContaining('not enforceable') });
+    }
+    const send = vi.fn(() => ({ ok: false as const, error: 'stop after capture' }));
+    (manager as unknown as { send: typeof send }).send = send;
+    await manager.oneShot({ backend: 'codex', model: '', prompt: 'test', cwd: '/repo', enabledTools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch'], permissionMode: 'acceptEdits' });
+    // Codex's read-only sandbox, whatever the caller asked for, and its tools read-only.
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ backend: 'codex', permissionMode: 'plan', readOnlyTools: true }));
+    // A worker's conversation turn: reads, its repos' git reads, and its checks.
+    send.mockClear();
+    await manager.oneShot({ backend: 'codex', model: '', prompt: 'test', cwd: '/repo', enabledTools: ['Read', 'Glob', 'Grep', 'WebSearch', 'WebFetch', 'Bash(git diff:*)', 'Bash(git -C acme-api status:*)', 'Bash(npm run lint-changed:*)', 'Bash(npm test:*)', 'Bash'] });
+    expect(send).toHaveBeenCalledWith(expect.objectContaining({ permissionMode: 'plan', readOnlyTools: true }));
+  });
+
+  it('names only what Codex can\'t hold to reading when it refuses', async () => {
+    const manager = new RunnerManager(() => {}, () => ({ backends: {} }) as never);
+    const res = await manager.oneShot({ backend: 'codex', model: '', prompt: 'test', cwd: '/repo', enabledTools: ['Read', 'Bash(git log:*)', 'Edit'] });
+    expect(res).toMatchObject({ ok: false, error: expect.stringMatching(/asks for Edit\. /) });
+  });
+
+  it('leaves the relay\'s read-only mark behind on no codex turn', async () => {
+    const manager = new RunnerManager(() => {}, () => ({ backends: {} }) as never);
+    const send = vi.fn(() => ({ ok: false as const, error: 'stop after capture' }));
+    (manager as unknown as { send: typeof send }).send = send;
+    await manager.oneShot({ backend: 'codex', model: '', prompt: 'test', cwd: '/repo', conversationId: 'conv-ro' as never, enabledTools: ['Read'], mcpDeniedTools: ['mcp__db__list_rows'] });
+    expect(readOnlyRunAllows('conv-ro', 'db', 'list_tables')).toBeUndefined();
+  });
 });
 
 describe('oneShot approval prompts', () => {

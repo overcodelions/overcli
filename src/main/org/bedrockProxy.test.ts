@@ -43,6 +43,41 @@ describe('BedrockProxy', () => {
     }
   });
 
+  it('lets Bedrock\'s OpenAI-compatible model calls through, and nothing else under /openai', () => {
+    expect(bedrockPath('/openai/v1/responses')).toBe('/openai/v1/responses');
+    expect(bedrockPath('/openai/v1/chat/completions')).toBe('/openai/v1/chat/completions');
+    for (const p of ['/openai/v1/files', '/openai/v1/batches', '/openai/v1/responses?x=1', '/openai/v1/responses?', '/openai/v1/responses/abc', '/openai/v2/responses']) expect(bedrockPath(p)).toBeNull();
+  });
+
+  it('gives codex its URL, signs a Responses call, or sends the server\'s API key when it has one', async () => {
+    const sign = vi.fn(async (r: { headers: Record<string, string> }) => ({ ...r.headers, authorization: 'AWS4-HMAC-SHA256 signed' }));
+    const send = vi.fn(async () => ({ status: 200, headers: { 'content-type': 'text/event-stream' }, body: Readable.from([Buffer.from('data: {}\n\n')]) }));
+    let key: string | undefined;
+    const proxy = new BedrockProxy({ region: 'us-east-2', signer: { sign }, bearerToken: () => key, send, log: () => {} });
+    expect(proxy.gatewayEnv()).toEqual({});
+    await proxy.start();
+    try {
+      const base = proxy.gatewayEnv().OVERCLI_BEDROCK_GATEWAY;
+      expect(base).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+      const call = () => fetch(`${base}/openai/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer placeholder-from-codex' }, body: '{"model":"global.amazon.ergo-1.0"}' });
+      const signed = await call();
+      expect(signed.headers.get('content-type')).toBe('text/event-stream');
+      expect(await signed.text()).toBe('data: {}\n\n');
+      expect(sign).toHaveBeenCalledTimes(1);
+      expect((sign.mock.calls[0][0] as unknown as { path: string }).path).toBe('/openai/v1/responses');
+      expect((send.mock.calls[0] as unknown as [URL, Record<string, string>])[1].authorization).toBe('AWS4-HMAC-SHA256 signed');
+
+      key = 'server-bedrock-key';
+      await (await call()).text();
+      expect(sign).toHaveBeenCalledTimes(1);
+      const [url, headers] = send.mock.calls[1] as unknown as [URL, Record<string, string>];
+      expect(url.href).toBe('https://bedrock-runtime.us-east-2.amazonaws.com/openai/v1/responses');
+      expect(headers.authorization).toBe('Bearer server-bedrock-key');
+    } finally {
+      proxy.stop();
+    }
+  });
+
   it('forwards nothing but model calls', async () => {
     const sign = vi.fn();
     const proxy = new BedrockProxy({ region: 'us-east-1', signer: { sign }, send: vi.fn(), log: () => {} });

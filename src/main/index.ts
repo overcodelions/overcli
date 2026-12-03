@@ -5,6 +5,7 @@
 // lives here — the Store, the RunnerManager, health probes, stats.
 
 // First, before anything can read the userData path. See devProfile.ts.
+import { codexReachesBedrock, servedByBedrock } from './backends/ergo';
 import { effectiveScopes } from '../shared/flows/toolScope';
 import { runHoldingCheckout, worksInThreadCheckout } from '../shared/workerMentions';
 import './devProfile';
@@ -789,7 +790,7 @@ export function registerIpc(): void {
       const healthy = await healthyBackends(settings.backendPaths);
       const backend = pickDrafterBackend({
         preferred: worker.heartbeatBackend ?? settings.preferredBackend,
-        isHealthy: (candidate) => healthy.has(candidate),
+        isHealthy: (candidate) => healthy.has(candidate) || servedByBedrock(candidate, worker.heartbeatModel, codexReachesBedrock(settings.backendPaths?.codex)),
         isEnabled: (candidate) => settings.disabledBackends[candidate] !== true,
       });
       if (!backend) {

@@ -19,6 +19,7 @@ import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import { pickDrafterBackend } from '../../shared/flows/drafterBackend';
+import { ergoReachable, isErgoModel } from '../backends/ergo';
 import { PREMIUM_MODELS, canonicalizePremiumModel, friendlyModelLabel, isSupportedPremiumModel, modelSpeed, newestInFamily, type FlowModelDefaults } from '../../shared/modelCatalog';
 import type { RunChanges } from './runChanges';
 import { ticketFlowId, ticketFlowYaml, trackerOf } from './ticketFollowUp';
@@ -295,7 +296,7 @@ export interface WorkerSummary {
   aboveModelCeiling?: boolean;
   /// The model it plans its work on, and the ones its backend offers to
   /// pick from (none for a local model, typed by hand).
-  planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> };
+  planning?: { backend: Backend; model: string; choices: Array<{ backend: Backend; id: string; tier: string; label: string }> };
   /// The org's model limit (Setup → Models), when one is set.
   modelLimit?: ModelCeiling;
   /// Its cloud role (Worker.cloudRole): absent for the default, `none`, or a name.
@@ -1149,6 +1150,11 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     flows(ids: string[]): Flow[];
     save(flow: Flow): Result;
     healthy(): Promise<Backend[]>;
+    /// The last `healthy` answer, for what must answer at once; undefined
+    /// before the first.
+    healthyNow?(): Backend[] | undefined;
+    /// Whether Codex here runs Ergo on Bedrock with no OpenAI sign-in.
+    codexBedrock?(): boolean;
     /// What a run here falls back on: the preferred backend and model
     /// defaults, so the card names what the run would actually use.
     fallback?(): { preferredBackend?: Backend; modelDefaults?: FlowModelDefaults };
@@ -1749,7 +1755,7 @@ export class OrgService {
           ...((this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w)) ? { coding: true } : {}),
           ...(w.writesCode !== undefined ? { writesCode: w.writesCode } : {}),
           ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
-          ...planningOf(w),
+          ...planningOf(w, this.deps.models?.healthyNow?.(), this.deps.models?.codexBedrock?.() ?? false),
           ...(policy.workerModelCeiling ? { modelLimit: policy.workerModelCeiling } : {}),
           ...(w.cloudRole ? { cloudRole: w.cloudRole } : {}),
           ...(cloudRoles ? { cloudRoles } : {}),
@@ -4217,6 +4223,8 @@ export class OrgService {
       writesCode?: boolean | null;
       /// The model it plans on, on its own backend.
       heartbeatModel?: string;
+      /// The backend it plans on. Only with `heartbeatModel`, a model of it.
+      heartbeatBackend?: Backend;
       /// Above the org's model ceiling; null to hold it to the ceiling again. An admin's call.
       aboveModelCeiling?: boolean | null;
       /// Its cloud role by name, `none`, or null for the default. An admin's call.
@@ -4346,11 +4354,18 @@ export class OrgService {
       if (patch.audience === null || isEmptyAudience(patch.audience)) delete next.audience;
       else next.audience = patch.audience;
     }
-    if (patch.heartbeatModel !== undefined && patch.heartbeatModel.trim() !== w.heartbeatModel) {
-      const b = w.heartbeatBackend ?? 'claude';
+    if (patch.heartbeatBackend !== undefined) {
+      // Moving to another backend names a model on it: the old one wouldn't run there.
+      if (!(patch.heartbeatBackend in PREMIUM_MODELS)) return { ok: false, error: `${patch.heartbeatBackend} isn\u2019t a backend its conversations can run on.` };
+      if (patch.heartbeatModel === undefined) return { ok: false, error: 'Pick a model on that backend too.' };
+    }
+    const heartbeatBackend = patch.heartbeatBackend ?? w.heartbeatBackend ?? 'claude';
+    if (patch.heartbeatModel !== undefined && (patch.heartbeatModel.trim() !== w.heartbeatModel || heartbeatBackend !== (w.heartbeatBackend ?? 'claude'))) {
+      const b = heartbeatBackend;
       const id = b === 'ollama' ? patch.heartbeatModel.trim() : canonicalizePremiumModel(b, patch.heartbeatModel.trim());
       if (!id || (b !== 'ollama' && !isSupportedPremiumModel(b, id))) return { ok: false, error: `${patch.heartbeatModel} isn\u2019t a ${b} model this server offers.` };
       next.heartbeatModel = id;
+      if (patch.heartbeatBackend !== undefined) next.heartbeatBackend = patch.heartbeatBackend;
     }
     if (patch.writesCode !== undefined) {
       if (patch.writesCode === null) delete next.writesCode;
@@ -4530,9 +4545,10 @@ export class OrgService {
     if (!saved.ok) return saved;
     this.version(caller, w, next);
     if (renamedFrom) this.record(caller, `Renamed ${renamedFrom} to ${next.name}. Asking for ${renamedFrom} still finds it.`);
-    const rest = Object.keys(patch).filter((k) => k !== 'name');
+    // A backend move is said with its model.
+    const rest = Object.keys(patch).filter((k) => k !== 'name' && k !== 'heartbeatBackend');
     const said = (k: string) =>
-      k === 'heartbeatModel' ? `its conversation model to ${next.heartbeatModel}`
+      k === 'heartbeatModel' ? `its conversation model to ${friendlyModelLabel(next.heartbeatBackend ?? 'claude', next.heartbeatModel ?? '')}`
         : k === 'aboveModelCeiling' ? (next.aboveModelCeiling ? 'let it use any model' : 'held it to the model limit')
           : k;
     if (rest.length) this.record(caller, `Changed ${next.name}: ${rest.map(said).join(', ')}.`);
@@ -7327,6 +7343,7 @@ export class OrgService {
       ...(w.caps.prCommentAuthors?.length ? { prCommentAuthors: [...w.caps.prCommentAuthors] } : {}),
       ...(w.caps.alwaysAllow?.length ? { alwaysAllow: [...w.caps.alwaysAllow] } : {}),
       ...(w.heartbeatModel ? { heartbeatModel: w.heartbeatModel } : {}),
+      ...(w.heartbeatModel && w.heartbeatBackend ? { heartbeatBackend: w.heartbeatBackend } : {}),
       ...(w.aboveModelCeiling ? { aboveModelCeiling: true } : {}),
     };
   }
@@ -7340,10 +7357,10 @@ export class OrgService {
       jobDescription: 'its job', tagline: 'its tagline', mcpServers: 'its tools', toolScopes: 'how much of its tools', trust: 'its trust', visibility: 'who can ask it',
       budgetUSDPerMonth: 'its budget', cadence: 'when it runs', preferredFlowId: 'its usual flow', answersAtOnce: 'answers at once',
       skipCheckpoints: 'checkpoints', continueOpenPrs: 'the team\u2019s pull requests', anyoneMayStart: 'who may start its work', startAudience: 'who may start its work', approvers: 'who approves its work', prAuthors: 'whose pull requests', prCommentAuthors: 'whose review comments', alwaysAllow: 'what it may always do',
-      heartbeatModel: 'its conversation model', aboveModelCeiling: 'the model limit',
+      heartbeatModel: 'its conversation model', heartbeatBackend: 'its conversation model', aboveModelCeiling: 'the model limit',
     };
     const keys = [...new Set([...Object.keys(was), ...Object.keys(now)])] as Array<keyof WorkerConfig>;
-    const changed = keys.filter((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null)).map((k) => WORDS[k]);
+    const changed = [...new Set(keys.filter((k) => JSON.stringify(was[k] ?? null) !== JSON.stringify(now[k] ?? null)).map((k) => WORDS[k]))];
     if (!changed.length) return;
     const all = this.versionList();
     const mine = all.filter((v) => v.workerId === after.id);
@@ -7449,7 +7466,8 @@ export class OrgService {
       prAuthors: c.prAuthors ?? [],
       prCommentAuthors: c.prCommentAuthors ?? [],
       alwaysAllow: c.alwaysAllow ?? [],
-      ...(c.heartbeatModel ? { heartbeatModel: c.heartbeatModel } : {}),
+      // A version kept before the backend was is on the backend it has now.
+      ...(c.heartbeatModel ? { heartbeatModel: c.heartbeatModel, heartbeatBackend: (c.heartbeatBackend ?? found.worker.heartbeatBackend ?? 'claude') as Backend } : {}),
       ...(isAdmin(this.policy(), caller) ? { aboveModelCeiling: c.aboveModelCeiling === true ? true : null } : {}),
     });
     if (!res.ok) return res;
@@ -10790,9 +10808,24 @@ function stepCostsOf(run: FlowRun): Array<{ stepId: string; role: string; backen
 
 /// A worker's conversation model (`heartbeatModel`) for its settings page,
 /// with its backend's models.
-function planningOf(w: Worker): { planning?: { backend: Backend; model: string; choices: Array<{ id: string; tier: string }> } } {
+/// The models of every backend signed in here are offered, so a worker can
+/// move to another one (Codex, for Ergo on Bedrock). Its own backend is
+/// always listed, and is all there is until the first sign-in check lands;
+/// Ergo only where the server can reach Bedrock. One on a local Ollama model
+/// keeps it.
+function planningOf(w: Worker, healthy: Backend[] | undefined, codexBedrock: boolean, env: NodeJS.ProcessEnv = process.env): { planning?: { backend: Backend; model: string; choices: Array<{ backend: Backend; id: string; tier: string; label: string }> } } {
   if (!w.heartbeatModel) return {};
   const backend = w.heartbeatBackend ?? 'claude';
-  const choices = backend === 'ollama' ? [] : PREMIUM_MODELS[backend].map((id) => ({ id, tier: modelSpeed(id) }));
+  const signedIn = new Set<Backend>(healthy ?? []);
+  // Codex with no OpenAI sign-in still runs Ergo, on Bedrock: offered alone.
+  const here = new Set<Backend>([backend, ...signedIn, ...(codexBedrock ? (['codex'] as Backend[]) : [])]);
+  const bedrock = ergoReachable(env);
+  const offered = (b: Backend, id: string) =>
+    id === w.heartbeatModel || (isErgoModel(id) ? bedrock && (signedIn.has(b) || codexBedrock) : signedIn.has(b) || b === backend);
+  const choices = backend === 'ollama'
+    ? []
+    : (Object.keys(PREMIUM_MODELS) as Array<Exclude<Backend, 'ollama'>>)
+        .filter((b) => here.has(b))
+        .flatMap((b) => PREMIUM_MODELS[b].filter((id) => offered(b, id)).map((id) => ({ backend: b as Backend, id, tier: modelSpeed(id), label: friendlyModelLabel(b, id) })));
   return { planning: { backend, model: w.heartbeatModel, choices } };
 }

@@ -16,6 +16,7 @@
 // it persists across restarts and remembers the producer turn so "why did I
 // launch these" stays answerable.
 
+import { codexReachesBedrock, servedByBedrock } from '../backends/ergo';
 import { readsOnlyWithin, writesOnlyIn } from '../permissionPolicy';
 import { workerFilesDir } from './workerFiles';
 import { randomUUID } from 'node:crypto';
@@ -401,11 +402,16 @@ export class OrchestratorImpl {
     // Resolved up front — probing runs a CLI, so it's async (see health.ts)
     // and can't happen inside a sync predicate.
     const healthy = await healthyBackends(settings.backendPaths);
+    // Ergo on Codex needs Bedrock, not an OpenAI sign-in (backends/ergo.ts).
+    const bedrock = codexReachesBedrock(settings.backendPaths?.codex);
     const backend = pickDrafterBackend({
       preferred: args.backend ?? settings.preferredBackend,
-      isHealthy: (b: Backend) => healthy.has(b),
+      isHealthy: (b: Backend) => healthy.has(b) || servedByBedrock(b, args.model, bedrock),
       isEnabled: (b: Backend) => settings.disabledBackends[b] !== true,
     });
+    if (backend && args.backend && backend !== args.backend) {
+      log('warn', 'flows', `${args.backend} isn't available here, so this turn runs on ${backend}${args.model ? ` instead of ${args.model}` : ''}.`);
+    }
     if (!backend) {
       return {
         ok: false,

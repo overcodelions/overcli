@@ -55,6 +55,9 @@ export interface BackendSendArgs {
   /// wrong for a hidden drafting turn that wants full reasoning and simply
   /// has no use for tools.
   skipGlobalMcp?: boolean;
+  /// codex: config overrides as dotted keys, passed as `-c key=value`. Set
+  /// for a model served by another provider (Ergo on Bedrock, ergo.ts).
+  codexConfig?: Record<string, unknown>;
 }
 
 /// Lookups the runner exposes to a spec. Lets a spec resolve per-conv

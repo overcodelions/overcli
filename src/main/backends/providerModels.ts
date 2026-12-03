@@ -48,6 +48,15 @@ export function setProviderModels(read: () => Record<string, string> | undefined
   overridesOf = read;
 }
 
+/// The org's own id for `model`, when Setup → Model ids names one exactly.
+export function providerModelOverride(model: string): string | undefined {
+  try {
+    return overridesOf()?.[model]?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /// `providerModelId` for the server this process runs as.
 export function resolveClaudeModel(model: string, env: NodeJS.ProcessEnv = process.env): string {
   const provider = modelProvider(env);

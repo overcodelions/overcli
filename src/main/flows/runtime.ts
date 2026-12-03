@@ -21,6 +21,7 @@
 // the sidebar but are otherwise normal Conversations that the existing
 // runner pipeline drives.
 
+import { codexReachesBedrock, servedByBedrock } from '../backends/ergo';
 import { SERVER_TOOL, roleRunNote } from '../../shared/org/roleTools';
 import { TEST_SYSTEMS_TOOL } from '../../shared/testSystems';
 import { removeRunEvidence } from './runEvidence';
@@ -5456,7 +5457,13 @@ export class FlowRuntimeImpl {
       return flow;
     }
     const settings = this.getSettings();
-    const res = rebindMissingBackends(flow, { healthyBackends: healthy, preferredBackend: settings.preferredBackend, modelDefaults: settings.flowModelDefaults });
+    const bedrock = codexReachesBedrock(settings.backendPaths?.codex);
+    const res = rebindMissingBackends(flow, {
+      healthyBackends: healthy,
+      preferredBackend: settings.preferredBackend,
+      modelDefaults: settings.flowModelDefaults,
+      servesAnyway: (ref) => servedByBedrock(ref.backend, ref.model, bedrock) && settings.disabledBackends?.codex !== true,
+    });
     if (res.moved.length) log('info', 'flows', `"${flow.name}" runs here with ${res.moved.map((m) => `${m.from} → ${m.to}`).join(', ')}: those backends aren't available on this machine.`);
     return res.flow;
   }

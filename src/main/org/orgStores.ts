@@ -516,6 +516,8 @@ export interface WorkerConfig {
   /// The model it plans on. Absent in versions kept before it was, which
   /// leave the current one alone when restored.
   heartbeatModel?: string;
+  /// The backend `heartbeatModel` is on. Absent in versions kept before it was.
+  heartbeatBackend?: string;
   /// An admin lifted it above the org's model ceiling.
   aboveModelCeiling?: boolean;
 }

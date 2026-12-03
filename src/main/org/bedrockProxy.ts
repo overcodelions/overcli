@@ -10,6 +10,12 @@
 //
 // Anything on the box can call it, workers included: the same model calls
 // their own `claude` makes for them anyway.
+//
+// Codex reaches Bedrock-hosted open models (Ergo, backends/ergo.ts) the same
+// way, on Bedrock's OpenAI-compatible Responses and Chat Completions paths.
+// With a Bedrock API key on the server, those calls carry the key rather than
+// a signature. The desktop runs one of these too (bedrockGateway.ts), signing
+// with the user's own profile.
 
 import http from 'node:http';
 import https from 'node:https';
@@ -29,6 +35,8 @@ export interface Upstream {
 export interface BedrockProxyDeps {
   region: string;
   signer: BedrockSigner;
+  /// A Bedrock API key to send instead of signing, when the server has one.
+  bearerToken?(): string | undefined;
   log(message: string): void;
   /// The request to Bedrock; tests replace it.
   send?(url: URL, headers: Record<string, string>, body: Buffer): Promise<Upstream>;
@@ -36,12 +44,16 @@ export interface BedrockProxyDeps {
 
 const ACTIONS = new Set(['invoke', 'invoke-with-response-stream', 'converse', 'converse-stream', 'count-tokens']);
 const MAX_BODY = 32 * 1024 * 1024;
+/// Bedrock's OpenAI-compatible model calls, exactly: nothing else under
+/// `/openai` (files, batches) is a model call.
+const OPENAI_PATHS = new Set(['/openai/v1/responses', '/openai/v1/chat/completions']);
 
 /// The Bedrock runtime path a request may go to, normalised the way the
 /// SDK encodes it, or null when it is not a model call.
 export function bedrockPath(raw: string): string | null {
   const [p, query] = raw.split('?');
-  if (query) return null;
+  if (query !== undefined) return null;
+  if (OPENAI_PATHS.has(p)) return p;
   const m = /^\/model\/([^/]+)\/([a-z-]+)$/.exec(p);
   if (!m || !ACTIONS.has(m[2])) return null;
   let model: string;
@@ -105,6 +117,13 @@ export class BedrockProxy {
     return { ANTHROPIC_BEDROCK_BASE_URL: `http://127.0.0.1:${this.port}`, CLAUDE_CODE_SKIP_BEDROCK_AUTH: '1' };
   }
 
+  /// What a Codex process needs to reach Bedrock-hosted open models through
+  /// this proxy (backends/ergo.ts).
+  gatewayEnv(): Record<string, string> {
+    if (!this.server) return {};
+    return { OVERCLI_BEDROCK_GATEWAY: `http://127.0.0.1:${this.port}` };
+  }
+
   private async handle(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const fail = (status: number, message: string) => {
       if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json' });
@@ -126,7 +145,13 @@ export class BedrockProxy {
     const body = Buffer.concat(chunks);
     let up: Upstream;
     try {
-      const headers = await this.deps.signer.sign({ method: 'POST', hostname: this.hostname, path: target, headers: passOn(req.headers), body });
+      // A client's own Authorization never travels: passOn drops it. An
+      // OpenAI-compatible call goes with the server's API key when it has
+      // one, and is signed like any other model call when it doesn't.
+      const bearer = target.startsWith('/openai/') ? this.deps.bearerToken?.()?.trim() : undefined;
+      const headers = bearer
+        ? { ...passOn(req.headers), authorization: `Bearer ${bearer}` }
+        : await this.deps.signer.sign({ method: 'POST', hostname: this.hostname, path: target, headers: passOn(req.headers), body });
       up = await (this.deps.send ?? sendHttps)(new URL(`https://${this.hostname}${target}`), headers, body);
     } catch (err) {
       this.deps.log(`bedrock-proxy: ${err instanceof Error ? err.message : String(err)}`);

@@ -13,6 +13,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { log } from './diagnostics';
+import { bedrockRegion, ERGO_MODEL, ergoCodexRoute, isErgoModel, needsLocalGateway, type ErgoCodexRoute } from './backends/ergo';
+import { providerModelOverride } from './backends/providerModels';
+import { localGatewayRunning, startLocalGateway } from './bedrockGateway';
+import { codexConfiguredServers, codexMcpOverrides } from './backends/codexMcp';
 import { host, runningUnderElectron } from './host';
 import {
   Backend,
@@ -132,7 +136,7 @@ import { conversationEnv, runEnv } from './runEnv';
 import { credentialDenyRules } from './org/credentialGuard';
 import { bindToolGateway, boundGatewayTools, builtinGatewayTools } from './org/toolGateway';
 import { overdbToolsForRun } from './org/overdbBinding';
-import { type RunLaunch, bindRunTools, closeRunToolRelay, releaseRunTools, runToolRelayEnv } from './org/runToolRelay';
+import { type RunLaunch, bindRunTools, closeRunToolRelay, releaseRunTools, runToolRelayEnv, setRunToolsReadOnly } from './org/runToolRelay';
 import { orgChatRelayServers, orgChatTools } from './org/orgChatTools';
 
 type Emit = (event: MainToRendererEvent) => void;
@@ -669,6 +673,25 @@ export async function sweepSandboxScratch(
 ///
 /// Strict mode is dropped for a connector list, but config-file servers not
 /// on it are still blocked, via `--disallowedTools` — see `mcpBlockedTools`.
+/// The tools a read-only Codex turn stands in for: its sandboxed shell reads
+/// like Read/Glob/Grep/LS, and it has its own web search. Web fetches get no
+/// network in the read-only sandbox, so they come out narrower, never wider.
+export const CODEX_READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'WebSearch', 'WebFetch']);
+
+/// Whether a Codex turn held to reading gives no more than `enabledTools`:
+/// reads, and some of them. Shell entries (`Bash`, `Bash(git log:*)`, a
+/// worker's per-repo git reads, `Bash(npm test:*)`) count when Read is on the
+/// list too: Codex's read-only sandbox lets no command write or reach the
+/// network, and a turn that may Read any file learns nothing new from a
+/// command that can only read. Anything else (Edit, Write, a tool Codex
+/// lacks) is more than the sandbox can stand in for.
+export function codexReadsOnly(enabledTools: string[] | undefined): boolean {
+  if (!enabledTools?.length) return false;
+  const shell = (t: string) => /^Bash(\(.*\))?$/s.test(t);
+  if (enabledTools.some(shell) && !enabledTools.includes('Read')) return false;
+  return enabledTools.every((t) => CODEX_READ_TOOLS.has(t) || shell(t)) && enabledTools.some((t) => ['Read', 'Glob', 'Grep', 'LS'].includes(t));
+}
+
 export function effectiveMcpAllowlist(list: string[] | undefined): string[] | undefined {
   if (!list) return undefined;
   return list.some(isAccountConnector) ? undefined : list;
@@ -848,6 +871,47 @@ export function selectedClaudeMcpConfig(
   return Object.keys(bound).length ? JSON.stringify({ mcpServers: bindRunTools(bound, args.conversationId, relayLaunchFor(args, profileDir)) }) : '';
 }
 
+/// The MCP servers a Codex run gets, as config overrides, when its servers are
+/// narrowed: on an allowlist (a worker's run), with the user's servers
+/// skipped, or for a turn that only reads. The same set a Claude run on that
+/// allowlist gets (`selectedClaudeMcpConfig`) in place of every server Codex
+/// would load from its own config files (codexMcp.ts). A read-only turn gets
+/// its relayed tools alone, in the relay's read-only mode (`oneShot`): an
+/// unrelayed one would run with nothing between its calls and the model.
+/// Undefined: nothing narrows it, Codex loads its config as it is.
+export function codexMcpConfig(
+  args: Pick<SendArgs, 'backend' | 'mcpAllowlist' | 'cwd' | 'conversationId' | 'skipGlobalMcp'> & Partial<Pick<SendArgs, 'sandboxFsWrites' | 'permissionMode' | 'allowedDirs' | 'readOnlyTools'>>,
+  env: NodeJS.ProcessEnv,
+  profileDir?: () => string,
+): Record<string, unknown> | undefined {
+  if (args.backend !== 'codex') return undefined;
+  const allowlist = effectiveMcpAllowlist(args.mcpAllowlist);
+  if (!allowlist && !args.skipGlobalMcp && !args.readOnlyTools) return undefined;
+  let servers: Record<string, McpServerConfig> = {};
+  let databases: Record<string, McpServerConfig> = {};
+  try {
+    if (allowlist) {
+      const raw = bindToolGateway(buildClaudeMcpConfigArg(allowlist, args.cwd) ?? '', args.conversationId);
+      const configured: Record<string, McpServerConfig> = { ...(raw ? JSON.parse(raw).mcpServers ?? {} : {}), ...builtinGatewayTools(args.conversationId) };
+      databases = overdbToolsForRun(() => configured, args.conversationId);
+      servers = { ...configured, ...databases };
+    }
+  } catch {
+    throw new Error('Could not configure the run’s tool relay.');
+  }
+  const relay = relayedTools(servers, databases);
+  const direct = args.readOnlyTools ? {} : Object.fromEntries(Object.entries(servers).filter(([name]) => !(name in relay)));
+  const relayed = bindRunTools(relay, args.conversationId, relayLaunchFor(args, profileDir));
+  const { config, skipped } = codexMcpOverrides({
+    configured: codexConfiguredServers(env, args.cwd),
+    direct,
+    relayed,
+    relayEnv: runToolRelayEnv(args.conversationId),
+  });
+  if (skipped.length) log('warn', 'runner.codex', `conv=${args.conversationId} left out ${skipped.join(', ')}: Codex can't run ${skipped.length === 1 ? 'it' : 'them'} that way.`);
+  return config;
+}
+
 /// What the relay token a spawn's env carries is, without keeping the token:
 /// a changed one means the resident process holds a dead token.
 function relayKeyOf(conversationId: string): string {
@@ -992,6 +1056,9 @@ interface SendArgs {
   /// MCP calls this turn may not make (a worker's tool scope), refused by the
   /// CLI itself whatever the permission mode. claude only.
   mcpDeniedTools?: string[];
+  /// Codex only, set by `oneShot`: this turn only reads. Its relayed tools
+  /// show and run read-only tools alone, and no unrelayed one loads.
+  readOnlyTools?: boolean;
   codexRolloutPaths?: string[];
   attachments?: Attachment[];
   reviewBackend?: string | null;
@@ -1040,6 +1107,7 @@ interface ActiveProcess {
   prewarmed?: boolean;
   sessionId?: string;
   launchModel: string;
+  launchProvider: string;
   /// Resolved turbo at spawn time. Two steps sharing a participant share a
   /// conversation, so a turbo step following a non-turbo one would silently
   /// inherit the wrong launch args without this in the change check.
@@ -1082,6 +1150,12 @@ interface ActiveProcess {
   codexAppServerState?: CodexAppServerParserState;
   codexAppServer?: CodexAppServerClient;
   codexMode?: 'exec' | 'app-server';
+  /// Set when the model is served by another provider (Ergo on Bedrock):
+  /// the model id and provider config codex is given for every turn.
+  codexRoute?: ErgoCodexRoute;
+  /// Every config override codex starts its thread with: the provider's and
+  /// the run's MCP servers.
+  codexConfig?: Record<string, unknown>;
   /// Claude Agent SDK client, when this conversation is on the 'sdk'
   /// transport (Settings → Labs → Experimental). Mutually
   /// exclusive with `proc`: SDK turns are driven in-process and have no
@@ -1790,10 +1864,18 @@ export class RunnerManager {
     /// and reclaim its subprocess.
     cancelKey?: string;
   }): Promise<OneShotResult> {
-    if (args.enabledTools !== undefined && !['claude', 'ollama'].includes(args.backend)) {
+    // Codex can hold a turn to reading: its read-only sandbox for the shell,
+    // and its relayed tools in the relay's read-only mode (`codexMcpConfig`).
+    // So an allowlist of reads alone is enforceable there. An empty one is
+    // not ("no tools" can't switch the shell off), nor one naming anything
+    // that writes or runs commands.
+    const codexReadOnly = args.backend === 'codex' && codexReadsOnly(args.enabledTools);
+    if (args.enabledTools !== undefined && !['claude', 'ollama'].includes(args.backend) && !codexReadOnly) {
       return {
         ok: false,
-        error: `Tool allowlists are not enforceable for ${args.backend} one-shot turns. Use Claude or Ollama.`,
+        error: args.backend === 'codex'
+          ? `Tool allowlists are not enforceable for codex one-shot turns beyond reading (${[...CODEX_READ_TOOLS].join(', ')}, and shell commands alongside Read); this one asks for ${args.enabledTools.length ? (() => { const more = args.enabledTools.filter((t) => !CODEX_READ_TOOLS.has(t) && !/^Bash(\(.*\))?$/s.test(t)); return more.length ? more.join(', ') : 'shell commands without Read'; })() : 'no tools at all'}. Use Claude or Ollama.`
+          : `Tool allowlists are not enforceable for ${args.backend} one-shot turns. Use Claude or Ollama.`,
       };
     }
     const conversationId = args.conversationId ?? randomUUID();
@@ -1811,6 +1893,7 @@ export class RunnerManager {
         const spent = this.oneShotWaiters.get(conversationId)?.costUSD;
         if (spent) appendTurnCost({ costUSD: spent, backend: args.backend, model: args.model, ...(args.costTag ?? { kind: 'other' }) });
         this.oneShotWaiters.delete(conversationId);
+        if (codexReadOnly) setRunToolsReadOnly(conversationId, null);
         if (args.cancelKey) this.oneShotCancelKeys.delete(args.cancelKey);
         // Best-effort teardown so no subprocess / ACP session lingers. We
         // call the kill helpers directly rather than `stop()` because
@@ -1840,6 +1923,8 @@ export class RunnerManager {
       });
       idle.bump();
       if (args.cancelKey) this.oneShotCancelKeys.set(args.cancelKey, conversationId);
+      // Before the send: its tools are bound, and listed, as it spawns.
+      if (codexReadOnly) setRunToolsReadOnly(conversationId, args.mcpDeniedTools ?? []);
       if (fetchesChecked()) seedOnce(conversationId, args.prompt);
       this.oneShotWaiters.set(conversationId, {
         text: '',
@@ -1868,7 +1953,9 @@ export class RunnerManager {
         // Default: pure generation with no edits, prompts off so the hidden
         // conversation can't stall on an unanswerable approval. Callers that
         // need unattended tool use (the producer) override this.
-        permissionMode: args.permissionMode ?? 'default',
+        // A read-only Codex turn runs in Codex's read-only sandbox.
+        permissionMode: codexReadOnly ? 'plan' : (args.permissionMode ?? 'default'),
+        ...(codexReadOnly ? { readOnlyTools: true } : {}),
         reviewBackend: null,
         reviewMode: null,
         reviewModel: null,
@@ -2435,6 +2522,10 @@ export class RunnerManager {
         error: `Model "${args.model}" is not supported for backend "${args.backend}".`,
       };
     }
+    if (args.backend === 'codex' && isErgoModel(args.model)) {
+      const waiting = this.awaitBedrockGateway(args, options);
+      if (waiting) return waiting;
+    }
     const convId = args.conversationId;
     if (this.turnHolds.has(convId)) {
       return { ok: false, error: 'Its worktree is being tidied away. Send again in a moment.' };
@@ -2933,12 +3024,14 @@ export class RunnerManager {
       // The runtime stamp on the active record is updated below so subsequent
       // change-detection compares against the latest values.
       // …except across a jail boundary: the outer Seatbelt profile is fixed
-      // at exec, and codex's own sandbox cannot nest inside it.
+      // at exec, and codex's own sandbox cannot nest inside it. Nor across a
+      // provider boundary: Ergo's provider (Bedrock) is set when the process
+      // and thread start, so moving to or from it needs a fresh process.
       const canHotSwap =
         !!existing &&
         existing.backend === 'codex' &&
         existing.codexMode === 'app-server' &&
-        !launchParamsChanged(existing, this.launchParamsFor(args, configuredEffort), ['launchSandbox']);
+        !launchParamsChanged(existing, this.launchParamsFor(args, configuredEffort), ['launchSandbox', 'launchProvider']);
       if (paramsChanged && !canHotSwap) {
         log(
           'info',
@@ -4259,12 +4352,16 @@ export class RunnerManager {
       env.UV_CACHE_DIR = path.join(scratch, 'uv');
     }
     const codexPerms = args.backend === 'codex' ? codexTransportPermissions(args.permissionMode) : null;
+    const codexRoute = args.backend === 'codex' ? this.codexRouteFor(args.model, env) : undefined;
+    if (codexRoute) Object.assign(env, codexRoute.env);
+    const codexMcp = args.backend === 'codex' ? codexMcpConfig(args, env) : undefined;
+    const codexConfig = codexRoute || codexMcp ? { ...(codexRoute?.config ?? {}), ...(codexMcp ?? {}) } : undefined;
     const codexMode: 'exec' | 'app-server' | undefined =
       args.backend === 'codex' ? this.pickCodexMode(binary, env) : undefined;
     if (args.backend === 'codex' && codexMode === 'app-server' && codexPerms) {
-      return this.spawnCodexAppServer(args, binary, env, codexPerms);
+      return this.spawnCodexAppServer(args, binary, env, codexPerms, codexRoute, codexConfig);
     }
-    const spawnArgs = this.buildArgs(args, codexMode);
+    const spawnArgs = this.buildArgs(codexRoute ? { ...args, model: codexRoute.model } : args, codexMode, codexConfig);
     // An empty model means `buildArgs` drops `--model` and the CLI silently
     // picks its own default — the user ends up on a model they didn't choose
     // while the header still shows the one they did. Callers are expected to
@@ -4370,8 +4467,8 @@ export class RunnerManager {
   }
 
 
-  private buildArgs(args: SendArgs, _codexMode?: 'proto' | 'exec' | 'app-server'): string[] {
-    return getBackendSpec(args.backend).buildArgs(this.toBackendArgs(args), this.backendCtx());
+  private buildArgs(args: SendArgs, _codexMode?: 'proto' | 'exec' | 'app-server', codexConfig?: Record<string, unknown>): string[] {
+    return getBackendSpec(args.backend).buildArgs({ ...this.toBackendArgs(args), codexConfig }, this.backendCtx());
   }
 
   private buildEnvelope(args: SendArgs, _active: ActiveProcess): string {
@@ -4919,6 +5016,8 @@ export class RunnerManager {
     binary: string,
     env: NodeJS.ProcessEnv,
     codexPerms: { sandbox: string; approval: string },
+    codexRoute?: ErgoCodexRoute,
+    codexConfig?: Record<string, unknown>,
   ): ActiveProcess {
     const client = new CodexAppServerClient({
       binary,
@@ -4942,6 +5041,8 @@ export class RunnerManager {
       codexAppServerState: makeCodexAppServerParserState(),
       codexAppServer: client,
       codexMode: 'app-server',
+      codexRoute,
+      codexConfig,
       pendingPermissions: new Map(),
       pendingCodexApprovals: new Map(),
       pendingUserInputs: new Map(),
@@ -5000,7 +5101,8 @@ export class RunnerManager {
       // exec transport only.
       const result = await active.codexAppServer!.sendUserInput(withBatchingDirective(args.prompt), {
         cwd: args.cwd,
-        model: args.model,
+        model: active.codexRoute?.model ?? args.model,
+        configOverrides: active.codexConfig,
         sandbox: transport.sandbox as CodexAppServerSandboxMode,
         approval: transport.approval as CodexAppServerApprovalPolicy,
         effortLevel: resolveTurboEffort(args.turbo, args.effortLevel),
@@ -5330,6 +5432,7 @@ export class RunnerManager {
       launchAllowedTools: (args.enabledTools ?? []).join(' '),
       launchMcpFingerprint: claudeMcpLaunchFingerprint(args, selectedMcpConfig),
       launchModel: args.model,
+      launchProvider: args.backend === 'codex' && isErgoModel(args.model) ? 'bedrock' : '',
       launchTurbo: args.turbo ?? false,
       launchArtifacts: this.artifactsFor(args.backend),
       launchChrome: this.chromeFor(args),
@@ -5372,6 +5475,49 @@ export class RunnerManager {
   /// Environment for a spawned backend. `backend` is optional because the
   /// codex/gemini call sites only want PATH resolution; naming it opts the
   /// spawn into Claude-specific env (today: the artifact gate).
+  /// Ergo runs on Bedrock. When nothing in the run's environment can carry
+  /// the call (no overgo gateway, no Bedrock API key), start a local signing
+  /// gateway with the user's own credentials and send again once it's up.
+  /// Null when the send can go ahead now.
+  private awaitBedrockGateway(
+    args: SendArgs,
+    options: { suppressLocalUser?: boolean },
+  ): { ok: true } | null {
+    if (localGatewayRunning()) return null;
+    const env = this.buildEnv(this.resolveBinary('codex'), 'codex', args.cwd);
+    if (!needsLocalGateway(env)) return null;
+    this.emit({ type: 'running', conversationId: args.conversationId, isRunning: true, activityLabel: 'Connecting to Bedrock…' });
+    startLocalGateway(bedrockRegion(env)).then(
+      () => {
+        const result = this.send(args, options);
+        if (!result.ok) {
+          this.emit({ type: 'error', conversationId: args.conversationId, message: result.error });
+          this.emit({ type: 'running', conversationId: args.conversationId, isRunning: false });
+        }
+      },
+      (err) => {
+        this.emit({
+          type: 'error',
+          conversationId: args.conversationId,
+          message: `Could not start the Bedrock gateway Ergo needs: ${err instanceof Error ? err.message : String(err)}`,
+        });
+        this.emit({ type: 'running', conversationId: args.conversationId, isRunning: false });
+      },
+    );
+    return { ok: true };
+  }
+
+  /// The provider codex reaches `model` through, when it isn't OpenAI's.
+  private codexRouteFor(model: string, env: NodeJS.ProcessEnv): ErgoCodexRoute | undefined {
+    if (!isErgoModel(model)) return undefined;
+    const route = ergoCodexRoute(model, env, providerModelOverride(ERGO_MODEL));
+    if ('error' in route) {
+      log('warn', 'runner.ergo', route.error);
+      return undefined;
+    }
+    return route;
+  }
+
   private buildEnv(binary: string, backend?: Backend, cwd?: string): NodeJS.ProcessEnv {
     const base = buildBackendEnv(stripSecrets(runEnv(withShellToolchain(process.env), cwd)), binary);
     if (backend !== 'claude') return base;
