@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.6] - 2026-12-04
+
 ### Added
 - **Repo audiences (org server).** `repoAudiences` in org.json limits who may see a repo's code. Someone outside a repo's audience is refused an ask of a worker that reads it. They still see that a run or a shift happened, its title, when, how it ended and what it cost, but none of the text the worker wrote on its own pages (the Security notes below list them). A team is the other way in: whoever may give a team tasks reads what it wrote, so a team with a code-reading member can answer people who may not see the code itself. A Slack listen trigger asks on behalf of the person whose message it heard. The worker's manager and the admins always see everything. (#1441)
 - **Ground rules and a code limit for Slack (org server).** `groundRules` is added to every worker's instructions. `slackCodeLines` caps how many lines of code one Slack message may carry; past it, the code is left out and the reader is pointed to the console. (#1441)
@@ -1725,7 +1727,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.5...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.6...HEAD
+[0.28.6]: https://github.com/overcodelions/overcli/compare/v0.28.5...v0.28.6
 [0.28.5]: https://github.com/overcodelions/overcli/compare/v0.28.4...v0.28.5
 [0.28.4]: https://github.com/overcodelions/overcli/compare/v0.28.3...v0.28.4
 [0.28.3]: https://github.com/overcodelions/overcli/compare/v0.28.2...v0.28.3
