@@ -106,6 +106,12 @@ export class FileSecretStore implements SecretStore {
     }
   }
 
+  /// Whatever serializes this store (a status reply, a log line) gets what
+  /// it is and where: the summary, nothing else.
+  toJSON(): { kind: 'file'; where: string; readOnly: boolean; warning?: string } {
+    return { kind: this.kind, where: this.where, readOnly: this.readOnly, ...(this.warning ? { warning: this.warning } : {}) };
+  }
+
   private read(): Entries {
     let raw: string;
     try {

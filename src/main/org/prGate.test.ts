@@ -77,6 +77,16 @@ describe('open pull request limits', () => {
     expect(logs[0]).toContain("Couldn't count");
   });
 
+  it('lists a worker\u2019s own branches by repo, from what it opened and what its runs pushed', () => {
+    const { g } = gate({}, {});
+    g.record(web, 'agent/a', 'w1');
+    g.recordPush(web, 'agent/a', 'w1');
+    g.recordPush(api, 'agent/b', 'w1');
+    g.recordPush(web, 'agent/c', 'w2');
+    expect(g.branchesOf('w1')).toEqual({ web: ['agent/a'], api: ['agent/b'] });
+    expect(g.branchesOf('w3')).toEqual({});
+  });
+
   it('records who opened a pull request, once per branch', () => {
     const { g, state } = gate({}, {});
     g.record(web, 'agent/a', 'w1');

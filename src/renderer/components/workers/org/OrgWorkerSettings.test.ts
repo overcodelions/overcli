@@ -7,15 +7,20 @@ import { patchOf } from './OrgWorkerSettings';
 type Form = Parameters<typeof patchOf>[0];
 
 const base: Form = {
-  name: 'Ada', tagline: 'Explains the acme code', avatarUrl: '', job: 'Explain the acme code.', manager: 'U0ACMEPAT', reportsTo: '',
+  name: 'Ada', tagline: 'Explains the acme code', slackTag: '', avatarUrl: '', job: 'Explain the acme code.', manager: 'U0ACMEPAT', reportsTo: '',
   ask: 'org', audience: {}, start: 'manager', startAudience: {}, approve: 'manager', approvers: {}, trust: 'trusted',
   when: 'asked', time: '09:00', every: '60', budget: '50', role: '', tools: ['jira'], scopes: { jira: 'full' }, writesCode: 'flows', flow: '',
-  answersAtOnce: '1', homeChannels: [], desktopHandOff: false, continueOpenPrs: false, prAuthors: '', prCommentAuthors: '', skipCheckpoints: false, alwaysAllow: ['explore/post'],
+  answersAtOnce: '1', homeChannels: [], desktopHandOff: false, continueOpenPrs: false, keepOwnPrsMergeable: true, prAuthors: '', prCommentAuthors: '', skipCheckpoints: false, alwaysAllow: ['explore/post'],
   canDelegate: false, delegatesTo: [],
 };
 const edit = (over: Partial<Form>) => patchOf({ ...base, ...over }, base);
 
 describe('patchOf', () => {
+  it('sends a changed Slack tag, trimmed, and an emptied one as empty', () => {
+    expect(edit({ slackTag: ' Code explainer ' }).patch).toEqual({ slackTag: 'Code explainer' });
+    expect(patchOf(base, { ...base, slackTag: 'Old' }).patch).toEqual({ slackTag: '' });
+  });
+
   it('sends nothing when nothing changed', () => {
     expect(patchOf(base, base)).toEqual({ patch: {} });
   });
@@ -44,6 +49,10 @@ describe('patchOf', () => {
     });
     expect(edit({ trust: 'probation' })).toEqual({ patch: {}, trust: 'probation' });
     expect(edit({ desktopHandOff: true }).patch).toEqual({ desktopHandOff: true });
+  });
+
+  it('sends turning off keeping its pull requests mergeable as false', () => {
+    expect(edit({ keepOwnPrsMergeable: false }).patch).toEqual({ keepOwnPrsMergeable: false });
   });
 
   it('sends handing work on as canDelegate, and an emptied pick as null', () => {

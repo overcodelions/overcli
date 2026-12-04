@@ -257,7 +257,34 @@ function gitArgs(w: string[]): string[] {
   return rest;
 }
 
-function gitReadsOnly(w: string[]): boolean {
+/// Long flags of git's readers that write a file or run a program. Git takes
+/// any unambiguous prefix of a long flag (`--out` for `--output`), so a flag
+/// is refused when its name is the start of one of these.
+const GIT_RUNS_OR_WRITES = ['output', 'ext-diff', 'textconv', 'open-files-in-pager', 'no-index', 'exec-path', 'config-env', 'upload-pack', 'git-dir', 'work-tree', 'paginate', 'pager', 'contents'];
+
+/// A flag on a git read its step grants by name (`Bash(git diff:*)`): any
+/// long flag but those that write or run something, and the usual short ones.
+function grantedGitFlag(a: string, listed: RegExp): boolean {
+  if (listed.test(a)) return true;
+  const m = /^--([a-z][a-z0-9-]*)(=.*)?$/.exec(a);
+  if (!m) return false;
+  const name = m[1];
+  return !GIT_RUNS_OR_WRITES.some((d) => d.startsWith(name));
+}
+
+/// The git subcommand a step's tool grants: `Bash(git diff:*)` → `diff`,
+/// `Bash(git:*)` and the whole `Bash` → `*`. What a real run pre-approves.
+export function grantedGitSubcommands(tools: readonly string[]): Set<string> {
+  const out = new Set<string>();
+  for (const t of tools) {
+    if (t === 'Bash' || t === 'Bash(*)' || t === 'Bash(git:*)' || t === 'Bash(git *)') out.add('*');
+    const m = /^Bash\(git ([a-z][a-z-]*)(?::\*|\s\*|\s[^)]*:\*)\)$/.exec(t);
+    if (m) out.add(m[1]);
+  }
+  return out;
+}
+
+function gitReadsOnly(w: string[], granted?: ReadonlySet<string>): boolean {
   // Only `-C dir` and `--no-pager` before the subcommand: `-c k=v`,
   // `--config-env` and `--exec-path` can make any read run a program.
   for (let i = 1; i < w.length && w[i].startsWith('-'); i++) {
@@ -278,8 +305,11 @@ function gitReadsOnly(w: string[]): boolean {
   const flags = Object.prototype.hasOwnProperty.call(READ_ONLY_GIT, sub) ? READ_ONLY_GIT[sub] : null;
   if (!flags) return false;
   // Every flag must be one this subcommand reads with — see GIT_HISTORY_FLAGS
-  // for why this is a list of flags to accept, not to refuse.
-  return args.slice(1).every((a) => !a.startsWith('-') || flags.test(a));
+  // for why this is a list of flags to accept, not to refuse. A read its
+  // step grants by name takes the flags the real run's grant would, less
+  // those that write or run something (grantedGitFlag).
+  const byGrant = !!granted && (granted.has('*') || granted.has(sub));
+  return args.slice(1).every((a) => !a.startsWith('-') || (byGrant ? grantedGitFlag(a, flags) : flags.test(a)));
 }
 
 /// True when a word would read differently to bash than to `words()`:
@@ -305,6 +335,11 @@ function hasTrickyWord(command: string): boolean {
 /// `git fetch` (gitFetchesOnly), for a test run whose step grants it.
 export interface ReadOptions {
   fetches?: boolean;
+  /// The git reads the step grants by name (grantedGitSubcommands): each
+  /// takes any flag its grant would, except one that writes or runs
+  /// something. For a test run, whose step grants are checked here instead
+  /// of being approved ahead, so it reads as its real run does.
+  grantedGit?: ReadonlySet<string>;
 }
 
 /// `git fetch origin master`, `git fetch origin refs/pull-requests/12/from`:
@@ -332,7 +367,7 @@ function commandReadsOnly(command: string, opts?: ReadOptions): boolean {
   const w = words(command);
   const cmd = w[0];
   if (!cmd) return true;
-  if (cmd === 'git') return gitReadsOnly(w) || (!!opts?.fetches && gitFetchesOnly(w));
+  if (cmd === 'git') return gitReadsOnly(w, opts?.grantedGit) || (!!opts?.fetches && gitFetchesOnly(w));
   // `cd` only moves where the next command looks, and a read anywhere is
   // already a read. Models open nearly every line with it.
   if (cmd === 'cd') return w.length <= 2 && !w[1]?.startsWith('-');

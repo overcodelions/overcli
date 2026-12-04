@@ -83,7 +83,7 @@ import path from 'node:path';
 
 export interface OrgEngines {
   runner: RunnerManager;
-  flowRuntime: Pick<FlowRuntimeImpl, 'getRun' | 'listRuns' | 'steerRun' | 'resumeRun' | 'abortRun' | 'beforeFork' | 'afterFork' | 'runNote' | 'chatWithRun' | 'runIdForConversation'>;
+  flowRuntime: Pick<FlowRuntimeImpl, 'getRun' | 'listRuns' | 'steerRun' | 'resumeRun' | 'rerunFromStep' | 'abortRun' | 'beforeFork' | 'afterFork' | 'runNote' | 'chatWithRun' | 'runIdForConversation'>;
   orchestrator: Pick<OrchestratorImpl, 'get' | 'rejectItem' | 'list' | 'approveBatch'>;
   workerEngine: WorkerEngine;
   /// A getter: the app builds teams after the plane.
@@ -224,7 +224,7 @@ function importSharedWorker(
 /// and a failed item cannot be rejected, so the journal would never learn the
 /// idea was turned down.
 export function rejectWorkerRun(
-  engines: { flowRuntime: Omit<OrgEngines['flowRuntime'], 'chatWithRun' | 'beforeFork' | 'afterFork' | 'runNote'>; orchestrator: Pick<OrchestratorImpl, 'get' | 'rejectItem'> },
+  engines: { flowRuntime: Pick<OrgEngines['flowRuntime'], 'getRun' | 'abortRun'>; orchestrator: Pick<OrchestratorImpl, 'get' | 'rejectItem'> },
   runId: string,
 ): { ok: true } | { ok: false; error: string } {
   const { flowRuntime, orchestrator } = engines;
@@ -363,7 +363,7 @@ export function createOrgService(
       remove: (id) => workerEngine.remove(id),
       retired: () => workerEngine.retired(),
       bringBack: (id) => workerEngine.bringBack(id),
-      runErrand: (id, text, attachments, conversation, untrusted, mayLaunch) => workerEngine.runErrand(id, text, attachments, { ...(conversation ? { conversation } : {}), ...(untrusted ? { untrusted: true } : {}), ...(mayLaunch ? { mayLaunch: true } : {}) }),
+      runErrand: (id, text, attachments, conversation, untrusted, mayLaunch, standalone) => workerEngine.runErrand(id, text, attachments, { ...(conversation ? { conversation } : {}), ...(untrusted ? { untrusted: true } : {}), ...(mayLaunch ? { mayLaunch: true } : {}), ...(standalone ? { standalone: true } : {}) }),
       changesOf: (id) => workerEngine.changesOf(id),
       writesCode: (id) => {
         const w = workerEngine.get(id);
@@ -391,6 +391,7 @@ export function createOrgService(
       getRun: (id) => flowRuntime.getRun(id),
       steerRun: (args) => flowRuntime.steerRun(args),
       resumeRun: (args) => flowRuntime.resumeRun(args),
+      rerunFromStep: (args) => flowRuntime.rerunFromStep(args),
       chatWithRun: (args) => flowRuntime.chatWithRun(args),
     },
     runSummaries: () => loadRunSummaries(),
@@ -548,7 +549,8 @@ export function createOrgService(
           const secrets = engines.secrets;
           return {
             secrets: {
-              store: secrets.store,
+              // What it is and where: the summary, never the store object.
+              store: { kind: secrets.store.kind, where: secrets.store.where, readOnly: secrets.store.readOnly, ...(secrets.store.warning ? { warning: secrets.store.warning } : {}) },
               status: (neededBy: (name: string) => string[]) => secrets.status(neededBy),
               set: (name: string, value: string, by: string) => secrets.set(name, value, by),
               remove: (name: string) => secrets.remove(name),

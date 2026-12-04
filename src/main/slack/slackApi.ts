@@ -450,6 +450,13 @@ export async function deleteMessage(botToken: string, args: { channel: string; t
   return slackCall<object>('chat.delete', botToken, { channel: args.channel, ts: args.ts }, fetchImpl);
 }
 
+/// An emoji on a message, as a person would leave one: `name` without colons.
+/// Already there counts as done.
+export async function addReaction(botToken: string, args: { channel: string; ts: string; name: string }, fetchImpl?: FetchLike): Promise<SlackResult<object>> {
+  const res = await slackCall<object>('reactions.add', botToken, { channel: args.channel, timestamp: args.ts, name: args.name }, fetchImpl);
+  return !res.ok && res.error.endsWith('already_reacted') ? { ok: true, data: {} } : res;
+}
+
 /// Open a pop-up form (a modal) in answer to a button press, within the
 /// three seconds its trigger lasts.
 export async function openView(botToken: string, triggerId: string, view: unknown, fetchImpl?: FetchLike): Promise<SlackResult<object>> {

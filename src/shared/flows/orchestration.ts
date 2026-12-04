@@ -278,6 +278,10 @@ export interface Orchestration {
         /// The pull requests this errand is about, so its thread links them:
         /// a PR watcher's wake, a follow-up after a push. See PrLink.
         prLinks?: PrLink[];
+        /// An errand an event set off that names its one item (a trigger, a
+        /// PR's new head commit): planned in a session of its own, and never
+        /// replayed into the desk conversation as though its manager said it.
+        standalone?: boolean;
         /// Set on the batch that runs a worker's wrap-up flow: the id of the
         /// shift batch whose results it combines. Its presence is also what
         /// stops a wrap-up from ever triggering a wrap-up of its own.

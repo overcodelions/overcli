@@ -38,7 +38,7 @@ import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import { log } from '../diagnostics';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
-import { readsOnlyWithin, writesOnlyIn, type ReadOptions } from '../permissionPolicy';
+import { grantedGitSubcommands, readsOnlyWithin, writesOnlyIn, type ReadOptions } from '../permissionPolicy';
 import { fetchesChecked, judgeFetch, judgeFetchResolved, noteSeen, seedOnce, type FetchVerdict } from '../safeFetch';
 import { workerFilesDir } from './workerFiles';
 
@@ -927,12 +927,19 @@ export class FlowRuntimeImpl {
         const own = run.workerId ? workerFilesDir(run.workerId) : null;
         // A test run reads as its real run does: a step that grants
         // `git fetch` (a review fetching the pull request) may fetch here too.
-        const fetches = !!run.trial && grantsGitFetch(run.flowSnapshot.steps.find((s) => s.id === currentStepId)?.tools ?? []);
+        const stepTools = run.flowSnapshot.steps.find((s) => s.id === currentStepId)?.tools ?? [];
+        const fetches = !!run.trial && grantsGitFetch(stepTools);
+        // And the git reads its step grants (`Bash(git diff:*)`) take the
+        // flags they would in the real run, which approves them ahead; a test
+        // run only strips that so each line reaches this check. Without it a
+        // review's `git diff --function-context A...B` was refused here and
+        // ran in every real run of the same flow.
+        const grantedGit = run.trial ? grantedGitSubcommands(stepTools) : undefined;
         for (const ev of event.events) {
           if (ev.kind.type !== 'permissionRequest' || ev.kind.info.decided) continue;
           const tool = ev.kind.info.toolName;
           if (tool !== 'Bash' && !READER_CHECKED.has(tool)) continue;
-          const allow = readerAllows(tool, ev.kind.info.toolInput, run.projectPath, roots, own, { fetches });
+          const allow = readerAllows(tool, ev.kind.info.toolInput, run.projectPath, roots, own, { fetches, ...(grantedGit?.size ? { grantedGit } : {}) });
           const note = tool === 'Bash'
             ? run.trial
               ? `Refused by policy, not by a person: this is a test run, so only shell commands that read run here (git diff, git log, git show, git blame, git grep, rg, grep, ls, cat${fetches ? ', git fetch' : ''}; cd into a folder first if you like). No writing to files with >, no $(...), no -c config. Run what you need as plain reads. If something still could not be read, say it was not checked; do not guess its answer from other sources.`
@@ -2169,13 +2176,21 @@ export class FlowRuntimeImpl {
     return { ok: true };
   }
 
-  rerunFromStep(args: { runId: UUID; stepId: string }): { ok: true } | { ok: false; error: string } {
+  /// `feedback`: the step whose findings stopped the run (an eval's
+  /// CHANGES REQUESTED), handed to the step re-run as a send-back would,
+  /// so it fixes what was found instead of redoing its work blind.
+  rerunFromStep(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string } }): { ok: true } | { ok: false; error: string } {
     return this.withWorkspaceAdoption(args.runId, () => this.rerunFromStepInner(args));
   }
 
-  private rerunFromStepInner(args: { runId: UUID; stepId: string }): { ok: true } | { ok: false; error: string } {
+  private rerunFromStepInner(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string } }): { ok: true } | { ok: false; error: string } {
     const run = this.runs.get(args.runId);
     if (!run) return { ok: false, error: `Run ${args.runId} not found.` };
+    // Its files were cleaned up after it ended: nothing left to pick up.
+    const folders = [run.worktreePath, ...(run.workspaceWorktrees ?? []).map((m) => m.worktreePath)].filter((p): p is string => !!p);
+    if (folders.some((p) => !existsSync(p))) {
+      return { ok: false, error: 'Its working folder has been cleaned up since it ended, so it can’t pick up where it stopped. Start it again instead.' };
+    }
     if (run.state.kind === 'running') {
       return {
         ok: false,
@@ -2213,8 +2228,20 @@ export class FlowRuntimeImpl {
       if (key.startsWith(`${args.runId}:`)) this.pointerRejections.delete(key);
     }
     // A manual rewind isn't a rejection — don't hand the step a stale
-    // "you were sent back" notice from an earlier automatic retry.
+    // "you were sent back" notice from an earlier automatic retry. Unless
+    // the rewind IS one: picking up a run a check stopped, with its findings.
     this.retryFeedback.delete(args.runId);
+    if (args.feedback) {
+      const from = run.flowSnapshot.steps.find((s) => s.id === args.feedback!.fromStepId);
+      this.retryFeedback.set(args.runId, {
+        targetStepId: step.id,
+        fromStepId: args.feedback.fromStepId,
+        artifactName: from && run.artifacts[from.output] ? from.output : null,
+        reason: args.feedback.reason,
+        attempt: 1,
+        maxRetries: 1,
+      });
+    }
 
     // Mirror `advanceToStep`: flip to running and kick the step. Deliberately
     // no checkpoint here — like every other 'running' transition, a mid-step

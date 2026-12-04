@@ -2,6 +2,7 @@
 // gateway's built-in notify): the bot's token never reaches a worker.
 
 import { isMissingScope } from './slackApi';
+import { postedName } from './deliver';
 import type { SlackPerson, SlackPost, SlackResult } from './slackApi';
 
 export type NotifyPerson = (req: { conversationId: string; workerName?: string; to: string; message: string }) => Promise<{ ok: true; sentTo: string } | { ok: false; error: string }>;
@@ -10,7 +11,7 @@ export interface NotifyPersonDeps {
   botToken: () => string | null | undefined;
   teamId: () => string | null | undefined;
   /// The worker whose run owns this conversation, if it is a worker's run.
-  workerFor: (conversationId: string) => { id: string; name: string; avatarUrl?: string; runId?: string } | undefined;
+  workerFor: (conversationId: string) => { id: string; name: string; tagline?: string; avatarUrl?: string; runId?: string } | undefined;
   managerSlackId: (workerId: string) => string | null | undefined;
   listPeople: (bot: string) => Promise<SlackResult<SlackPerson[]>>;
   postMessage: (bot: string, post: SlackPost) => Promise<SlackResult<{ channel: string; ts: string }>>;
@@ -54,7 +55,7 @@ export function makeNotifyPerson(deps: NotifyPersonDeps): NotifyPerson {
       channel = found[0].id;
       label = found[0].name;
     }
-    let res = await deps.postMessage(bot, { channel, text: req.message, username: w.name, ...(w.avatarUrl ? { iconUrl: w.avatarUrl } : {}) });
+    let res = await deps.postMessage(bot, { channel, text: req.message, username: postedName(w.name, w.tagline), ...(w.avatarUrl ? { iconUrl: w.avatarUrl } : {}) });
     // An app installed before it could post under another name: as itself, the worker's name in front.
     if (!res.ok && isMissingScope(res.error)) res = await deps.postMessage(bot, { channel, text: `*${w.name}:* ${req.message}` });
     if (!res.ok) return { ok: false, error: `Slack didn’t take it (${res.error}). For a channel, the bot may need inviting.` };

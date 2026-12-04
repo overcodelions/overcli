@@ -343,6 +343,19 @@ describe('a worker’s picture', () => {
   });
 });
 
+describe('a worker’s Slack tag', () => {
+  it('is set by its manager as a few words, refused when long, and cleared when empty', () => {
+    const { svc, roster } = harness({ roster: [worker('open', { manager: { name: 'Pat', slackUserId: PAT }, tagline: 'Watches the acme logs and files tickets for anything new' })] });
+    expect(svc.update(sam, 'open', { slackTag: 'not yours' }).ok).toBe(false);
+    expect(svc.update(pat, 'open', { slackTag: '  Log (watcher) ' }).ok).toBe(true);
+    expect(roster.get('open')!.slackTag).toBe('Log watcher');
+    expect(roster.get('open')!.tagline).toBe('Watches the acme logs and files tickets for anything new');
+    expect(svc.update(pat, 'open', { slackTag: 'x'.repeat(31) }).ok).toBe(false);
+    expect(svc.update(pat, 'open', { slackTag: '' }).ok).toBe(true);
+    expect(roster.get('open')!.slackTag).toBeUndefined();
+  });
+});
+
 describe('a worker’s tagline', () => {
   it('is set by its manager as one line, refused when too long, and cleared when empty', () => {
     const { svc, roster } = harness({ roster: [worker('open', { manager: { name: 'Pat', slackUserId: PAT }, tagline: 'old line' })] });

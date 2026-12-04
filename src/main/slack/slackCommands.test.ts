@@ -70,6 +70,52 @@ describe('/worker', () => {
     expect(JSON.stringify(posts[0].body.blocks)).toContain('Ana');
   });
 
+  it('posts the workers anyone may ask into the channel with `list here`, read as no one in particular', async () => {
+    const seen: Array<{ id?: string; admin: boolean }> = [];
+    const { cmds, posts } = harness({
+      listWorkers: (c) => {
+        seen.push({ id: c.slackUserId, admin: c.admin });
+        return [
+          { id: 'w1', name: 'Ana', tagline: 'weekly summaries', manager: 'Pat', enabled: true, visibility: 'org', budgetUSDPerMonth: 20, spentThisMonthUSD: 3, waiting: 2 } as never,
+          { id: 'w2', name: 'Bo', tagline: 'resting', enabled: false, visibility: 'org', budgetUSDPerMonth: 20, spentThisMonthUSD: 0, waiting: 0 } as never,
+        ];
+      },
+    });
+    await cmds.onSlash(slash('/worker', 'list here', { channel_id: 'C0GENERAL' }));
+    expect(seen).toEqual([{ id: undefined, admin: false }]);
+    const post = posts.find((p) => p.url.endsWith('chat.postMessage'))!;
+    expect(post.body.channel).toBe('C0GENERAL');
+    const blocks = JSON.stringify(post.body.blocks);
+    expect(blocks).toContain('Ana');
+    expect(blocks).toContain('managed by Pat');
+    expect(blocks).toContain('Shared by pat');
+    // Paused workers stay out, and so do spend and what's waiting.
+    expect(blocks).not.toContain('Bo');
+    expect(blocks).not.toMatch(/\$|waiting/);
+    expect(posts.pop()!.body).toMatchObject({ response_type: 'ephemeral', text: expect.stringContaining('Posted') });
+  });
+
+  it('says why when `list here` has nothing to post or is not in the channel', async () => {
+    const none = harness({ listWorkers: () => [] });
+    await none.cmds.onSlash(slash('/worker', 'list here', { channel_id: 'C0GENERAL' }));
+    expect(none.posts.some((p) => p.url.endsWith('chat.postMessage'))).toBe(false);
+    expect(none.posts[0].body.text).toContain('No workers are open to everyone');
+
+    const replies: string[] = [];
+    const out = harness(
+      { listWorkers: () => [{ id: 'w1', name: 'Ana', tagline: 't', enabled: true, visibility: 'org' } as never] },
+      undefined,
+      {
+        fetchImpl: (async (url: string, init: RequestInit) => {
+          if (url.startsWith('https://hooks.slack.com')) replies.push(JSON.parse(String(init.body)).text);
+          return new Response(JSON.stringify(url.endsWith('chat.postMessage') ? { ok: false, error: 'not_in_channel' } : { ok: true }));
+        }) as never,
+      },
+    );
+    await out.cmds.onSlash(slash('/worker', 'list here', { channel_id: 'C0GENERAL' }));
+    expect(replies).toEqual([expect.stringContaining('/invite @overgo')]);
+  });
+
   it('never posts to a response_url outside Slack', async () => {
     const { cmds, posts } = harness({ listWorkers: () => [] });
     await cmds.onSlash(slash('/worker', '', { response_url: 'https://attacker.example/steal' }));

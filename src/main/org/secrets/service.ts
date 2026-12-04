@@ -208,8 +208,11 @@ export class SecretsService {
     this.pinned = new Set(Object.keys(this.env).filter((k) => !!this.env[k]?.trim()));
   }
 
+  /// A copy of the four summary fields, never the store itself: typing it
+  /// down to them doesn't stop the rest of it serializing.
   get store(): Pick<SecretStore, 'kind' | 'where' | 'readOnly' | 'warning'> {
-    return this.deps.store;
+    const s = this.deps.store;
+    return { kind: s.kind, where: s.where, readOnly: s.readOnly, ...(s.warning ? { warning: s.warning } : {}) };
   }
 
   /// The values applied from the store, whatever they are named: what a

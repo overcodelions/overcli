@@ -25,6 +25,7 @@ export interface SettingsWorker extends OrgWorker {
   approvers?: Audience;
   anyoneMayStart?: boolean;
   continueOpenPrs?: boolean;
+  keepOwnPrsMergeable?: false;
   desktopHandOff?: boolean;
   skipCheckpoints?: boolean;
   prAuthors?: string[];
@@ -66,6 +67,7 @@ const SECTIONS = [
 interface Form {
   name: string;
   tagline: string;
+  slackTag: string;
   avatarUrl: string;
   job: string;
   manager: string;
@@ -90,6 +92,7 @@ interface Form {
   homeChannels: string[];
   desktopHandOff: boolean;
   continueOpenPrs: boolean;
+  keepOwnPrsMergeable: boolean;
   prAuthors: string;
   prCommentAuthors: string;
   skipCheckpoints: boolean;
@@ -99,10 +102,10 @@ interface Form {
 }
 
 const LABELS: Partial<Record<keyof Form, string>> = {
-  name: 'Name', tagline: 'What it does', avatarUrl: 'Picture', job: 'Its job', manager: 'Manager', reportsTo: 'Reports to', ask: 'Who can ask it', audience: 'Who can ask it',
+  name: 'Name', tagline: 'What it does', slackTag: 'Slack tag', avatarUrl: 'Picture', job: 'Its job', manager: 'Manager', reportsTo: 'Reports to', ask: 'Who can ask it', audience: 'Who can ask it',
   start: 'Starts work for', startAudience: 'Starts work for', approve: 'Approves the rest', approvers: 'Approves the rest', trust: 'Trust', when: 'When it runs', time: 'When it runs',
   every: 'When it runs', budget: 'Budget', role: 'Role', tools: 'Tools', scopes: 'Tools', writesCode: 'Writes code', flow: 'Preferred flow', answersAtOnce: 'Conversations at once',
-  homeChannels: 'Home channels', desktopHandOff: 'Your desktop', continueOpenPrs: 'Team pull requests', prAuthors: 'Team pull requests', prCommentAuthors: 'Team pull requests', skipCheckpoints: 'Checkpoints', alwaysAllow: 'Always allowed',
+  homeChannels: 'Home channels', desktopHandOff: 'Your desktop', continueOpenPrs: 'Team pull requests', keepOwnPrsMergeable: 'Its pull requests', prAuthors: 'Team pull requests', prCommentAuthors: 'Team pull requests', skipCheckpoints: 'Checkpoints', alwaysAllow: 'Always allowed',
   canDelegate: 'Handing work on', delegatesTo: 'Handing work on',
 };
 
@@ -114,6 +117,7 @@ function formOf(d: SettingsDetail): Form {
   return {
     name: w.name,
     tagline: w.tagline ?? '',
+    slackTag: w.slackTag ?? '',
     avatarUrl: w.avatarUrl ?? '',
     job: d.jobDescription,
     manager: w.managerSlackUserId ?? '',
@@ -138,6 +142,7 @@ function formOf(d: SettingsDetail): Form {
     homeChannels: w.slackHomeChannels ?? [],
     desktopHandOff: !!w.desktopHandOff,
     continueOpenPrs: !!w.continueOpenPrs,
+    keepOwnPrsMergeable: w.keepOwnPrsMergeable !== false,
     prAuthors: (w.prAuthors ?? []).join(', '),
     prCommentAuthors: (w.prCommentAuthors ?? []).join(', '),
     skipCheckpoints: !!w.skipCheckpoints,
@@ -156,6 +161,7 @@ export function patchOf(f: Form, i: Form): { patch: Record<string, unknown>; tru
   const patch: Record<string, unknown> = {};
   if (f.name.trim() !== i.name.trim()) patch.name = f.name.trim();
   if (f.tagline !== i.tagline) patch.tagline = f.tagline;
+  if (f.slackTag.trim() !== i.slackTag.trim()) patch.slackTag = f.slackTag.trim();
   if (f.avatarUrl !== i.avatarUrl) patch.avatarUrl = f.avatarUrl.trim() || null;
   if (f.job.trim() !== i.job.trim()) patch.jobDescription = f.job.trim();
   if (f.reportsTo !== i.reportsTo) patch.reportsTo = f.reportsTo || null;
@@ -197,6 +203,7 @@ export function patchOf(f: Form, i: Form): { patch: Record<string, unknown>; tru
   if (!same(f.homeChannels, i.homeChannels)) patch.slackHomeChannels = f.homeChannels.length ? f.homeChannels : null;
   if (f.desktopHandOff !== i.desktopHandOff) patch.desktopHandOff = f.desktopHandOff;
   if (f.continueOpenPrs !== i.continueOpenPrs) patch.continueOpenPrs = f.continueOpenPrs;
+  if (f.keepOwnPrsMergeable !== i.keepOwnPrsMergeable) patch.keepOwnPrsMergeable = f.keepOwnPrsMergeable;
   if (f.prAuthors !== i.prAuthors) patch.prAuthors = list(f.prAuthors);
   if (f.prCommentAuthors !== i.prCommentAuthors) patch.prCommentAuthors = list(f.prCommentAuthors);
   if (f.skipCheckpoints !== i.skipCheckpoints) patch.skipCheckpoints = f.skipCheckpoints;
@@ -278,6 +285,9 @@ export function OrgWorkerSettings({ server, detail, onChanged, top = 0 }: { serv
                 </Field>
                 <Field id="s-tag" label="What it does, in a line" help="The line under its name, here and wherever it is listed.">
                   <input id="s-tag" value={f.tagline} onChange={(e) => set('tagline', e.target.value)} className={field} />
+                </Field>
+                <Field id="s-slacktag" label="Slack tag" help={`Beside its name on what it posts in Slack: ${f.name || 'Vantage'} (${f.slackTag.trim() || 'Competitive analyst'}). Empty uses the line above, cut short.`}>
+                  <input id="s-slacktag" value={f.slackTag} maxLength={30} onChange={(e) => set('slackTag', e.target.value)} placeholder="A few words" className={field} />
                 </Field>
                 <Field id="s-pic" label="Picture" help="Pick a portrait, link an image of your own, or leave it empty for initials. The console has more.">
                   <input id="s-pic" value={f.avatarUrl} onChange={(e) => set('avatarUrl', e.target.value)} placeholder="https://…" className={field} />
@@ -461,8 +471,14 @@ export function OrgWorkerSettings({ server, detail, onChanged, top = 0 }: { serv
           <section id="org-set-prs" className={card}>
             <div className="flex items-baseline gap-2">
               <h2 className="text-base font-semibold text-ink">Pull requests and approvals</h2>
-              {!admin && <span className="text-[11px] text-ink-faint">admins change these</span>}
             </div>
+            <Check
+              checked={f.keepOwnPrsMergeable}
+              onChange={(v) => set('keepOwnPrsMergeable', v)}
+              label="Keep its pull requests mergeable"
+              help={`When the default branch moves and a pull request ${w.name} opened stops merging, it merges the default branch in and resolves the conflicts, in every repo it works in. Only branches it pushed.`}
+            />
+            {!admin && <div className="mt-4 text-[11px] text-ink-faint">Admins change the rest.</div>}
             <fieldset disabled={!admin} className="contents">
               <Check checked={f.continueOpenPrs} onChange={(v) => set('continueOpenPrs', v)} label="Push fixes to the team’s open pull requests" help="Broken builds and conflicts, on branches other people opened." />
               {f.continueOpenPrs && (

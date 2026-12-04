@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { deliverText, folderPicks, foldersInReply, MAX_TAGS, tagPeople, type DeliverIo } from './deliver';
+import { workerSlackTag } from '../../shared/flows/worker';
+import { deliverText, folderPicks, postedName, POSTED_TAGLINE_MAX, foldersInReply, MAX_TAGS, tagPeople, type DeliverIo } from './deliver';
 
 const DIR = '/data/worker-files/w1/2026-11-06-errand-pricing-spec';
 const FILES: Record<string, string> = { 'prfaq.md': 'P', 'spec.md': 'S', 'research.md': 'R', 'notes.bin': 'x', '.ledger.json': 'l' };
@@ -145,5 +146,35 @@ describe('tagging people a reply names', () => {
     const x = io({ people: () => people });
     await send(x, '**Over to @Priya Shah.** She decides.');
     expect(x.posts[0]).toContain('<@U0PRIYA>');
+  });
+});
+
+describe('postedName', () => {
+  it('puts a short tagline in brackets beside the name', () => {
+    expect(postedName('Vantage', 'Competitive analyst')).toBe('Vantage (Competitive analyst)');
+    expect(postedName('Triage', 'Fixes product bugs.')).toBe('Triage (Fixes product bugs)');
+  });
+
+  it('is just the name with no tagline', () => {
+    expect(postedName('Vantage')).toBe('Vantage');
+    expect(postedName('Vantage', '   ')).toBe('Vantage');
+  });
+
+  it('cuts a long tagline at a word, without a dangling "and"', () => {
+    const name = postedName('Desk', 'Answers questions about our work and the roadmap');
+    expect(name).toBe('Desk (Answers questions about our…)');
+    expect(postedName('Hugo', 'Triages incoming support tickets and routes them')).toBe('Hugo (Triages incoming support…)');
+    expect(name.length).toBeLessThanOrEqual('Desk'.length + POSTED_TAGLINE_MAX + 4);
+  });
+
+  it('keeps brackets in the tagline from nesting', () => {
+    expect(postedName('Ana', 'QA (web)')).toBe('Ana (QA web)');
+  });
+});
+
+describe('workerSlackTag', () => {
+  it('is its own Slack tag, else its tagline', () => {
+    expect(workerSlackTag({ slackTag: 'Log watcher', tagline: 'Watches the acme logs', jobDescription: '' })).toBe('Log watcher');
+    expect(workerSlackTag({ slackTag: ' ', tagline: 'Watches the acme logs', jobDescription: '' })).toBe('Watches the acme logs');
   });
 });

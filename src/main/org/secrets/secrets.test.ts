@@ -31,6 +31,20 @@ describe('the encrypted file', () => {
     await expect(wrong.load()).rejects.toThrow(/key doesn't match/);
   });
 
+  it('serializes as its summary only, alone or through the service (list_secrets, /api/secrets)', () => {
+    const dir = tmp();
+    const key = resolveFileKey(dir, { OVERCLI_SECRETS_KEY: 'correct horse' }, 'linux');
+    const store = new FileSecretStore(path.join(dir, 'secrets.enc'), key);
+    const svc = new SecretsService({ store, env: {}, log: () => {} });
+    for (const shown of [JSON.stringify(store), JSON.stringify(svc.store), JSON.stringify({ store: svc.store })]) {
+      expect(shown).not.toMatch(/"key"|"data"|"source"/);
+      expect(shown).not.toContain(key.key.toString('hex'));
+      expect(shown).not.toContain(String(key.key[0]) + ',' + String(key.key[1]));
+      expect(shown).not.toContain('secrets.enc');
+    }
+    expect(svc.store).toEqual({ kind: 'file', where: store.where, readOnly: false });
+  });
+
   it('makes a key file only it can read when nothing better is there, and warns', () => {
     const dir = tmp();
     const key = resolveFileKey(dir, {}, 'linux');

@@ -457,6 +457,35 @@ export class SlackCommands {
     return this.respond(responseUrl, 'Shared.');
   }
 
+  /// `/worker list here`: the workers anyone in the org may ask, posted into
+  /// the channel for everyone in it to see. Read as a caller who is no one in
+  /// particular, so a worker shared with some people, a team or the poster
+  /// alone never shows; nor do spend or what's waiting on its manager.
+  private async listHere(caller: OrgCaller, channel: string | undefined, responseUrl?: string): Promise<void> {
+    const bot = this.deps.botToken();
+    if (!bot || !channel) return this.respond(responseUrl, 'I can’t post here. Try `/worker list here` in a channel.');
+    const open = this.deps.org.listWorkers(ANYONE).filter((w) => w.enabled);
+    if (!open.length) return this.respond(responseUrl, 'No workers are open to everyone in the org yet, so there’s nothing to post. `/worker` shows the ones you can use.');
+    const shown = open.slice(0, MAX_LINES);
+    const more = open.length - shown.length;
+    const text = `${open.length} ${open.length === 1 ? 'worker' : 'workers'} anyone here can ask`;
+    const posted = await postMessage(
+      bot,
+      {
+        channel,
+        text,
+        blocks: [
+          section(`*${text}*`),
+          section(shown.map(publicWorkerLine).join('\n') + (more > 0 ? `\n…and ${more} more` : '')),
+          context(`Ask one: mention @overgo with what you need and it picks the worker, or \`/worker <name> <what you need>\`. \`/worker <name> about\` says more about one. Shared by ${escapeMrkdwn(caller.name)}.`),
+        ],
+      },
+      this.deps.fetchImpl,
+    );
+    if (!posted.ok) return this.respond(responseUrl, /not_in_channel|channel_not_found/.test(posted.error) ? 'I’m not in this channel. Invite me with `/invite @overgo`, then try again.' : `I couldn’t post the list: ${posted.error}`);
+    return this.respond(responseUrl, 'Posted. Workers shared with only some people aren’t in it; `/worker` shows everything you can use.');
+  }
+
   /// A process telling someone something, with the decision buttons when a
   /// people stage is waiting on them.
   /// `thread`: the item's own Slack thread, posted in rather than a DM; a
@@ -701,6 +730,7 @@ export class SlackCommands {
 
   private async worker(caller: OrgCaller, text: string, responseUrl?: string, triggerId?: string, channelId?: string): Promise<void> {
     const { org } = this.deps;
+    if (text === 'list here' || text === 'here') return this.listHere(caller, channelId, responseUrl);
     if (!text || text === 'list') {
       const list = org.listWorkers(caller);
       if (!list.length) return this.respond(responseUrl, 'No workers you can see yet. Hire one with `/hire <what the job is>`, or ask a teammate to share theirs.');
@@ -2336,6 +2366,7 @@ export class SlackCommands {
 
 const HELP = [
   '`/worker` — the workers you can see',
+  '`/worker list here` — post the workers anyone can ask into this channel, for everyone in it to see',
   '`/worker waiting` — questions, approvals and proposed work waiting on you',
   '`/worker <name>` — one worker',
   '`/worker <name> about`, `/team <name> about`, `/idea <name> about` — a card on what it is and how to use it, to share in a channel',
@@ -2384,6 +2415,14 @@ function workerFacts(w: WorkerSummary): string {
   ]
     .filter(Boolean)
     .join(' · ');
+}
+
+/// No one in particular: sees only what is open to the whole org.
+const ANYONE: OrgCaller = { name: 'anyone', admin: false };
+
+/// A worker as the channel sees it: what it does and who manages it.
+function publicWorkerLine(w: WorkerSummary): string {
+  return `• *${escapeMrkdwn(w.name)}* — ${escapeMrkdwn(clip(w.tagline, 120))}${w.manager ? ` _(managed by ${escapeMrkdwn(w.manager)})_` : ''}`;
 }
 
 function workerLine(w: WorkerSummary): string {

@@ -448,10 +448,11 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       description:
         "Change a worker you manage. Pass only what changes. manager: hand it to someone else (null clears). reportsTo: the worker it reports to (null clears). " +
         'visibility or audience: who may ask it things (audience picks people, groups and roles; null goes back to visibility). budgetUSDPerMonth. ' +
-        'jobDescription: its job, in full. tagline: the line under its name. toolScopes: how much of each tool it may use. ' +
+        'jobDescription: its job, in full. tagline: the line under its name. slackTag: a few words beside its name in Slack (empty: its tagline, cut short). toolScopes: how much of each tool it may use. ' +
         'Admins only: anyoneMayStart (it starts work for anyone who may ask it), startAudience (it starts work for these), approvers (who else approves its work), ' +
         'continueOpenPrs (it looks after the team\'s open pull requests), prAuthors (whose pull requests; [] for everyone\'s), ' +
         'prCommentAuthors (whose review comments it answers; [] for none), skipCheckpoints (runs skip its flows\' checkpoints). ' +
+        'keepOwnPrsMergeable: its own pull requests are watched and it fixes their conflicts and broken builds (on by default). ' +
         'canDelegate: it may hand work to colleagues (shown in the Slack thread it was asked in). delegatesTo: exactly which colleagues, by name; null or [] for anyone working in the same place. ' +
         'Adding a colleague someone else manages needs their manager or an admin, since it spends that colleague\'s budget. ' +
         'People are named by Slack member id: look them up with find_people first. Confirm the change with the person.',
@@ -467,11 +468,13 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         budgetUSDPerMonth: z.number().positive().optional(),
         jobDescription: z.string().min(1).max(20_000).optional(),
         tagline: z.string().max(200).optional().describe('Empty clears it.'),
+        slackTag: z.string().max(30).optional().describe('Up to 30 characters, e.g. "Competitive analyst". Empty clears it.'),
         toolScopes: z.record(z.string(), SCOPE).optional().describe('By tool (MCP server) name.'),
         anyoneMayStart: z.boolean().optional(),
         startAudience: AUDIENCE,
         approvers: AUDIENCE,
         continueOpenPrs: z.boolean().optional(),
+        keepOwnPrsMergeable: z.boolean().optional(),
         prAuthors: z.array(z.string()).optional(),
         prCommentAuthors: z.array(z.string()).optional(),
         skipCheckpoints: z.boolean().optional(),
@@ -547,6 +550,19 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       if ((from && !Number.isFinite(f)) || (to && !Number.isFinite(t))) return failure('from and to should be dates, like 2026-11-01.');
       return out(org.workerSpend(caller, worker, { ...(from ? { from: f } : {}), ...(to ? { to: t } : {}), ...(limit ? { limit } : {}) }));
     },
+  );
+
+  tool(
+    'rerun_run',
+    {
+      description:
+        'Pick a worker\'s run that stopped up again where it stopped, keeping its plan and the work before that step: ' +
+        'a check that asked for changes sends its findings back to the step before it. Far cheaper than asking for the work again, ' +
+        'which starts a new run and pays for the plan a second time. Leave step out to pick up where it failed, or name one of its flow\'s steps. ' +
+        'Its manager, an admin, or whoever asked for the work.',
+      inputSchema: { runId: z.string(), step: z.string().optional() },
+    },
+    async ({ runId, step }) => out(org.rerunRun(caller, runId, step)),
   );
 
   tool(

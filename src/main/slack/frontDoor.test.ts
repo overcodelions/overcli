@@ -22,7 +22,7 @@ function flat(blocks: unknown[]): string {
     .join('\n');
 }
 
-function harness(opts: { workers?: FrontDoorWorker[]; reply?: string; proposed?: number; orchestrationId?: string; route?: { workerId: string; why: string } | null | 'fail'; thread?: SlackMessage[]; progress?: ErrandProgress | null; owner?: string; workerFile?: (id: string, p: string) => Buffer | null; teams?: FrontDoorTeam[]; processes?: FrontDoorProcess[]; processReply?: (itemId: string, text: string) => string; recent?: SlackMessage[]; track?: boolean; findExisting?: (text: string) => ExistingHit[]; askTeam?: boolean; plain?: (q: string, a: string) => string | null; answer?: (text: string) => { text: string; who: string; hits: ExistingHit[]; from: string[] } | null; room?: () => TeamRoom | undefined; blocks?: boolean; status?: (caller: { name: string }) => string; handBack?: (askId: string) => { done: Promise<{ ok: true; reply: string; choices?: string[] } | { ok: false; error: string }> } | null; general?: (text: string) => string | null; replies?: Record<string, string>; dm?: boolean; now?: () => number; follow?: (item: string, on: boolean, workerId?: string, say?: (t: string) => void) => string | { worker: string; trigger: string; everyMinutes: number; status?: string; setUp?: boolean } | Promise<string | { worker: string; trigger: string; everyMinutes: number; status?: string; setUp?: boolean }>; following?: Array<{ item: string; status?: string; worker: string }>; slow?: boolean; gate?: boolean; downloads?: Record<string, string>; continueRun?: (orchestrationId: string, text: string) => { ok: true; reply: string } | { ok: false; error: string } | null; refusePlans?: boolean; gatherMs?: number } = {}) {
+function harness(opts: { workers?: FrontDoorWorker[]; reply?: string; proposed?: number; orchestrationId?: string; route?: { workerId: string; why: string } | null | 'fail'; thread?: SlackMessage[]; progress?: ErrandProgress | null; owner?: string; workerFile?: (id: string, p: string) => Buffer | null; teams?: FrontDoorTeam[]; processes?: FrontDoorProcess[]; processReply?: (itemId: string, text: string) => string; recent?: SlackMessage[]; track?: boolean; findExisting?: (text: string) => ExistingHit[]; askTeam?: boolean; plain?: (q: string, a: string) => string | null; answer?: (text: string) => { text: string; who: string; hits: ExistingHit[]; from: string[] } | null; room?: () => TeamRoom | undefined; blocks?: boolean; status?: (caller: { name: string }) => string; handBack?: (askId: string) => { done: Promise<{ ok: true; reply: string; choices?: string[] } | { ok: false; error: string }> } | null; general?: (text: string) => string | null; replies?: Record<string, string>; dm?: boolean; now?: () => number; follow?: (item: string, on: boolean, workerId?: string, say?: (t: string) => void) => string | { worker: string; trigger: string; everyMinutes: number; status?: string; setUp?: boolean } | Promise<string | { worker: string; trigger: string; everyMinutes: number; status?: string; setUp?: boolean }>; following?: Array<{ item: string; status?: string; worker: string }>; slow?: boolean; gate?: boolean; downloads?: Record<string, string>; continueRun?: (orchestrationId: string, text: string) => { ok: true; reply: string } | { ok: false; error: string } | null; refusePlans?: boolean; gatherMs?: number; react?: boolean } = {}) {
   const posts: string[] = [];
   // gate: each answer waits for `release()`, in the order they were asked.
   const gates: Array<() => void> = [];
@@ -47,6 +47,7 @@ function harness(opts: { workers?: FrontDoorWorker[]; reply?: string; proposed?:
   const cards: Array<{ ts: string; blocks: unknown[] }> = [];
   const views: unknown[] = [];
   const dms: Array<{ user: string; text: string }> = [];
+  const reactions: string[] = [];
   const desked: string[] = [];
   const continued: Array<{ orchestrationId: string; text: string; conversation: string; said: string }> = [];
   let progress: ErrandProgress | null = opts.progress ?? null;
@@ -165,6 +166,7 @@ function harness(opts: { workers?: FrontDoorWorker[]; reply?: string; proposed?:
         return true;
       },
       remove: async (_c, ts) => (removed.push(ts), true),
+      ...(opts.react ? { react: async (c: string, ts: string, name: string) => (reactions.push(`${c}@${ts}:${name}`), true) } : {}),
       thread: async () => opts.thread ?? [],
       recent: async () => opts.recent ?? [],
       download: async (url) => Buffer.from(opts.downloads?.[url] ?? 'png-bytes'),
@@ -197,7 +199,7 @@ function harness(opts: { workers?: FrontDoorWorker[]; reply?: string; proposed?:
     store: { load: () => structuredClone(state), save: (s) => (state = structuredClone(s)) },
     log: () => {},
   });
-  return { door, release: () => gates.shift()?.(), posts, uploads, edits, removed, views, cards, icons, asks, continued, briefs, items, tracks, related, candidates, looked, audiences, teamAsks, blocks, dms, desked, routed: () => routed, setProgress: (p: ErrandProgress) => (progress = p), state: () => state };
+  return { door, release: () => gates.shift()?.(), posts, uploads, edits, removed, views, cards, icons, asks, continued, briefs, items, tracks, related, candidates, looked, audiences, teamAsks, blocks, dms, reactions, desked, routed: () => routed, setProgress: (p: ErrandProgress) => (progress = p), state: () => state };
 }
 
 describe('the front door', () => {
@@ -1841,5 +1843,42 @@ describe('where work asked for in a channel lives', () => {
     const threads = spyOn(h, 'submitProcess');
     await h.door.onMessage({ channel: 'C0ACME', ts: '1.0', user: 'U1', text: '<@B0BOT> idea: CSV export', dm: false });
     expect(threads).toEqual([{ channel: 'C0ACME', threadTs: '1.0' }]);
+  });
+});
+
+describe('a thanks in a worker\'s thread', () => {
+  it('gets a thumbs-up on the message, with no turn for the worker', async () => {
+    const h = harness({ react: true, reply: 'It runs at 2am.' });
+    await h.door.onMessage({ channel: 'D0ACME', ts: '3.0', user: 'U1', text: 'Triage when does indexing run?', dm: true });
+    await tick();
+    const asked = h.asks.length;
+    const posted = h.posts.length;
+    await h.door.onMessage({ channel: 'D0ACME', ts: '3.1', threadTs: '3.0', user: 'U1', text: 'Thanks so much!', dm: true });
+    await h.door.onMessage({ channel: 'D0ACME', ts: '3.2', threadTs: '3.0', user: 'U1', text: 'perfect, thank you', dm: true });
+    await tick();
+    expect(h.reactions).toEqual(['D0ACME@3.1:+1', 'D0ACME@3.2:+1']);
+    expect(h.asks).toHaveLength(asked);
+    expect(h.posts).toHaveLength(posted);
+  });
+
+  it('sends anything more than thanks on to the worker', async () => {
+    const h = harness({ react: true, reply: 'It runs at 2am.' });
+    await h.door.onMessage({ channel: 'D0ACME', ts: '4.0', user: 'U1', text: 'Triage when does indexing run?', dm: true });
+    await tick();
+    const asked = h.asks.length;
+    await h.door.onMessage({ channel: 'D0ACME', ts: '4.1', threadTs: '4.0', user: 'U1', text: 'thanks, and how long does it take?', dm: true });
+    await tick();
+    expect(h.reactions).toEqual([]);
+    expect(h.asks).toHaveLength(asked + 1);
+  });
+
+  it('still reaches the worker when it cannot react', async () => {
+    const h = harness({ reply: 'It runs at 2am.' });
+    await h.door.onMessage({ channel: 'D0ACME', ts: '5.0', user: 'U1', text: 'Triage when does indexing run?', dm: true });
+    await tick();
+    const asked = h.asks.length;
+    await h.door.onMessage({ channel: 'D0ACME', ts: '5.1', threadTs: '5.0', user: 'U1', text: 'thanks', dm: true });
+    await tick();
+    expect(h.asks).toHaveLength(asked + 1);
   });
 });

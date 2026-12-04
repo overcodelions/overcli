@@ -51,6 +51,12 @@ describe('continueBranchFor on the team’s open pull requests', () => {
     expect(await continueBranchFor(marker('feature/ACME-9-sort'), d)).toBe('feature/ACME-9-sort');
   });
 
+  it('continues a branch the server\u2019s record says its runs pushed, once the runs are pruned', async () => {
+    const d = deps({ openBranches: { 'acme-web': ['agent/ACME-9-sort'] }, pushedByWorker: (id, r, b) => id === 'w1' && r.name === 'acme-web' && b === 'agent/ACME-9-sort' });
+    expect(await continueBranchFor(marker('agent/ACME-9-sort'), d)).toBe('agent/ACME-9-sort');
+    expect(await continueBranchFor({ ...marker('agent/ACME-9-sort'), workerId: 'w2' }, d)).toBeNull();
+  });
+
   it('refuses it for a worker that only adds to its own', async () => {
     const d = deps({ openBranches: { 'acme-web': ['feature/ACME-9-sort'] }, mayContinueOpenPrs: () => false, hasOpenPr: async () => true });
     expect(await continueBranchFor(marker('feature/ACME-9-sort'), d)).toBeNull();

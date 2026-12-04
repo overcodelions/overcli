@@ -120,6 +120,45 @@ describe('whose pull requests', () => {
     expect(wantsOf({ authors: ['Sam'], commentAuthors: ['dana'] }, pr())).toEqual({ fixes: false, comments: false });
   });
 
+  it('fixes its own branches\u2019 pull requests whoever opened them, never their comments, and only those when it doesn\u2019t look after the team\u2019s', () => {
+    const own = { ownBranches: { 'acme-web': ['feature/ACME-9-sort'] } };
+    // Every worker pushes as one bot: the author filter can't find its own.
+    expect(wantsOf({ ...own, authors: ['Sam'] }, pr(), 'acme-web')).toEqual({ fixes: true, comments: false });
+    expect(wantsOf({ ...own, onlyOwn: true, commentAuthors: ['dana'] }, pr(), 'acme-web')).toEqual({ fixes: true, comments: false });
+    expect(wantsOf({ ...own, onlyOwn: true }, pr({ branch: 'feature/other' }), 'acme-web')).toEqual({ fixes: false, comments: false });
+    // The same branch name in another repo isn't its.
+    expect(wantsOf({ ...own, onlyOwn: true }, pr(), 'acme-api')).toEqual({ fixes: false, comments: false });
+  });
+
+  it('wakes a worker on its own pull request\u2019s conflict in each of its repos, and leaves the team\u2019s alone', async () => {
+    const API_REPO = { ...REPO, name: 'acme-api', path: '/data/repos/acme-api' } as ConnectedRepo;
+    const hosts: Record<string, ReturnType<typeof fakeHost>> = {
+      'acme-web': fakeHost({ prs: [pr(), pr({ id: '43', branch: 'feature/team' })], conflicted: true }),
+      'acme-api': fakeHost({ prs: [pr({ id: '7', branch: 'agent/ACME-5-audit', url: 'https://bitbucket.org/acme/acme-api/pull-requests/7' })], conflicted: true }),
+    };
+    let state: PrWatchState = { repos: {} };
+    let t = 0;
+    const woken: string[] = [];
+    const w = new PrWatcher({
+      store: { load: () => state, save: (v) => (state = v) },
+      watchers: () => [{ workerId: 'mario', repos: [REPO, API_REPO], onlyOwn: true, ownBranches: { 'acme-web': ['feature/ACME-9-sort'], 'acme-api': ['agent/ACME-5-audit'] } }],
+      host: (r) => hosts[r.name].host,
+      ownPush: notOurs,
+      wake: async (_id, text) => woken.push(text),
+      log: () => {},
+      now: () => t,
+    });
+    await w.poll();
+    t += QUIET_MS;
+    await w.poll();
+    expect(woken).toHaveLength(1);
+    expect(woken[0]).toContain('acme-web PR #42');
+    expect(woken[0]).toContain('acme-api PR #7');
+    expect(woken[0]).not.toContain('PR #43');
+    // Told to land the fix on that pull request's own branch.
+    expect(woken[0]).toContain('[continue-branch: <its branch');
+  });
+
   it('leaves a pull request it doesn\u2019t work on unasked and unremembered', async () => {
     const f = fakeHost({ prs: [pr()], conflicted: true });
     const seen = await watch(f, 0, undefined, notOurs, () => ({ fixes: false, comments: false }));

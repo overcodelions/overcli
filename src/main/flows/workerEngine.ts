@@ -1866,7 +1866,11 @@ export class WorkerEngine {
     /// `place`: asked from a thread on a worktree — work there, or on a
     /// branch of its own off the thread's branch (see ErrandPlace).
     /// `holdLaunch`: start nothing on its own this time (see errandLaunchRule).
-    opts: { conversation?: string; untrusted?: boolean; mayLaunch?: boolean; atDesk?: boolean; prLinks?: PrLink[]; place?: ErrandPlace; holdLaunch?: boolean } = {},
+    /// `standalone`: an event that names its one item in full (a trigger, a
+    /// pull request's new head commit). Planned in a session of its own, from
+    /// the job, journal and the event alone: never today's desk, which every
+    /// such wake used to resume and grow, so each one paid for all before it.
+    opts: { conversation?: string; untrusted?: boolean; mayLaunch?: boolean; atDesk?: boolean; prLinks?: PrLink[]; place?: ErrandPlace; holdLaunch?: boolean; standalone?: boolean } = {},
   ): Promise<{ ok: true; result: WorkerErrandResult } | { ok: false; error: string }> {
     const w = this.workers.get(id);
     if (!w) return { ok: false, error: 'Worker not found.' };
@@ -1891,6 +1895,7 @@ export class WorkerEngine {
       ...(opts.prLinks?.length ? { prLinks: opts.prLinks } : {}),
       ...(opts.place ? { place: opts.place } : {}),
       ...(opts.holdLaunch ? { holdLaunch: true } : {}),
+      ...(opts.standalone && !opts.conversation ? { standalone: true } : {}),
     });
     this.arm();
     if (!res.ok) return res;
@@ -2348,6 +2353,8 @@ export class WorkerEngine {
       prLinks?: PrLink[];
       place?: ErrandPlace;
       holdLaunch?: boolean;
+      /// See `runErrand`.
+      standalone?: boolean;
       /// Checked when the turn reaches the front of the queue: true means the
       /// caller has put the work back on hold, so skip it.
       deferIfAway?: () => boolean;
@@ -2406,6 +2413,8 @@ export class WorkerEngine {
       prLinks?: PrLink[];
       place?: ErrandPlace;
       holdLaunch?: boolean;
+      /// See `runErrand`.
+      standalone?: boolean;
     },
   ): Promise<{ ok: true; errand?: WorkerErrandResult } | { ok: false; error: string }> {
     const now = this.now();
@@ -2469,7 +2478,7 @@ export class WorkerEngine {
 
     // Errands share the firing guard and budget gate, but they are not shifts:
     // never stamp cadence bookkeeping before their planning turn.
-    if (opts.errand) return await this.fireErrand(w, opts.errand, opts.attachments, opts.from, opts.conversation, opts.untrusted, opts.mayLaunch, opts.atDesk, opts.prLinks, opts.place, opts.holdLaunch);
+    if (opts.errand) return await this.fireErrand(w, opts.errand, opts.attachments, opts.from, opts.conversation, opts.untrusted, opts.mayLaunch, opts.atDesk, opts.prLinks, opts.place, opts.holdLaunch, opts.standalone);
 
     // Stamp BEFORE awaiting the planning turn — it can run for minutes, long
     // enough for another tick to read a stale lastShiftAt and double-fire.
@@ -2691,6 +2700,7 @@ export class WorkerEngine {
     prLinks?: PrLink[],
     place?: ErrandPlace,
     holdLaunch?: boolean,
+    standalone?: boolean,
   ): Promise<{ ok: true; errand: WorkerErrandResult } | { ok: false; error: string }> {
     // Taking back what an ask told it to remember: no model turn, and the
     // conversation that heard it starts over, or it would still act on it.
@@ -2725,9 +2735,11 @@ export class WorkerEngine {
     // a frozen clock, and journal append is intentionally idempotent.
     const entryId = this.errandEntryId(w.id, at);
     // Today's desk is replayed into a cold turn; a conversation of its own
-    // (a Slack thread) arrives carrying its own history instead.
-    const priorTurns = conversation ? [] : this.priorErrandTurns(w.id, at);
-    const priorDayHandoff = this.priorDayHandoff(w.id, at);
+    // (a Slack thread) arrives carrying its own history instead, and an
+    // event that names its one item (`standalone`) needs neither: the job,
+    // the journal and the event are the whole of what it plans from.
+    const priorTurns = conversation || standalone ? [] : this.priorErrandTurns(w.id, at);
+    const priorDayHandoff = standalone ? '' : this.priorDayHandoff(w.id, at);
 
     // The desk thread this message belongs to. Every message YOU type joins
     // it, asked or produced: a follow-up to a piece of work is the same
@@ -2736,7 +2748,12 @@ export class WorkerEngine {
     // remembering it. A colleague's message is deliberately excluded: it is a
     // different speaker, and folding it into the manager's conversation would
     // let one worker read the other half of that conversation.
-    const desk = from ? null : conversation ? this.threadSession(w, conversation) : this.deskThread(w, at);
+    //
+    // A standalone event joins no conversation either. Each PR wake resumed
+    // the day's desk session, so every wake re-read every wake before it and
+    // its planning turn cost more than the last ($0.39 rising past $0.80);
+    // the session was kept on the worker, so a restart didn't reset it.
+    const desk = from || standalone ? null : conversation ? this.threadSession(w, conversation) : this.deskThread(w, at);
     // Its tools changed since this desk thread last spoke: say so on the
     // resumed turn, or it answers from what it was refused before the change.
     const heldTools = !conversation && desk?.sessionId ? w.deskSession?.tools : undefined;
@@ -2755,7 +2772,7 @@ export class WorkerEngine {
     const fire = (resumeSessionId?: string) => {
       const warm = !!resumeSessionId;
       return this.deps.parker.parkProposal({
-        origin: { ...workerOrigin(this.judged(w), 'errand', errand, from), ...this.roleOrigin(w, !from && !untrusted), ...(prLinks?.length ? { prLinks } : {}) },
+        origin: { ...workerOrigin(this.judged(w), 'errand', errand, from), ...this.roleOrigin(w, !from && !untrusted), ...(prLinks?.length ? { prLinks } : {}), ...(standalone ? { standalone: true } : {}) },
         projectPath: w.projectPath,
         // The pace directives lead every turn, warm or cold: they are two
         // lines, and a resumed session drifting back to essays because we
@@ -4637,6 +4654,7 @@ export class WorkerEngine {
           o.origin?.kind === 'worker' &&
           o.origin.workerId === workerId &&
           o.origin.task === 'errand' &&
+          !o.origin.standalone &&
           o.createdAt >= day &&
           o.createdAt < tomorrow &&
           !!o.producer?.reply,
@@ -4663,6 +4681,7 @@ export class WorkerEngine {
           o.origin?.kind === 'worker' &&
           o.origin.workerId === workerId &&
           o.origin.task === 'errand' &&
+          !o.origin.standalone &&
           o.createdAt < today &&
           !!o.producer?.reply,
       )

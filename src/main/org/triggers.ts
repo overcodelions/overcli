@@ -163,7 +163,7 @@ export interface TriggerDeps {
   store: { list(): WorkerTrigger[]; save(all: WorkerTrigger[]): void };
   deliverables: { list(): Deliverable[]; save(all: Deliverable[]): void };
   /// `avatarUrl`: what its Slack posts show, beside its name.
-  worker(id: string): { id: string; name: string; enabled: boolean; avatarUrl?: string } | null;
+  worker(id: string): { id: string; name: string; enabled: boolean; avatarUrl?: string; tagline?: string } | null;
   /// Hand an event to a team or a process. Absent: those triggers skip.
   handTo?(hand: TriggerHand, event: { title: string; text: string; url?: string; triggerName: string }): { ok: true; label: string } | { ok: false; error: string };
   /// Hand the worker a task; the answer arrives on `done`. `startsOnItsOwn`:
@@ -184,7 +184,7 @@ export interface TriggerDeps {
   connectedRepos?(): RepoRef[];
   slack?: {
     /// `as`: post under the worker's name and face, as the front door does.
-    post(channel: string, text: string, threadTs?: string, as?: { name: string; iconUrl?: string }): Promise<boolean>;
+    post(channel: string, text: string, threadTs?: string, as?: { name: string; iconUrl?: string; tagline?: string }): Promise<boolean>;
     message(channel: string, ts: string): Promise<{ text: string; user?: string } | null>;
     /// A thread, oldest first: `name` is what a bot posted as (a worker's
     /// name). Absent: a follow-up goes without the thread so far.
@@ -194,7 +194,7 @@ export interface TriggerDeps {
     /// Post and give the message's ts, with blocks: the live card a
     /// listener shows in the thread while its work runs. Absent: a line
     /// saying it's on it, not edited.
-    postTs?(channel: string, text: string, threadTs: string, as?: { name: string; iconUrl?: string }, blocks?: unknown[]): Promise<string | null>;
+    postTs?(channel: string, text: string, threadTs: string, as?: { name: string; iconUrl?: string; tagline?: string }, blocks?: unknown[]): Promise<string | null>;
     update?(channel: string, ts: string, text: string, blocks?: unknown[]): Promise<boolean>;
     remove?(channel: string, ts: string): Promise<boolean>;
     /// The bot's own member id: a message that @-mentions it is the front
@@ -810,8 +810,22 @@ export class TriggerService {
   /// Events handled today. One skipped for the limit cost nothing, so it
   /// doesn't count (older records only say so in their error).
   private firedToday(triggerId: string): number {
+    return this.today(triggerId).handled;
+  }
+
+  /// Today's events for a trigger, counted the way the limit counts them:
+  /// `handled` is what's measured against maxPerDay, `overLimit` is what the
+  /// limit turned away. The console shows these, so it can't drift from it.
+  today(triggerId: string): { handled: number; overLimit: number } {
     const start = this.startOfDay();
-    return this.deps.deliverables.list().filter((d) => d.source.triggerId === triggerId && d.at >= start && !isOverLimit(d)).length;
+    let handled = 0;
+    let overLimit = 0;
+    for (const d of this.deps.deliverables.list()) {
+      if (d.source.triggerId !== triggerId || d.at < start) continue;
+      if (isOverLimit(d)) overLimit++;
+      else handled++;
+    }
+    return { handled, overLimit };
   }
 
   /// Skipped today for the limit and not yet tried again.
@@ -909,7 +923,7 @@ export class TriggerService {
       // manager. The thread gets a card that follows the work instead, then
       // the answer; without one, a line saying it's on it.
       if (res.launched > 0 && thread && listens(t)) {
-        const as = { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
+        const as = { name: worker.name, ...(worker.tagline ? { tagline: worker.tagline } : {}), ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
         const live = await this.showLive(d, thread, as, res.orchestrationId);
         const inThread = live || (await this.deps.slack?.post(thread.channel, WORKING_NOTE, thread.ts, as));
         const told = await this.deliver({ ...t, deliver: t.deliver.filter((x) => x.kind !== 'thread') }, worker, 'handled', item.title, item.url, res.reply, thread, res.choices, true, started.askId);
@@ -967,7 +981,7 @@ export class TriggerService {
     if (!d || d.status !== 'held' || !d.review || !t || !worker) return;
     const where = d.review;
     const note = async (text: string) => {
-      await this.deps.slack?.post(where.channel, text, where.ts, { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) });
+      await this.deps.slack?.post(where.channel, text, where.ts, { name: worker.name, ...(worker.tagline ? { tagline: worker.tagline } : {}), ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) });
     };
     const started = this.deps.ask(d.workerId, `${t.name} · revising`, revisePrompt(t, d, feedback), false);
     if (!started.ok) return note(`_I couldn't revise it: ${started.error}_`);
@@ -1110,7 +1124,7 @@ export class TriggerService {
       // it waiting. In test mode that is only so once its manager released
       // the first answer (`release`); a held one was never posted.
       if (d.thread && this.deps.slack && d.deliveredTo.includes('the Slack thread')) {
-        const as = { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
+        const as = { name: worker.name, ...(worker.tagline ? { tagline: worker.tagline } : {}), ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
         await this.deps.slack.post(d.thread.channel, `_I couldn't finish looking into this, so there's no answer from me this time. I've told my manager._`, d.thread.ts, as);
       }
       await this.deps.tellOwner?.(t.workerId, `*${worker.name}* finished the work for _${d.title}_${d.source.url ? ` (<${d.source.url}|source>)` : ''} but couldn't write up what it found: ${res.error}\nReply here to have it try again.`, undefined, `ask:${askId}`);
@@ -1133,7 +1147,7 @@ export class TriggerService {
   /// its manager. Says where it went.
   private async deliver(
     t: WorkerTrigger,
-    worker: { name: string; avatarUrl?: string },
+    worker: { name: string; avatarUrl?: string; tagline?: string },
     did: 'handled' | 'finished',
     title: string,
     url: string | undefined,
@@ -1148,7 +1162,7 @@ export class TriggerService {
     // The worker writes Markdown; Slack reads its own markup (*bold*, •).
     const said = clip(slackMarkup(reply.trim(), { showUrls: true }), 2800);
     const summary = `*${worker.name}* ${did} _${title}_${url ? ` (<${url}|source>)` : ''}\n${said}`;
-    const as = { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
+    const as = { name: worker.name, ...(worker.tagline ? { tagline: worker.tagline } : {}), ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
     for (const dest of t.deliver) {
       if (dest.kind === 'slack' && this.deps.slack && (await this.deps.slack.post(dest.channel, summary, undefined, as))) deliveredTo.push(`Slack #${dest.channel}`);
       if (dest.kind === 'thread' && thread && this.deps.slack && (await this.deps.slack.post(thread.channel, said, thread.ts, as))) deliveredTo.push('the Slack thread');

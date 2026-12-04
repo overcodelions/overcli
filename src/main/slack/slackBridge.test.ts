@@ -176,7 +176,7 @@ describe('SlackBridge outbound', () => {
     await h.bridge.start();
     const post = h.slack.calls.find((c) => c.method === 'chat.postMessage')!;
     expect(post.body.channel).toBe('D0ACME');
-    expect(post.body.username).toBe('Ana');
+    expect(post.body.username).toBe('Ana (Writes the weekly product…)');
     expect(JSON.stringify(post.body.blocks)).toContain('Which segment is enterprise?');
     expect(h.saved()).toHaveLength(1);
     expect(h.saved()[0]).toMatchObject({ kind: 'question', runId: 'run-1', exchangeId: 'x1' });

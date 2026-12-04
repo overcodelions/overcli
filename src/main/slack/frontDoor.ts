@@ -55,6 +55,8 @@ export interface FrontDoorWorker {
   /// Support Escalation Engineering, and "see if the export works" is not for it.
   shortNameAuto?: boolean;
   tagline?: string;
+  /// A few words for beside its name in Slack; else its tagline, cut short.
+  slackTag?: string;
   job?: string;
   /// Who approves what it proposes.
   manager?: string;
@@ -253,6 +255,14 @@ export function teamCandidate(t: FrontDoorTeam): FrontDoorWorker {
 }
 
 /// A conversation the door started: who took it, or the choice it is waiting on.
+/// A worker's own tagline, to post beside its name. A team's or process's is
+/// made up here ("a team: …") and reads badly in brackets: none for those.
+function ownTagline(w: Pick<FrontDoorWorker, 'id' | 'tagline' | 'slackTag'> | undefined): string | undefined {
+  if (w?.slackTag && !w.id.startsWith(TEAM_ID) && !w.id.startsWith(PROCESS_ID)) return w.slackTag;
+  if (!w?.tagline || w.id.startsWith(TEAM_ID) || w.id.startsWith(PROCESS_ID)) return undefined;
+  return w.tagline;
+}
+
 interface DoorThread {
   key: string;
   workerId?: string;
@@ -325,6 +335,8 @@ export interface DoorFollow {
   workerId?: string;
   /// The worker's picture, to post its answer as it.
   avatarUrl?: string;
+  /// …and its tagline, shown short beside its name.
+  tagline?: string;
   /// The message in the thread that says how the work is going, edited as
   /// it moves, and what it last said.
   status?: { ts: string; text: string; at: number };
@@ -696,6 +708,9 @@ export interface FrontDoorDeps {
     recent?(channel: string, beforeTs: string, limit: number): Promise<SlackMessage[]>;
     download(url: string, maxBytes: number): Promise<Buffer | null>;
     upload(channel: string, threadTs: string, filename: string, bytes: Buffer, as?: PostAs): Promise<boolean>;
+    /// An emoji on a message (`name` without colons). Absent, or refused: a
+    /// thanks goes to the worker as any other reply.
+    react?(channel: string, ts: string, name: string): Promise<boolean>;
     /// A message with buttons (the one-tap answers). Absent: they aren't offered.
     postBlocks?(channel: string, text: string, blocks: unknown[], threadTs: string): Promise<boolean>;
     /// Replace a message's text and drop its buttons.
@@ -1355,6 +1370,9 @@ export class FrontDoor {
       if (named && named.worker.id !== worker.id) {
         return this.hand(req, key, caller, named.worker, `${caller.name} brought you into this thread, after ${worker.name}: ${text}`, req.files ?? [], `${caller.name} asked for ${named.worker.name}`);
       }
+      // "Thanks!" after an answer: a thumbs-up, as a person would leave, not
+      // a model run to write "You're welcome".
+      if (!req.files?.length && THANKS_ONLY.test(text.replace(/[’‘]/g, "'")) && (await this.deps.slack.react?.(req.channel, req.ts, '+1'))) return;
       // Said while it is still answering: kept, and sent together once that
       // answer is posted, rather than as a turn each that can't see the rest.
       const busy = this.replying.get(key);
@@ -1448,7 +1466,7 @@ export class FrontDoor {
       if (answered) {
         this.note(key, `Answered from what ${answered.who} already worked out`, 'answered', answered.hits[0]?.url);
         const maker = workers.find((w) => w.id === answered!.hits[0]?.workerId) ?? workers.find((w) => w.name === answered!.who);
-        return this.answerHere(req, key, text, answered, maker?.avatarUrl);
+        return this.answerHere(req, key, text, answered, maker);
       }
     }
     if (!offered && this.deps.findExisting && isLookup(text) && !mentionsAny(text, workers)) {
@@ -1678,7 +1696,7 @@ export class FrontDoor {
   /// The answer from what's already known, under its maker's name, then
   /// where it came from and what to do next. The work it came from is held
   /// like an offer: "ask", a further question, or "not it" work as there.
-  private async answerHere(req: FrontDoorRequest, key: string, text: string, answered: { text: string; who: string; hits: ExistingHit[]; from: string[] }, avatarUrl?: string): Promise<void> {
+  private async answerHere(req: FrontDoorRequest, key: string, text: string, answered: { text: string; who: string; hits: ExistingHit[]; from: string[] }, maker?: FrontDoorWorker): Promise<void> {
     const root = req.threadTs ?? req.ts;
     const hits = answered.hits.slice(0, 1);
     const existing = { text, files: req.files ?? [], hits, related: [] };
@@ -1686,7 +1704,8 @@ export class FrontDoor {
     if (known) Object.assign(known, { existing, at: this.now() });
     else this.state.threads.push({ key, existing, at: this.now() });
     this.save();
-    const as: PostAs = { name: answered.who, ...(avatarUrl ? { iconUrl: avatarUrl } : {}) };
+    const tagline = ownTagline(maker);
+    const as: PostAs = { name: answered.who, ...(maker?.avatarUrl ? { iconUrl: maker.avatarUrl } : {}), ...(tagline ? { tagline } : {}) };
     const h = hits[0];
     const ask = h ? askLabel(h) : null;
     // The main source and a count: the full list is in what it links to.
@@ -1961,7 +1980,8 @@ export class FrontDoor {
     if (existing) Object.assign(existing, { workerId: worker.id, workerName: worker.name, at: this.now() });
     else this.state.threads.push({ key, workerId: worker.id, workerName: worker.name, at: this.now() });
     this.save();
-    const as: PostAs = { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
+    const tagline = ownTagline(worker);
+    const as: PostAs = { name: worker.name, ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}), ...(tagline ? { tagline } : {}) };
     // The worker's own message, posted as it picks this up and edited as it
     // goes: what it is checking, then how far along. In a channel, others in
     // the thread can ask to hear when it's done.
@@ -2024,7 +2044,7 @@ export class FrontDoor {
         if (res.orchestrationId) {
           const t = this.state.threads.find((x) => x.key === key);
           if (t) delete t.done;
-          this.state.follows.push({ orchestrationId: res.orchestrationId, channel: req.channel, threadTs: root, workerName: worker.name, since: this.now(), ...(res.askId ? { askId: res.askId } : {}), workerId: worker.id, ...(worker.avatarUrl ? { avatarUrl: worker.avatarUrl } : {}), ...(inCard ? { status: { ts: liveTs!, text: '', at: this.now() }, card } : {}) });
+          this.state.follows.push({ orchestrationId: res.orchestrationId, channel: req.channel, threadTs: root, workerName: worker.name, since: this.now(), ...(res.askId ? { askId: res.askId } : {}), workerId: worker.id, ...(worker.avatarUrl ? { avatarUrl: worker.avatarUrl } : {}), ...(tagline ? { tagline } : {}), ...(inCard ? { status: { ts: liveTs!, text: '', at: this.now() }, card } : {}) });
           this.save();
         }
       })
@@ -2280,7 +2300,7 @@ export class FrontDoor {
     }
     const text = progressText(p, this.now(), f.since);
     if (f.status?.text === text) return;
-    const as: PostAs = { name: f.workerName, ...(f.avatarUrl ? { iconUrl: f.avatarUrl } : {}) };
+    const as: PostAs = { name: f.workerName, ...(f.avatarUrl ? { iconUrl: f.avatarUrl } : {}), ...(f.tagline ? { tagline: f.tagline } : {}) };
     if (!f.status) {
       const ts = await this.deps.slack.postTs?.(f.channel, text, f.threadTs, as);
       if (ts) f.status = { ts, text, at: this.now() };
