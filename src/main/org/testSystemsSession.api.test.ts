@@ -144,6 +144,48 @@ describe('api_request', () => {
     expect(out.truncated).toContain('150 of 1000');
   });
 
+  it('stops reading a large body once it has enough, and cancels the rest', async () => {
+    let pulls = 0;
+    let cancelled = false;
+    const endless = new ReadableStream<Uint8Array>({
+      pull(c) {
+        pulls++;
+        c.enqueue(new TextEncoder().encode('y'.repeat(100)));
+      },
+      cancel() {
+        cancelled = true;
+      },
+    });
+    const { child } = browser({ respond: () => new Response(endless, { status: 200, headers: { 'content-type': 'text/plain' } }) });
+    const s = session([billing], child);
+    await s.call('open_system', { system: 'billing' });
+    const out = reply(await s.call('api_request', { method: 'GET', path: '/api/export', maxBodyChars: 500 }));
+    expect((out.body as string).length).toBe(500);
+    expect(out.truncated).toMatch(/^500 of \d+\+ characters/);
+    expect(cancelled).toBe(true);
+    expect(pulls).toBeLessThan(20);
+  });
+
+  it('never shows part of a token cut off at the end of what was read', async () => {
+    // The token is echoed many times, so hiding them shortens the text a lot,
+    // and the read stops partway through a copy of it.
+    let rest = `${TOKEN},`.repeat(40);
+    const echo = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (!rest) return c.close();
+        c.enqueue(new TextEncoder().encode(rest.slice(0, 7)));
+        rest = rest.slice(7);
+      },
+    });
+    const { child } = browser({ respond: () => new Response(echo, { status: 200 }) });
+    const s = session([billing], child);
+    await s.call('open_system', { system: 'billing' });
+    const out = reply(await s.call('api_request', { method: 'GET', path: '/api/echo', maxBodyChars: 100 }));
+    const body = out.body as string;
+    expect(body).toContain('[hidden]');
+    expect(body).not.toMatch(/tok-|abcdef|123456/);
+  });
+
   it('says not signed in when the session is missing or a field is empty, and sends nothing', async () => {
     for (const storage of [{}, { 'store|authentication': JSON.stringify({ token: '', xsrfToken: XSRF }) }] as Array<Record<string, string>>) {
       const log: ApiCallLog[] = [];

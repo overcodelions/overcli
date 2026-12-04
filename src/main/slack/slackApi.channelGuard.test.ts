@@ -43,6 +43,27 @@ describe('posts into Slack Connect channels', () => {
     expect(log).toHaveBeenCalledTimes(1);
   });
 
+  it('don’t look a channel up again while the app is known to lack the scope', async () => {
+    const { fetchImpl, calls } = slack({ error: 'missing_scope' });
+    let at = 0;
+    setChannelGuard({ allowExternal: () => false, isExternal: slackConnectCheck(() => {}, 1000, () => at) });
+    expect(await slackCall('chat.postMessage', 'xoxb', { channel: 'C1', text: 'a' }, fetchImpl)).toMatchObject({ ok: true });
+    expect(await slackCall('chat.postMessage', 'xoxb', { channel: 'C1', text: 'b' }, fetchImpl)).toMatchObject({ ok: true });
+    expect(calls.filter((c) => c === 'conversations.info')).toHaveLength(1);
+    at = 2000;
+    await slackCall('chat.postMessage', 'xoxb', { channel: 'C1', text: 'c' }, fetchImpl);
+    expect(calls.filter((c) => c === 'conversations.info')).toHaveLength(2);
+  });
+
+  it('cover edits too: an answer written into a card in a shared channel is refused', async () => {
+    const { fetchImpl, calls } = slack({ is_ext_shared: true });
+    setChannelGuard({ allowExternal: () => false, isExternal: slackConnectCheck(() => {}) });
+    const res = await slackCall('chat.update', 'xoxb', { channel: 'C1', ts: '1.1', text: 'the answer' }, fetchImpl);
+    expect(res).toMatchObject({ ok: false, error: expect.stringContaining('shared with another organisation') });
+    expect(calls).toEqual(['conversations.info']);
+    expect(await slackCall('chat.delete', 'xoxb', { channel: 'C1', ts: '1.1' }, fetchImpl)).toMatchObject({ ok: true });
+  });
+
   it('are refused only for a channel never looked up, after a second try', async () => {
     const { fetchImpl, calls } = slack({ error: 'ratelimited' });
     setChannelGuard({ allowExternal: () => false, isExternal: slackConnectCheck(() => {}) });

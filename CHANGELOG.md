@@ -4,6 +4,33 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Repo audiences (org server).** `repoAudiences` in org.json limits who may see a repo's code. Someone outside a repo's audience is refused an ask of a worker that reads it, and can't see that worker's diffs, step output, activity, answers or run files, though they still see each run's state, steps and timing. A Slack listen trigger asks on behalf of the person whose message it heard. The worker's manager and the admins always see everything. (#1441)
+- **Ground rules and a code limit for Slack (org server).** `groundRules` is added to every worker's instructions. `slackCodeLines` caps how many lines of code one Slack message may carry; past it, the code is left out and the reader is pointed to the console. (#1441)
+- **A Bedrock guardrail on workers' Claude calls (org server),** set in org.json and applied through the server's Bedrock proxy. It doesn't apply when Claude calls Bedrock directly: with a Bedrock API key, or with `OVERCLI_WORKER_CLOUD=host`. (#1441)
+- **A watch across every connected repo.** A watch trigger can follow all the repos the server has connected, with `{{repo}}` and `{{owner}}` in its text. Repos that join later start quiet instead of firing on everything already there. (#1441)
+- **`api_request` for apps to test.** A worker testing an app can call its API from inside the signed-in page. Every call is logged to `test-systems-calls.jsonl`. (#1441)
+
+### Changed
+- **Workers don't post into Slack Connect channels by default (org server).** A post to a channel shared with another organisation is refused unless `externalSlackChannels` is on. The Slack app needs `channels:read`, `groups:read`, `im:read` and `mpim:read` to tell those channels apart; without them, posts go through. Existing apps need the scopes added and the app reinstalled. (#1441)
+- **A resumed conversation is charged only for its new turn.** Backends report a session's running total, so each turn of a resumed conversation used to be charged everything before it again. Old planning rows that recorded running totals are rewritten once on upgrade, and each keeps its original total as `cumulativeUSD`. (#1441)
+
+### Fixed
+- **A resumed conversation's first turn after upgrading isn't charged its whole history.** With no earlier row for its session, the charge is measured from the old rows of the same worker and model. If none fits, that turn is charged nothing and its running total is kept as the baseline. The repair of old rows only joins rows within three hours of each other, so two separate conversations no longer read as one.
+- **A watch across many repos gets to all of them.** Each poll starts where the last one stopped when it was cut short by a rate limit, a silent tool or the five-minute limit. A watch over more than 100 repos takes turns through them and says so. Items still listed never fire again, however many there are, and a watch for status changes never forgets where a listed item stood.
+- **Ergo's preflight needs real credentials,** not just an empty credentials folder or a profile that only sets a region.
+- **Only admins see Writes code as something they can change,** so a manager's save no longer fails on it.
+- **Codex workers on the org server get their tools.** A worker with no tool list ran on Codex with none of its tools, so steps that use Bitbucket, tickets or other tools failed. It now gets every tool the org configured, as it does on Claude, with each tool that carries a credential going through the run's tool relay. A tool list that names a Claude account connector keeps to the rest of the list.
+- **A model limit never swaps a worker's model for one the server can't run.** Ergo counts as a Thinking model, so under a Fast or Standard limit it was lowered to an OpenAI model, and on a server with no OpenAI sign-in the turn failed with a 401. The limit's tier now runs on a backend that can serve it.
+
+### Security
+- **The Codex gate is tighter.** Programs that would run what's typed into them are refused behind `-c`, `eval`, `xargs`, `find -exec` and options that take a value, in every mode. So is typed input run through a substitution (`eval "$(cat)"`, `sh -c "$(cat)"`, `source <(cat)`), and interpreter code that reads its input and runs it or opens a prompt of its own. Guarded credential paths are matched in these spellings: quoted, through `$HOME`, braces, globs, or relative to `cd` and `-C`. It is a guard, not a wall: a path a command builds as it runs isn't seen. `xargs` into a program that only reads passes when its list can't be typed: from a file, a pipe that passes nothing typed on, or `rg -l` / `grep -l`. The check's work is bounded, and a line past the bound is refused, so long scripts don't slow it down.
+- **A run can't run `overcli tokens` or `overcli org` (org server).** They decide who may call the server and what its org is, so they refuse to run from inside a run's shell, and the Codex gate refuses a shell line that runs either, in every mode. The server's `overcli.json` joins the files kept from every run.
+- **A run's report and a worker's threads keep to the repo's audience too.** Someone outside it sees the run's state and timing there, not what it wrote or answered. A Slack listen trigger's message whose author isn't known is refused for a worker that reads a repo with an audience, and a long message skipped for the daily limit keeps its author for the retry.
+- **The Slack Connect check covers edits,** so an answer edited into its card is refused in a channel known to be shared. Whether a channel is shared is checked at most every 10 minutes, so one that becomes shared can take posts and edits until the next check, and without the read scopes every post and edit goes through. The shipped Slack manifests ask for the scopes the check needs.
+- **A worker with no tool list counts as holding every tool on the server,** so its Slack messages get the personal-data scrub.
+- **The Bedrock guardrail's reach is stated exactly,** and the server warns at startup when a guardrail is set but can't apply.
+
 ## [0.28.5] - 2026-12-03
 
 ### Added

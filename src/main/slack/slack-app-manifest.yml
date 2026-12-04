@@ -59,6 +59,11 @@ oauth_config:
       - app_mentions:read
       - files:read
       - files:write
+      # So overgo can tell a channel shared with another company (Slack Connect).
+      - channels:read
+      - groups:read
+      - im:read
+      - mpim:read
 settings:
   event_subscriptions:
     bot_events:

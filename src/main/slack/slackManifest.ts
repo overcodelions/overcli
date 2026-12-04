@@ -27,6 +27,10 @@ export function slackManifest(): Record<string, unknown> {
         bot: [
           'chat:write', 'chat:write.customize', 'im:write', 'im:history', 'commands', 'users:read', 'users:read.email',
           'channels:history', 'groups:history', 'reactions:read', 'app_mentions:read', 'files:read', 'files:write',
+          // conversations.info, so the Slack Connect guard (slackApi.ts) can
+          // tell a channel shared with another company. Without them it can't,
+          // and lets every post through.
+          'channels:read', 'groups:read', 'im:read', 'mpim:read',
         ],
       },
     },

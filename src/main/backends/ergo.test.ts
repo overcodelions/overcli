@@ -1,10 +1,14 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import { codexBackend } from './codex';
 import { buildResumeRequest, buildStartRequest } from '../codex-app-server';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import type { Flow } from '../../shared/flows/schema';
-import { bedrockRegion, servedByBedrock, codexConfigFlags, ERGO_MODEL, ergoBedrockModelId, ergoCodexRoute, isErgoModel, needsLocalGateway, toolBatchNote, ERGO_BATCH_NOTE } from './ergo';
+import { bedrockRegion, servedByBedrock, codexConfigFlags, ERGO_MODEL, ergoBedrockModelId, ergoCodexRoute, hasCloudCredentials, isErgoModel, needsLocalGateway, toolBatchNote, ERGO_BATCH_NOTE } from './ergo';
 
 describe('isErgoModel', () => {
   it('knows the catalog id and Bedrock ids, and nothing else', () => {
@@ -142,6 +146,56 @@ describe('Ergo on a Codex with no OpenAI sign-in', () => {
     expect(res.flow.steps.map((s) => s.model)).toEqual([{ backend: 'codex', model: 'ergo-1.0' }, expect.objectContaining({ backend: 'claude' })]);
     // Without Bedrock, Ergo moves too, as before.
     expect(rebindMissingBackends(flow, { healthyBackends: ['claude'] }).flow.steps.every((s) => s.model?.backend === 'claude')).toBe(true);
+  });
+});
+
+// An empty credentials directory passed preflight, and the Ergo step then
+// failed at its first model call.
+describe('hasCloudCredentials', () => {
+  const home = () => mkdtempSync(path.join(tmpdir(), 'ergo-creds-'));
+  const dirName = '.' + ['a', 'w', 's'].join('');
+
+  it('does not count an empty directory, or files that name no profile', () => {
+    const h = home();
+    expect(hasCloudCredentials({}, h)).toBe(false);
+    mkdirSync(path.join(h, dirName));
+    expect(hasCloudCredentials({}, h)).toBe(false);
+    writeFileSync(path.join(h, dirName, 'config'), '# nothing yet\n[sso-session acme]\nsso_region = us-east-1\n');
+    expect(hasCloudCredentials({}, h)).toBe(false);
+  });
+
+  it('counts a profile in either file', () => {
+    const a = home();
+    mkdirSync(path.join(a, dirName));
+    writeFileSync(path.join(a, dirName, 'credentials'), `[default]\n${['a', 'w', 's'].join('')}_access_key_id = x\n`);
+    expect(hasCloudCredentials({}, a)).toBe(true);
+    const b = home();
+    mkdirSync(path.join(b, dirName));
+    writeFileSync(path.join(b, dirName, 'config'), '[profile acme-dev]\nregion = us-east-1\nsso_session = acme\n');
+    expect(hasCloudCredentials({}, b)).toBe(true);
+    for (const source of ['role_arn = arn:x\nsource_profile = default', 'credential_process = /usr/local/bin/creds', 'sso_start_url = https://acme.example/start']) {
+      const c = home();
+      mkdirSync(path.join(c, dirName));
+      writeFileSync(path.join(c, dirName, 'config'), `[default]\nregion = us-east-1\n\n[profile acme]\n${source}\n`);
+      expect(hasCloudCredentials({}, c), source).toBe(true);
+    }
+  });
+
+  // RRW-preflight-ergo-aws-dir-heuristic: a profile that only sets a region
+  // signs nothing, wherever its credential settings would have been.
+  it('does not count a profile that names no credential source', () => {
+    const h = home();
+    mkdirSync(path.join(h, dirName));
+    writeFileSync(path.join(h, dirName, 'config'), '[default]\nregion = us-east-1\noutput = json\n\n[sso-session acme]\nsso_start_url = https://acme.example/start\n');
+    expect(hasCloudCredentials({}, h)).toBe(false);
+  });
+
+  it('counts keys or a role carried in the environment', () => {
+    const h = home();
+    const prefix = ['A', 'W', 'S'].join('');
+    for (const k of ['ACCESS_KEY_ID', 'CONTAINER_CREDENTIALS_RELATIVE_URI', 'CONTAINER_CREDENTIALS_FULL_URI', 'WEB_IDENTITY_TOKEN_FILE']) {
+      expect(hasCloudCredentials({ [`${prefix}_${k}`]: 'x' }, h)).toBe(true);
+    }
   });
 });
 

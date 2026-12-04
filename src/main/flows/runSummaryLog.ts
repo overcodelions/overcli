@@ -243,7 +243,19 @@ export function workerRunCostsSince(sinceMs: number): Array<{ id: string; worker
 /// row says what it was (the flow, or the turn's kind) and its cost by model
 /// where that was kept, scaled to the row.
 export function workerRunCostsBetween(fromMs: number, toMs: number): DatedRunCost[] {
-  return loadRunSummaries().flatMap((s): DatedRunCost[] => {
+  return workerRunCostsIn([[fromMs, toMs]])[0];
+}
+
+/// `workerRunCostsBetween` for several ranges, from one read of the run log:
+/// the spend report wants its range and the days before it. Each range's
+/// rows are what that call alone would give, so nothing moves between them.
+export function workerRunCostsIn(ranges: ReadonlyArray<readonly [number, number]>): DatedRunCost[][] {
+  const summaries = loadRunSummaries();
+  return ranges.map(([fromMs, toMs]) => runCostsOf(summaries, fromMs, toMs));
+}
+
+function runCostsOf(summaries: RunSummary[], fromMs: number, toMs: number): DatedRunCost[] {
+  return summaries.flatMap((s): DatedRunCost[] => {
     if (!s.workerId) return [];
     const kept = s.costByModel ? Object.values(s.costByModel).reduce((n, v) => n + v, 0) : 0;
     return chargedBetween(s, fromMs, toMs).map((c) => ({

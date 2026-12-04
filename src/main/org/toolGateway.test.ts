@@ -311,7 +311,7 @@ describe('tool gateway', () => {
 describe('credential guard', () => {
   it('denies reading and changing the CLI config, sign-ins and server state', () => {
     const rules = credentialRules('/data');
-    for (const p of ['~/.claude.json', '~/.codex/**', '~/.ssh/**', '//proc/**', '//data/org/**', '//data/secrets*', '//data/org.json']) {
+    for (const p of ['~/.claude.json', '~/.codex/**', '~/.ssh/**', '//proc/**', '//data/org/**', '//data/secrets*', '//data/org.json', '//data/overcli.json']) {
       expect(rules).toContain(`Read(${p})`);
       expect(rules).toContain(`Edit(${p})`);
     }

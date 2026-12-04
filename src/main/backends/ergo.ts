@@ -15,7 +15,7 @@
 // The desktop's on-demand gateway is the caller's job (`needsLocalGateway`):
 // this module only reads the environment it is given.
 
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -95,7 +95,50 @@ export function ergoReachable(env: NodeJS.ProcessEnv): boolean {
 /// without this a Codex step on Ergo moved to another backend.
 export function codexReachesBedrock(override?: string, env: NodeJS.ProcessEnv = process.env): boolean {
   if (!resolveBackendPath('codex', override)) return false;
-  return ergoReachable(env) || existsSync(path.join(os.homedir(), '.aws'));
+  return ergoReachable(env) || hasCloudCredentials(env);
+}
+
+/// Env vars that carry credentials (or a role) on their own: static keys, a
+/// container's credentials endpoint, or a web-identity role.
+const CREDENTIAL_ENV = [
+  'AWS_ACCESS_KEY_ID',
+  'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
+  'AWS_CONTAINER_CREDENTIALS_FULL_URI',
+  'AWS_WEB_IDENTITY_TOKEN_FILE',
+];
+
+/// Whether this machine holds credentials the desktop's gateway can sign
+/// with. The config directory merely existing used to count, so an empty one
+/// passed preflight and the Ergo step then failed at its first model call: a
+/// credentials or config file has to name at least one profile, or the env
+/// has to carry keys or a role. `home` is a parameter for tests.
+export function hasCloudCredentials(env: NodeJS.ProcessEnv, home: string = os.homedir()): boolean {
+  if (CREDENTIAL_ENV.some((k) => env[k]?.trim())) return true;
+  const dir = path.join(home, '.aws');
+  const files = [
+    env.AWS_SHARED_CREDENTIALS_FILE?.trim() || path.join(dir, 'credentials'),
+    env.AWS_CONFIG_FILE?.trim() || path.join(dir, 'config'),
+  ];
+  return files.some((f) => namesAProfile(f));
+}
+
+/// The settings that say where a profile's credentials come from. A profile
+/// holding only a region or an output format signs nothing.
+const CREDENTIAL_SOURCE = /^\s*(aws_access_key_id|sso_session|sso_start_url|sso_account_id|role_arn|source_profile|credential_source|credential_process|web_identity_token_file|login_session)\s*=\s*\S/m;
+
+/// True when the INI file at `file` has a profile (`[default]`,
+/// `[profile acme]`) that names a credential source. `[sso-session acme]`
+/// doesn't count on its own, and neither does a profile with only a region:
+/// that passed preflight, and the Ergo step failed at its first model call.
+function namesAProfile(file: string): boolean {
+  try {
+    if (!existsSync(file)) return false;
+    const text = readFileSync(file, 'utf8');
+    // Each section: its header, then its lines up to the next header.
+    return text.split(/^(?=\s*\[)/m).some((section) => /^\s*\[\s*(?!sso-session\b|services\b)[^\]\s][^\]]*\]/.test(section) && CREDENTIAL_SOURCE.test(section));
+  } catch {
+    return false;
+  }
 }
 
 /// Whether `backend` serves `model` through Bedrock rather than its own sign-in.

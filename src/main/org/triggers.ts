@@ -22,7 +22,7 @@ import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypt
 import fs from 'node:fs';
 import path from 'node:path';
 import type { McpServerConfig } from '../mcpConfig';
-import { at, itemsFrom, type ToolCall, type WatchItem } from './mcpDirect';
+import { at, inTurn, itemsFrom, NOT_ASKED, SILENT_AFTER, type NotAsked, type ToolCall, type WatchItem } from './mcpDirect';
 import { escapeMrkdwn } from '../slack/slackApi';
 import { clip, slackMarkup } from '../slack/deliver';
 
@@ -104,6 +104,11 @@ export interface WorkerTrigger {
   /// connected later is recorded on its first answer, the way the first
   /// poll is, so its open backlog doesn't fire.
   seededRepos?: string[];
+  /// Watch across repos: the repo the next poll asks first. It moves on
+  /// when a poll is cut short (rate limit, a quiet server, out of time) or
+  /// there are more repos than one poll asks, so the ones at the end of the
+  /// list get their turn instead of waiting behind the same first few.
+  repoNext?: string;
   /// Listen: the threads it has answered in, as `channel:ts`. What a person
   /// says there next may be a follow-up for it, so it hears those too.
   threads?: string[];
@@ -172,7 +177,8 @@ export interface TriggerDeps {
   callTool(config: McpServerConfig, tool: string, args: Record<string, unknown>): Promise<ToolCall>;
   /// The same tool once per set of arguments, over one connection. Absent:
   /// one `callTool` each.
-  callToolEach?(config: McpServerConfig, tool: string, argsList: Array<Record<string, unknown>>, stop?: (call: ToolCall) => boolean): Promise<Array<ToolCall | Skipped>>;
+  /// `deadlineMs`: the whole run's time; what isn't asked by then is skipped.
+  callToolEach?(config: McpServerConfig, tool: string, argsList: Array<Record<string, unknown>>, stop?: (call: ToolCall) => boolean, opts?: { deadlineMs?: number }): Promise<Array<ToolCall | Skipped>>;
   /// The org's connected Bitbucket and GitHub repos, for a watch on
   /// `repos: 'connected'`. Absent: none.
   connectedRepos?(): RepoRef[];
@@ -231,8 +237,13 @@ export interface TriggerDeps {
 
 export const MIN_WATCH_MINUTES = 5;
 const MAX_PER_POLL = 10;
-/// The most repos one watch asks about in a poll.
+/// The most repos one watch asks about in a poll. More connected than that
+/// take turns, by `repoNext`.
 export const MAX_WATCH_REPOS = 100;
+/// A poll across repos stops asking after this long and carries on next
+/// time, so one silent server can't hold every other watch up: the watch
+/// loop polls one trigger after another.
+export const POLL_DEADLINE_MS = 5 * 60_000;
 /// The repos "Test it" asks: enough to see the shape, quick to answer.
 const TEST_REPOS = 5;
 const MAX_SEEN = 5000;
@@ -352,6 +363,7 @@ export class TriggerService {
       next.seeded = false;
       next.seededRepos = [];
       next.states = {};
+      delete next.repoNext;
     }
     const invalid = this.validate(next);
     if (invalid) return { ok: false, error: invalid };
@@ -387,56 +399,76 @@ export class TriggerService {
     const config = this.deps.toolConfig(watch.server);
     if (!config) return { ok: false, error: `${watch.server} isn't installed on this server. Install it on Setup → Tools.` };
     if (watch.repos && !JSON.stringify(watch.args ?? {}).includes('{{repo}}')) return { ok: false, error: 'Put {{repo}} in the tool\'s arguments where the repo goes, e.g. "path": "/repositories/acme/{{repo}}/pullrequests". The arguments are empty or name one repo.' };
-    const res = await this.ask(config, watch, TEST_REPOS);
+    const res = await this.ask(config, watch, { limit: TEST_REPOS });
     if (!res.ok) return res;
     return { ok: true, items: res.answers.flatMap((a) => a.items), ...(res.note ? { note: res.note } : {}) };
   }
 
-  /// The repos a watch asks about, or null for a watch on one question.
+  /// The repos a watch asks about, or null for a watch on one question. All
+  /// of them: a poll asks at most MAX_WATCH_REPOS, taking turns (see `ask`).
   reposFor(watch: NonNullable<WorkerTrigger['watch']>): RepoRef[] | null {
     if (!watch.repos) return null;
     const refs = watch.repos === 'connected' ? (this.deps.connectedRepos?.() ?? []) : watch.repos.map(repoRef);
     const seen = new Set<string>();
-    return refs.filter((r) => !seen.has(repoLabel(r)) && seen.add(repoLabel(r))).slice(0, MAX_WATCH_REPOS);
+    return refs.filter((r) => !seen.has(repoLabel(r)) && seen.add(repoLabel(r)));
   }
 
   /// A watch's question, asked once, or once per repo. `answers`: what each
   /// repo that answered holds (`repo` absent for a single question).
   /// `note`: the repos that couldn't be read, said plainly. Fails only when
-  /// nothing answered.
-  private async ask(config: McpServerConfig, watch: NonNullable<WorkerTrigger['watch']>, limit?: number): Promise<{ ok: true; answers: Array<{ repo?: string; items: WatchItem[] }>; note?: string; asked?: string[] } | { ok: false; error: string }> {
+  /// nothing answered. `asked`: every repo the watch covers, asked this time
+  /// or not. `from`: the repo to ask first; `next`, where the next poll
+  /// should start. Without anything cut short, `next` stays put, so a
+  /// watch on a few repos asks them in the same order every time.
+  private async ask(
+    config: McpServerConfig,
+    watch: NonNullable<WorkerTrigger['watch']>,
+    opts: { limit?: number; from?: string } = {},
+  ): Promise<{ ok: true; answers: Array<{ repo?: string; items: WatchItem[] }>; note?: string; asked?: string[]; next?: string } | { ok: false; error: string; next?: string }> {
     const all = this.reposFor(watch);
     if (!all) {
       const res = await this.deps.callTool(config, watch.tool, argsFor(watch));
       return res.ok ? { ok: true, answers: [{ items: itemsFrom(res, watch) }] } : res;
     }
     if (!all.length) return { ok: false, error: watch.repos === 'connected' ? 'No Bitbucket or GitHub repos are connected yet. Connect them on Setup → Repos.' : 'No repos to ask about.' };
-    const repos = limit ? all.slice(0, limit) : all;
+    const { limit } = opts;
+    // A test always shows the first few; a poll starts where the last one left off.
+    const start = !limit && opts.from ? Math.max(0, all.findIndex((r) => repoLabel(r) === opts.from)) : 0;
+    const order = [...all.slice(start), ...all.slice(0, start)];
+    const repos = order.slice(0, limit ?? MAX_WATCH_REPOS);
     const argsList = repos.map((r) => argsFor(watch, r));
-    const calls: Array<ToolCall | Skipped> = this.deps.callToolEach ? await this.deps.callToolEach(config, watch.tool, argsList, rateLimited) : await eachInTurn(argsList, (a) => this.deps.callTool(config, watch.tool, a), rateLimited);
+    const endsAt = this.now() + POLL_DEADLINE_MS;
+    const calls: Array<ToolCall | Skipped> = this.deps.callToolEach
+      ? await this.deps.callToolEach(config, watch.tool, argsList, rateLimited, { deadlineMs: POLL_DEADLINE_MS })
+      : await inTurn(argsList, (a) => this.deps.callTool(config, watch.tool, a), { stop: rateLimited, endsAt, now: () => this.now() });
     const answers: Array<{ repo: string; items: WatchItem[] }> = [];
     // Failures by what was said: the same refusal from every repo is said once.
     const failed = new Map<string, string[]>();
     let failures = 0;
-    let skipped = 0;
+    const skipped = { slowDown: 0, silent: 0, outOfTime: 0 };
     calls.forEach((res, i) => {
       const label = repoLabel(repos[i]);
       if (res.ok) answers.push({ repo: label, items: itemsFrom(res, watch).map((x) => fromRepo(x, repos[i])) });
-      else if ('skipped' in res) skipped++;
+      else if ('skipped' in res) skipped[res.error === NOT_ASKED.silent ? 'silent' : res.error === NOT_ASKED.outOfTime ? 'outOfTime' : 'slowDown']++;
       else {
         failures++;
         const why = res.error.split('\n')[0].slice(0, 240);
         failed.set(why, [...(failed.get(why) ?? []), label]);
       }
     });
+    const waits = (k: number) => `${k} repo${k === 1 ? ' waits' : 's wait'} for the next check`;
     const why = [...failed].slice(0, 3).map(([error, labels]) => (labels.length === failures && failures > 1 ? error : `${labels.slice(0, 3).join(', ')}${labels.length > 3 ? ` and ${labels.length - 3} more` : ''}: ${error}`));
     const parts = [
       failures ? `${failures === repos.length ? `None of the ${repos.length} repos could be read` : `${failures} of ${repos.length} repos couldn't be read`}: ${why.join('; ')}${failed.size > 3 ? '; …' : ''}.` : '',
-      skipped ? `The host is rate-limiting: ${skipped} repo${skipped === 1 ? '' : 's'} wait for the next check. Check less often if this keeps happening.` : '',
+      skipped.slowDown ? `The host is rate-limiting: ${waits(skipped.slowDown)}. Check less often if this keeps happening.` : '',
+      skipped.silent ? `The tool stopped answering (${SILENT_AFTER} repos in a row timed out): ${waits(skipped.silent)}.` : '',
+      skipped.outOfTime ? `This check ran out of time: ${waits(skipped.outOfTime)}.` : '',
       limit && all.length > limit ? `A test asks the first ${limit} of ${all.length} repos; the watch asks them all.` : '',
+      !limit && all.length > repos.length ? `It asks ${repos.length} of the ${all.length} repos each check, taking turns, so each is asked about every ${Math.ceil(all.length / repos.length)} checks.` : '',
     ].filter(Boolean);
-    if (!answers.length) return { ok: false, error: parts.join(' ') || 'No repo answered.' };
-    return { ok: true, answers, ...(parts.length ? { note: parts.join(' ') } : {}), asked: repos.map(repoLabel) };
+    const next = limit ? undefined : nextRepo(order, repos.length, calls);
+    if (!answers.length) return { ok: false, error: parts.join(' ') || 'No repo answered.', ...(next ? { next } : {}) };
+    return { ok: true, answers, ...(parts.length ? { note: parts.join(' ') } : {}), asked: all.map(repoLabel), ...(next ? { next } : {}) };
   }
 
   // ---- WATCH ---------------------------------------------------------------
@@ -479,19 +511,25 @@ export class TriggerService {
         this.patchState(id, { lastPolledAt: this.now(), lastError: undefined });
         return;
       }
-      const res = await this.ask(config, t.watch);
+      const res = await this.ask(config, t.watch, { from: t.repoNext });
+      // Where the next poll starts, kept even when nothing answered: a poll
+      // cut short carries on from there.
+      const turn = res.next ? { repoNext: res.next } : {};
       if (!res.ok) {
-        this.patchState(id, { lastPolledAt: this.now(), lastError: res.error });
+        this.patchState(id, { ...turn, lastPolledAt: this.now(), lastError: res.error });
         return;
       }
       const lastError = res.note;
       const fresh = this.get(id);
       if (!fresh) return;
+      if (res.next) this.patchState(id, turn);
       if (fresh.watch?.changes) return this.changed(fresh, res.answers.flatMap((a) => a.items), lastError);
       const seen = new Set(fresh.seen ?? []);
+      const answeredSet = res.asked ? new Set(answered(res.answers)) : null;
+      const inWatch = res.asked ? new Set(res.asked) : null;
       if (!fresh.seeded) {
         const items = res.answers.flatMap((a) => a.items);
-        this.patchState(id, { seen: items.map((x) => x.id).slice(-MAX_SEEN), seeded: true, ...(res.asked ? { seededRepos: answered(res.answers) } : {}), lastPolledAt: this.now(), lastError });
+        this.patchState(id, { seen: keepSeen([], items.map((x) => x.id), answeredSet, inWatch), seeded: true, ...(res.asked ? { seededRepos: answered(res.answers) } : {}), lastPolledAt: this.now(), lastError });
         this.deps.log(`triggers: ${fresh.name} is watching; ${items.length} item${items.length === 1 ? '' : 's'} already there are skipped.`);
         return;
       }
@@ -509,7 +547,11 @@ export class TriggerService {
       // Kept: the repos still asked about, so one disconnected and connected
       // again is recorded afresh.
       const seededRepos = res.asked ? [...new Set([...(fresh.seededRepos ?? []).filter((r) => res.asked!.includes(r)), ...answered(res.answers)])] : undefined;
-      this.patchState(id, { seen: [...seen, ...quiet, ...firing.map((x) => x.id)].slice(-MAX_SEEN), ...(seededRepos ? { seededRepos } : {}), lastPolledAt: this.now(), lastError });
+      // Everything listed that is now known (seen before, a newcomer's
+      // backlog, or firing now) is kept; the backlog still to fire is not.
+      const nowKnown = new Set([...quiet, ...firing.map((x) => x.id)]);
+      const listed = res.answers.flatMap((a) => a.items.map((x) => x.id)).filter((x) => seen.has(x) || nowKnown.has(x));
+      this.patchState(id, { seen: keepSeen(fresh.seen ?? [], listed, answeredSet, inWatch), ...(seededRepos ? { seededRepos } : {}), lastPolledAt: this.now(), lastError });
       if (backlog > 0) this.deps.log(`triggers: ${fresh.name} has ${backlog} more new item${backlog === 1 ? '' : 's'}; they fire on the next polls.`);
       for (const item of firing) this.fire(fresh, item);
     } finally {
@@ -534,7 +576,7 @@ export class TriggerService {
     }
     // Keep only what is still asked about (and a cap), so the record doesn't grow forever.
     const tracked = t.watch!.tracked ? new Set(t.watch!.tracked) : null;
-    const keep = Object.fromEntries(Object.entries(states).filter(([k]) => !tracked || tracked.has(k)).slice(-MAX_SEEN));
+    const keep = keepStates(states, items.map((x) => x.id), tracked);
     this.patchState(t.id, { states: keep, seeded: true, lastPolledAt: this.now(), lastError });
     for (const m of moves.slice(0, MAX_PER_POLL)) {
       const item = { ...m.item, title: `${m.item.title} moved from ${m.from} to ${m.to}`, data: { change: { field, from: m.from, to: m.to }, item: m.item.data } };
@@ -822,13 +864,18 @@ export class TriggerService {
     if (!worker.enabled) return skip(`${worker.name} is paused.`);
     if (!pastLimit && this.firedToday(t.id) >= t.maxPerDay) {
       const first = this.skippedToday(t.id).length === 0;
-      this.putDeliverable({ ...base, status: 'skipped', error: `Over today's limit of ${t.maxPerDay}.`, doneAt: this.now(), overLimit: { item: keepable(item), ...(thread ? { thread } : {}) } });
+      this.putDeliverable({ ...base, status: 'skipped', error: `Over today's limit of ${t.maxPerDay}.`, doneAt: this.now(), overLimit: { item: keepable(item, t.kind === 'slack'), ...(thread ? { thread } : {}) } });
       // Said once a day, on the first: after that the console's list shows them.
       if (first) void this.tellLimit(t, worker.name, item.title);
       return null;
     }
     const past = listens(t) ? this.pastAnswers(t.workerId, questionOf(item)) : [];
-    const started = this.deps.ask(t.workerId, t.name, eventPrompt(t, item, past), t.startsOnItsOwn === true, slackSaid(t, item));
+    // A Slack trigger asks for whoever set it off. When the event no longer
+    // says who (a record kept before its author was), the ask still says it
+    // came from Slack, so it's refused where the worker reads a repo kept
+    // from some people rather than run with the trigger's own rights.
+    const about = slackSaid(t, item) ?? (t.kind === 'slack' ? slackUnsigned(t, item) : undefined);
+    const started = this.deps.ask(t.workerId, t.name, eventPrompt(t, item, past), t.startsOnItsOwn === true, about);
     if (!started.ok) return skip(started.error);
     const d: Deliverable = { ...base, askId: started.askId, ...(thread ? { thread } : {}), ...(rehearses(t) ? { asked: eventText(item) } : {}) };
     this.putDeliverable(d);
@@ -1255,17 +1302,60 @@ const answered = (answers: Array<{ repo?: string }>): string[] => answers.flatMa
 /// The host saying to slow down: the rest of the repos wait for the next check.
 const rateLimited = (call: ToolCall): boolean => !call.ok && /\b429\b|rate.?limit|too many requests/i.test(call.error);
 
-/// A repo not asked this poll, because the host asked to slow down.
-export type Skipped = { ok: false; error: string; skipped: true };
+/// A repo not asked this poll: the host asked to slow down, the tool went
+/// quiet, or the poll ran out of time. `error` says which (NOT_ASKED).
+export type Skipped = NotAsked;
 
-async function eachInTurn(argsList: Array<Record<string, unknown>>, call: (a: Record<string, unknown>) => Promise<ToolCall>, stop: (c: ToolCall) => boolean): Promise<Array<ToolCall | Skipped>> {
-  const out: Array<ToolCall | Skipped> = [];
-  let halted = false;
-  for (const a of argsList) {
-    halted ||= out.length > 0 && stop(out[out.length - 1]);
-    out.push(halted ? { ok: false, error: 'Not asked this time: the host asked to slow down.', skipped: true } : await call(a));
+/// Where the next poll starts, given this one's `order` and what came of
+/// the first `window` of it. Cut short: at the repo that was rate-limited
+/// (it wasn't read, and the limit is the host's, not the repo's), else at
+/// the first not asked. A repo that timed out goes behind the rest, so a
+/// hanging one can't eat the next poll's time first. More repos than one
+/// poll asks: at the first beyond the window. Otherwise where it started.
+export function nextRepo(order: RepoRef[], window: number, calls: Array<ToolCall | Skipped>): string | undefined {
+  if (!order.length) return undefined;
+  const cut = calls.findIndex((c) => 'skipped' in c);
+  if (cut >= 0) {
+    const at = cut > 0 && rateLimited(calls[cut - 1]) ? cut - 1 : cut;
+    return repoLabel(order[at]);
   }
-  return out;
+  return repoLabel(order[window < order.length ? window : 0]);
+}
+
+/// The seen list after a poll, so an id still listed is never dropped for
+/// room: dropped, it would fire again as if new. Kept, oldest first and
+/// dropped first: ids no longer listed by a source that answered this time
+/// (closed, merged), and ids from repos no longer in the watch. Never
+/// dropped: ids listed now, and ids from repos in the watch that weren't
+/// asked or didn't answer this time (their next answer still lists them).
+/// `listed`: the known ids this poll listed, in order. `answered`: the repos
+/// that answered, or null for a watch on one question (it answered).
+/// `inWatch`: the repos the watch covers.
+/// A changes watch's record of where each item stood, cut to `max`: an item
+/// listed this poll is never dropped (forgetting it would miss its next
+/// move), so what goes first is what the watch no longer lists.
+export function keepStates(states: Record<string, string>, listed: string[], tracked: Set<string> | null, max = MAX_SEEN): Record<string, string> {
+  const now = new Set(listed);
+  const entries = Object.entries(states).filter(([k]) => !tracked || tracked.has(k));
+  const here = entries.filter(([k]) => now.has(k));
+  const room = Math.max(0, max - here.length);
+  const gone = room ? entries.filter(([k]) => !now.has(k)).slice(-room) : [];
+  return Object.fromEntries([...gone, ...here]);
+}
+
+export function keepSeen(old: string[], listed: string[], answered: Set<string> | null, inWatch: Set<string> | null, max = MAX_SEEN): string[] {
+  const now = new Set(listed);
+  const repoOf = (id: string) => id.slice(0, Math.max(0, id.indexOf('#')));
+  const droppable: string[] = [];
+  const kept: string[] = [];
+  for (const id of new Set(old)) {
+    if (now.has(id)) continue;
+    const repo = repoOf(id);
+    if (!answered || answered.has(repo) || !inWatch?.has(repo)) droppable.push(id);
+    else kept.push(id);
+  }
+  const room = Math.max(0, max - kept.length - now.size);
+  return [...droppable.slice(droppable.length - Math.min(room, droppable.length)), ...kept, ...now];
 }
 
 /// What a listening worker is told before each message: the part a manager
@@ -1362,10 +1452,16 @@ function isOverLimit(d: Deliverable): boolean {
 }
 
 /// An event small enough to keep for a retry: a big tool result is cut to
-/// its text.
-function keepable(item: WatchItem): WatchItem {
+/// its text. A Slack message keeps who wrote it and where, with its words
+/// cut: a retry asks for its author, as the first try would have.
+export function keepable(item: WatchItem, slack = false): WatchItem {
   const json = JSON.stringify(item.data ?? null);
-  return json.length <= 8000 ? item : { ...item, data: { text: json.slice(0, 8000) } };
+  if (json.length <= 8000) return item;
+  const d = item.data as { channel?: unknown; ts?: unknown; user?: unknown; text?: unknown; followUp?: unknown; named?: unknown } | undefined;
+  if (slack && d && typeof d.channel === 'string' && typeof d.text === 'string') {
+    return { ...item, data: { channel: d.channel, ...(typeof d.ts === 'string' ? { ts: d.ts } : {}), ...(typeof d.user === 'string' ? { user: d.user } : {}), text: d.text.slice(0, 8000), ...(d.followUp ? { followUp: true } : {}), ...(d.named ? { named: true } : {}) } };
+  }
+  return { ...item, data: { text: json.slice(0, 8000) } };
 }
 
 /// Invisible characters someone could slip into a tag to hide it from a
@@ -1428,6 +1524,13 @@ export function slackSaid(t: { name: string; kind: WorkerTrigger['kind'] }, item
   const d = item.data as { channel?: unknown; text?: unknown; user?: unknown } | undefined;
   if (!d || typeof d.channel !== 'string' || typeof d.text !== 'string' || !d.text.trim()) return undefined;
   return { said: d.text.trim().slice(0, 4000), ...(typeof d.user === 'string' && d.user ? { slackUserId: d.user } : {}), where: t.name };
+}
+
+/// The same for a Slack event `slackSaid` can't show (no words, or its
+/// channel lost): its title, and its author when the event still names one.
+function slackUnsigned(t: { name: string }, item: { title: string; data?: unknown }): { said: string; slackUserId?: string; where: string } {
+  const user = (item.data as { user?: unknown } | undefined)?.user;
+  return { said: item.title.slice(0, 4000), ...(typeof user === 'string' && user ? { slackUserId: user } : {}), where: t.name };
 }
 
 function eventPrompt(t: WorkerTrigger, item: WatchItem, past: PastAnswer[] = []): string {

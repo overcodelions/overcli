@@ -15,6 +15,7 @@
 import path from 'node:path';
 
 import { HELP, parseArgs } from './args';
+import { refusedInsideRun } from './insideRun';
 import { EXIT, makeReporter, runFile, writeArtifacts } from './run';
 import { mcpCommand } from './mcpServer';
 import { orgCommand, projectsCommand, teamsPushCommand, tokensCommand, workersPushCommand } from './setup';
@@ -52,6 +53,11 @@ export async function main(argv: string[]): Promise<number> {
     // stderr, not stdout: from here on stdout is the MCP protocol stream.
     for (const w of warnings) process.stderr.write(`! ${w}\n`);
     return mcpCommand(mcpOpts, { err: (line) => process.stderr.write(`${line}\n`) });
+  }
+  const held = refusedInsideRun(command);
+  if (held) {
+    process.stderr.write(`${held}\n`);
+    return EXIT.BAD_INPUT;
   }
   if (command === 'tokens') {
     if (!tokensOpts) return EXIT.BAD_INPUT;

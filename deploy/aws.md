@@ -117,7 +117,7 @@ With a customer-managed KMS key, add `kms:Decrypt` and `kms:GenerateDataKey` on 
 
 ## A Bedrock guardrail on workers' calls
 
-To put a [Bedrock guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) on every worker's Claude call, make the guardrail in the Bedrock region, then:
+To put a [Bedrock guardrail](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) on workers' Claude calls that go through the server, make the guardrail in the Bedrock region, then:
 
 1. Set `BedrockGuardrailId` on the stack. That gives the server's role `bedrock:ApplyGuardrail` on it.
 2. Set `bedrockGuardrail` in `org.json`, e.g. `{ "id": "abc123def", "version": "1" }`.

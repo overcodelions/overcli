@@ -25,7 +25,7 @@ import type { TestSystemsService } from '../main/org/testSystems';
 import path from 'node:path';
 import { RunActivity } from '../main/flows/runActivity';
 import { fileEphemeralLedger, withSessionLedger, type EphemeralLedger } from '../main/org/ephemeralPurge';
-import { isEphemeralWorker } from '../shared/org/ephemeral';
+import { isEphemeralWorker, setUnlistedWorkerTools } from '../shared/org/ephemeral';
 import { workerFilesDir } from '../main/flows/workerFiles';
 import { randomUUID } from 'node:crypto';
 import { projectIdFor } from '../main/projectIds';
@@ -298,6 +298,10 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
   if (options.pools) orchestrator.setCodeRunCap(options.pools.code);
 
   const answerPool = options.pools ? new Pool(options.pools.answers) : null;
+  // A worker with no tool list runs with every tool the org configured
+  // (runner.ts `codexMcpConfig`, and Claude's own config), so it holds the
+  // sensitive ones and is ephemeral. The same names a run with no list loads.
+  setUnlistedWorkerTools(() => Object.keys(readClaudeMcpServers()));
   const ephemeralLedger = fileEphemeralLedger(path.join(orgDir(), 'ephemeral-sessions.json'));
   workerEngine = new WorkerEngine({
     // An ephemeral worker's sessions are noted as they happen, so its
@@ -563,6 +567,8 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   // (bedrockProxy.ts). OVERCLI_WORKER_CLOUD=host turns all of it off: workers
   // then reach whatever the server can, as before.
   function startWorkerCloud(): void {
+    const skipped = guardrailSkipped(process.env, !!loadOrgPolicy().policy.bedrockGuardrail);
+    if (skipped) log('warn', 'org.cloud', skipped);
     if (process.env.OVERCLI_WORKER_CLOUD?.trim().toLowerCase() === 'host') {
       log('warn', 'org.cloud', 'OVERCLI_WORKER_CLOUD=host: workers use the server\'s own cloud role. Unset it to give them roles of their own.');
       return;
@@ -594,6 +600,10 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     });
     const onBedrock = /^(1|true|yes)$/i.test(process.env.CLAUDE_CODE_USE_BEDROCK?.trim() ?? '') && !process.env.AWS_BEARER_TOKEN_BEDROCK?.trim();
     if (onBedrock && !region) throw new Error('CLAUDE_CODE_USE_BEDROCK is on but AWS_REGION is not set: workers could not reach the model.');
+    // The guardrail rides on the proxy, so Claude carries it only when its
+    // calls go through the proxy: not with a Bedrock API key (Claude then
+    // calls Bedrock itself) nor with OVERCLI_WORKER_CLOUD=host (no proxy at
+    // all). `guardrailSkipped` above warns about both.
     // The proxy also carries Codex's calls to Bedrock-hosted open models
     // (Ergo, backends/ergo.ts), so it runs wherever a region is set, not only
     // for Claude on Bedrock. Its signer loads on the first call, so an idle
@@ -1232,4 +1242,20 @@ export function ensureProject(projectPath: string, name?: string): void {
       conversations: [],
     },
   ]);
+}
+
+/// Why an org's Bedrock guardrail can't apply to workers' Claude calls on
+/// this server, or null when it can (or none is set). The guardrail is added
+/// by the server's signing proxy, and Claude skips that proxy with a Bedrock
+/// API key or with OVERCLI_WORKER_CLOUD=host, so the console's promise of
+/// "every worker's Claude call" would be silently false: say so in the log.
+export function guardrailSkipped(env: NodeJS.ProcessEnv, guardrailSet: boolean): string | null {
+  if (!guardrailSet) return null;
+  if (env.OVERCLI_WORKER_CLOUD?.trim().toLowerCase() === 'host') {
+    return 'A Bedrock guardrail is set, but OVERCLI_WORKER_CLOUD=host sends workers\' Claude calls straight to Bedrock: they carry no guardrail. Unset it to apply the guardrail.';
+  }
+  if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
+    return 'A Bedrock guardrail is set, but with a Bedrock API key (AWS_BEARER_TOKEN_BEDROCK) workers\' Claude calls go straight to Bedrock: they carry no guardrail. Use the server\'s role instead of the key to apply it.';
+  }
+  return null;
 }

@@ -42,14 +42,32 @@ keeps):
 - a program that runs, as commands, the lines it reads, unless its input
   comes from a file: `xargs`, `parallel`, `awk` with `system()` or a pipe,
   `perl` or `ruby` with `-n`/`-p`, `sed`'s `e` command, a `sh -c` script that
-  `read`s a line and runs it, interpreter code given with `-c`/`-e` that runs
-  what it reads, `source /dev/stdin`.
+  `read`s a line and runs it, `source /dev/stdin`;
+- interpreter code given with `-c`/`-e` that reads its input and runs it
+  (`sys.stdin`, `open(0)`, `/dev/tty`), or that opens a prompt of its own
+  (`code.interact()`, `pdb`, `breakpoint()`, `binding.irb`, `repl.start()`);
+- typed input run through a substitution: `eval "$(cat)"`, `sh -c "$(cat)"`,
+  `source <(cat)`, `bash <(cat)`, `python3 -c "$(cat)"`, or `$(cat)` standing
+  as the command. A substitution that takes nothing typed is fine:
+  `eval "$(ssh-agent -s)"`, `source <(kubectl completion bash)`,
+  `eval "$(cat env.sh)"`. A program inside any substitution that would take
+  typed commands is refused too (`echo $(bash)`).
 
 Input comes from a file when it's redirected from one (`< list.txt`, a
 here-document) or piped from a command that can't pass on what's typed
 (`git ls-files`, `cat list.txt`). A pipe from something that passes its own
 input through (`cat`, `tee`, `grep pattern`, with no file), a redirect from
 `/dev/stdin` or `/dev/tty`, and `<(…)` don't count.
+
+`xargs` into a program that only reads (`cat`, `head`, `tail`, `wc`, `grep`,
+`ls`, `stat`, `du`, the checksum tools, `diff`, `cmp` and a few like them)
+runs nothing typed, but typed lines would become the paths it prints, which
+the credential guard below never sees. So it passes only when its list can't
+be typed: input from a file as above, `-a list.txt`, or a pipe from a `grep`
+or `rg` that prints names or counts, not lines (`rg -l foo | xargs grep -n
+bar`). A bare `xargs cat`, or `cat | xargs head`, is refused. `xargs` into
+anything else (`sh -c`, `rm`, `sed -i`, `sort -o`) needs its input from a
+file, as before.
 
 The same program given its own script, command or input is checked like any
 other call: `bash -c "make test"`, `python3 build.py`, `psql -f report.sql`,
@@ -69,9 +87,24 @@ The deny rules a Claude run gets are the gate's too, in every permission mode:
 the calls a worker's scope refuses (a merge on a read-only GitHub scope), and
 the credential files the server keeps from every run. The gate checks those
 files against a file edit's path and against every path a shell command
-names (`cat ~/.codex/auth.json`, `sed -i … /data/org.json`). It's a guard,
+names (`cat ~/.codex/auth.json`, `sed -i … /data/org.json`). A path is
+matched quoted, through `$HOME` or `~`, through braces and globs, and relative
+to a folder the line moves to (`cd`, `-C`). A line whose paths are too much
+to work through is refused. It's a guard,
 not a wall: a path a command builds as it runs isn't seen. Running workers
 as a user of their own (on in the compose file) is what keeps them out.
+
+## overcli's own token and org commands
+
+`overcli tokens` and `overcli org` decide who may call the server and what
+its org is, and a shell line that runs them names none of the guarded files
+(`overcli tokens create --state-dir /data`). So the gate refuses a line that
+runs either, in every permission mode: by name, by path, through `node` or
+`npx`, behind `env`, `bash -c`, `eval`, `xargs` or a substitution. A line
+that only mentions the words (`rg "overcli tokens"`) is not one. The commands
+themselves also refuse inside any run's shell, Claude's included, where the
+permission broker's variables are set. Like the rest, a guard: running
+workers as a user of their own is what keeps them from the token file.
 
 ## Failing closed
 

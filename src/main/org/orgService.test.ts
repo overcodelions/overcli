@@ -1531,6 +1531,18 @@ describe('spend by day', () => {
     expect(view.workers.map((w) => w.id)).toEqual(['a']);
   });
 
+  it('reads the range and the days before in one go when it can', () => {
+    const h = setUp();
+    const deps = (h.svc as unknown as { deps: { workers: { runCostsBetween: (a: number, b: number) => unknown[]; runCostsIn?: unknown } } }).deps.workers;
+    const each = deps.runCostsBetween;
+    let reads = 0;
+    deps.runCostsBetween = () => { throw new Error('read range by range'); };
+    deps.runCostsIn = (ranges: Array<[number, number]>) => { reads++; return ranges.map(([f, t]) => each(f, t)); };
+    const view = h.svc.spendDaysView(boss, { ...range, all: true });
+    expect(view).toMatchObject({ ok: true, totalUSD: 7 });
+    expect(reads).toBe(1);
+  });
+
   it('shows an admin everyone’s, or one worker', () => {
     const h = setUp();
     const all = h.svc.spendDaysView(boss, { ...range, all: true });

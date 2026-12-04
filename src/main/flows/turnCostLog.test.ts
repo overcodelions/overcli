@@ -117,6 +117,124 @@ describe('turn costs from running totals', () => {
     expect(fs.readFileSync(file, 'utf-8')).toBe(written);
   });
 
+  it('does not chain two fresh conversations hours apart when repairing', async () => {
+    const file = path.join(userDataDir, 'turn-costs.jsonl');
+    const hour = 60 * 60 * 1000;
+    const row = (id: string, at: number, costUSD: number) => JSON.stringify({ id, at, costUSD, ...base });
+    // Two fresh planning conversations, four hours apart, then a third
+    // that resumes the second a few minutes later.
+    fs.writeFileSync(file, [row('a', hour, 0.3), row('b', 5 * hour, 0.35), row('c', 5 * hour + 300_000, 0.4)].join('\n') + '\n');
+    const { turns } = await fresh();
+    expect(turns.loadTurnCosts().map((t) => Number(t.costUSD.toFixed(4)))).toEqual([0.3, 0.35, 0.05]);
+  });
+
+  it('chains old rows only for the same worker, backend and model', async () => {
+    const rows = [
+      { id: 'a', at: 1, costUSD: 1, ...base },
+      { id: 'b', at: 2, costUSD: 1.2, ...base, model: 'acme-other-model' },
+      { id: 'c', at: 3, costUSD: 1.3, ...base, workerId: 'w9' },
+      { id: 'd', at: 4, costUSD: 1.1, ...base },
+    ];
+    const { turns } = await fresh();
+    expect(turns.repairRunningTotals(rows)).toBe(true);
+    expect(rows.map((r) => Number(r.costUSD.toFixed(4)))).toEqual([1, 1.2, 1.3, 0.1]);
+  });
+
+  it('charges the first resumed turn after an upgrade from the old rows, not the whole total', async () => {
+    const file = path.join(userDataDir, 'turn-costs.jsonl');
+    // Two conversations running when the upgrade landed, written the old way.
+    fs.writeFileSync(file, [
+      { id: 'o1', at: 1000, costUSD: 9.4, ...base },
+      { id: 'o2', at: 2000, costUSD: 3, ...base },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const { turns, runs } = await fresh();
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.45, sessionId: 'live-a', resumedFrom: 'live-a', at: 3000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 3.1, sessionId: 'live-b', resumedFrom: 'live-b', at: 4000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.5, sessionId: 'live-a', resumedFrom: 'live-a', at: 5000 });
+    expect(turns.loadTurnCosts().map((t) => Number(t.costUSD.toFixed(4)))).toEqual([9.4, 3, 0.05, 0.1, 0.05]);
+    expect(runs.workerSpendSince('w1', 0)).toBeCloseTo(9.4 + 3 + 0.2);
+  });
+
+  it('charges nothing for an unknown resumed session with no safe baseline, and keeps its total', async () => {
+    const file = path.join(userDataDir, 'turn-costs.jsonl');
+    // Nothing fits: an old row above the total, one for another model, and a
+    // lower total that belongs to a different, known session.
+    fs.writeFileSync(file, [
+      { id: 'o1', at: 1000, costUSD: 20, cumulativeUSD: 20, ...base },
+      { id: 'o2', at: 1500, costUSD: 1, cumulativeUSD: 1, ...base, model: 'acme-other-model' },
+      { id: 'o3', at: 1800, costUSD: 2, cumulativeUSD: 2, sessionId: 'someone-else', ...base },
+    ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+    const { turns } = await fresh();
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.45, sessionId: 'live', resumedFrom: 'live', at: 2000 });
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 9.5, sessionId: 'live', resumedFrom: 'live', at: 3000 });
+    const live = turns.loadTurnCosts().filter((t) => t.sessionId === 'live');
+    expect(live.map((t) => [Number(t.costUSD.toFixed(4)), t.cumulativeUSD])).toEqual([[0, 9.45], [0.05, 9.5]]);
+  });
+
+  it('keeps the cache in step with appends instead of parsing the log again', async () => {
+    const { turns } = await fresh();
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 1, sessionId: 's', at: 1000 });
+    turns.loadTurnCosts();
+    const read = vi.spyOn(fs, 'readFileSync');
+    for (let i = 1; i <= 5; i++) {
+      turns.appendReportedTurnCost({ ...base, cumulativeUSD: 1 + i / 10, sessionId: 's', resumedFrom: 's', at: 1000 + i });
+    }
+    const rows = turns.loadTurnCosts();
+    const reads = read.mock.calls.filter((c) => String(c[0]).endsWith('turn-costs.jsonl')).length;
+    read.mockRestore();
+    expect(reads).toBe(0);
+    expect(rows.map((t) => Number(t.costUSD.toFixed(4)))).toEqual([1, 0.1, 0.1, 0.1, 0.1, 0.1]);
+    // A writer outside this process leaves the size mismatched, so the next
+    // read parses afresh and sees it.
+    fs.appendFileSync(path.join(userDataDir, 'turn-costs.jsonl'), JSON.stringify({ id: 'x', at: 9000, costUSD: 0.7, ...base, kind: 'slack', cumulativeUSD: 0.7 }) + '\n');
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 1.6, sessionId: 's', resumedFrom: 's', at: 9001 });
+    expect(turns.loadTurnCosts().map((t) => t.id)).toContain('x');
+    expect(turns.loadTurnCosts()).toHaveLength(8);
+  });
+
+  it('does not rewrite a big log when nothing in it is old enough to trim', async () => {
+    const file = path.join(userDataDir, 'turn-costs.jsonl');
+    const now = Date.now();
+    const pad = 'x'.repeat(200);
+    const lines: string[] = [];
+    for (let i = 0; i < 20_000; i++) lines.push(JSON.stringify({ id: `r${i}-${pad}`, at: now - i, costUSD: 0.01, cumulativeUSD: 0.01, ...base, kind: 'slack' }));
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    expect(fs.statSync(file).size).toBeGreaterThan(4 * 1024 * 1024);
+    const { turns } = await fresh();
+    const write = vi.spyOn(fs, 'writeFileSync');
+    const rename = vi.spyOn(fs, 'renameSync');
+    expect(turns.loadTurnCosts()).toHaveLength(20_000);
+    turns.appendReportedTurnCost({ ...base, cumulativeUSD: 0.5, sessionId: 'n', resumedFrom: 'n', at: now });
+    turns.loadTurnCosts();
+    // appendFileSync goes through writeFileSync, so count only the swap file.
+    const wrote = write.mock.calls.filter((c) => String(c[0]).endsWith('.tmp')).length + rename.mock.calls.length;
+    write.mockRestore();
+    rename.mockRestore();
+    expect(wrote).toBe(0);
+  });
+
+  it('trims a big log of rows older than a year, once', async () => {
+    const file = path.join(userDataDir, 'turn-costs.jsonl');
+    const now = Date.now();
+    const pad = 'x'.repeat(200);
+    const lines: string[] = [];
+    for (let i = 0; i < 20_000; i++) {
+      const at = i < 100 ? now - 400 * 86_400_000 : now - i;
+      lines.push(JSON.stringify({ id: `r${i}-${pad}`, at, costUSD: 0.01, cumulativeUSD: 0.01, ...base, kind: 'slack' }));
+    }
+    fs.writeFileSync(file, lines.join('\n') + '\n');
+    const { turns } = await fresh();
+    expect(turns.loadTurnCosts()).toHaveLength(19_900);
+    const written = fs.readFileSync(file, 'utf-8');
+    const again = await fresh();
+    const rename = vi.spyOn(fs, 'renameSync');
+    again.turns.loadTurnCosts();
+    const renamed = rename.mock.calls.length;
+    rename.mockRestore();
+    expect(renamed).toBe(0);
+    expect(fs.readFileSync(file, 'utf-8')).toBe(written);
+  });
+
   it('swaps the repaired file in whole, and keeps a turn appended since the read', async () => {
     const file = path.join(userDataDir, 'turn-costs.jsonl');
     fs.writeFileSync(file, [1, 1.05].map((c, i) => JSON.stringify({ id: `r${i}`, at: i + 1, costUSD: c, ...base })).join('\n') + '\n');

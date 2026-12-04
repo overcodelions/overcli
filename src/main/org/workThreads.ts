@@ -161,6 +161,48 @@ export interface WorkThread {
   stalled?: true;
 }
 
+/// A thread as someone the org keeps the worker's repos from sees it: when it
+/// ran, where it stands and what it cost, without the worker's own words (its
+/// answer, why it proposed what it did, what its runs found, changed, asked
+/// or were told), which can quote the repo's code. Replies too.
+export function withheldThread(t: WorkThread, name: string): WorkThread {
+  const stage = t.followUps ? (t.selfStage ?? t.stage) : t.stage;
+  const was = t.followUps ? (t.selfHeadline ?? t.headline) : t.headline;
+  // Done and answered headlines are the first sentence of what it wrote.
+  const headline =
+    stage === 'done'
+      ? `Finished ${quote(t.runs.find((r) => r.state === 'done')?.title ?? 'the run')}.`
+      : stage === 'answered'
+        ? `${name} answered.`
+        : stage === 'nothing'
+          ? 'Looked, and found nothing new worth doing.'
+          : was;
+  const runs = t.runs.map((r) => {
+    const x = { ...r };
+    delete x.summary;
+    delete x.result;
+    delete x.landed;
+    delete x.changes;
+    delete x.asking;
+    delete x.told;
+    return x;
+  });
+  const followUps = t.followUps?.map((f) => withheldThread(f, name));
+  const out: WorkThread = {
+    ...t,
+    headline: followUps?.length ? followUps[followUps.length - 1].headline : headline,
+    // A step's timing stays; a step's question, quoted there, doesn't.
+    progress: t.progress.map((p) => (p.detail && !/^(\d+ s|lands here)$/.test(p.detail) ? { label: p.label, state: p.state, ...(p.at ? { at: p.at } : {}) } : p)),
+    runs,
+    ...(t.proposal ? { proposal: { ...t.proposal, items: t.proposal.items.map((i) => ({ candidateId: i.candidateId, title: i.title, status: i.status, ...(i.runId ? { runId: i.runId } : {}) })) } } : {}),
+    ...(followUps ? { followUps, selfHeadline: headline } : {}),
+  };
+  delete out.reply;
+  delete out.note;
+  delete out.choices;
+  return out;
+}
+
 /// Whether a thread holds a stalled run, in it or in one of its replies.
 export function hasStalledRun(t: Pick<WorkThread, 'runs' | 'followUps'>): boolean {
   return t.runs.some((r) => !!r.stalled) || (t.followUps ?? []).some((f) => hasStalledRun(f));
