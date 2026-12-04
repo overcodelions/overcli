@@ -1,0 +1,52 @@
+name: overgo server image access
+description: Ask for read access to the private overgo server image (ghcr.io/overcodelions/overcli-server) during the alpha.
+title: "Image access: "
+labels: ["question"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        While overgo is in alpha, its signed server image is private. Tell us who to give read access to, and we'll add that GitHub account to the `overcli-server` package. This issue is public, so don't paste tokens, keys or anything private.
+
+        Once you have access, make a GitHub token with the `read:packages` scope, log in, and pull:
+
+        ```sh
+        echo "$GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USER --password-stdin
+        docker pull ghcr.io/overcodelions/overcli-server:latest
+        ```
+
+        You don't have to wait: you can build the image yourself from this repo (see `deploy/README.md`). A build of your own isn't signed by our release workflow.
+
+  - type: input
+    id: github_user
+    attributes:
+      label: GitHub username to give access to
+      description: The account that will run `docker login ghcr.io`. For a team, list each username.
+      placeholder: octocat
+    validations:
+      required: true
+
+  - type: input
+    id: org
+    attributes:
+      label: Your org or team
+      description: Optional. Helps us know who's trying overgo.
+
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where will you run it?
+      options:
+        - A laptop or desktop (Docker)
+        - A VM or server (Docker)
+        - AWS (Bedrock)
+        - Google Cloud (Vertex)
+        - Not sure yet
+    validations:
+      required: true
+
+  - type: textarea
+    id: use
+    attributes:
+      label: What do you want workers to do?
+      description: Optional. A line or two, such as "turn bug reports in Slack into pull requests".

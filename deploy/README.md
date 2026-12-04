@@ -50,7 +50,7 @@ Each release publishes one image, the same for every org: `ghcr.io/overcodelions
 echo "$GITHUB_TOKEN" | docker login ghcr.io -u YOUR_GITHUB_USER --password-stdin
 ```
 
-Without access, `pull` answers `unauthorized`. Ask an overcodelions admin for read access to the package, or build the image yourself from this repo (`docker build -f deploy/Dockerfile -t overcli-server .`) and point `image:` in `docker-compose.yml` at it. A build of your own isn't signed by the release workflow.
+Without access, `pull` answers `unauthorized`. To get access, [open an image access request](https://github.com/overcodelions/overcli/issues/new?template=image_access.yml) with your GitHub username, and we'll add that account to the package. Or build the image yourself from this repo (`docker build -f deploy/Dockerfile -t overcli-server .`) and point `image:` in `docker-compose.yml` at it. A build of your own isn't signed by the release workflow.
 
 Each image is signed (keyless, by this repo's release workflow) and carries an SBOM and build provenance. Check one before you run it, or before you mirror it into your own registry:
 
