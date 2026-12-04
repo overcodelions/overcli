@@ -1,7 +1,9 @@
 # Codex in the server image
 
 Codex runs (Ergo, or any Codex model) are held to a worker's limits call by
-call, the way Claude's are. Claude is not affected by any of this.
+call, the way Claude's are. The gate is Codex's alone; the one thing here
+that reaches Claude too is that `overcli tokens` and `overcli org` refuse to
+run inside any run's shell (below).
 
 ## How
 
@@ -90,7 +92,12 @@ files against a file edit's path and against every path a shell command
 names (`cat ~/.codex/auth.json`, `sed -i … /data/org.json`). A path is
 matched quoted, through `$HOME` or `~`, through braces and globs, and relative
 to a folder the line moves to (`cd`, `-C`). A line whose paths are too much
-to work through is refused. It's a guard,
+to work through is refused: the words, their brace expansions and the
+folders the line changes to are all counted against one budget. A brace
+that isn't expanded (more than 256 words, a range with a number past 2^53,
+a word longer than a path can be) is read as names under what stands before
+it (`out/{1..300}/logs` is something under `out/`), and as any path at all
+when one of its alternatives could be a path or a `..` follows it. It's a guard,
 not a wall: a path a command builds as it runs isn't seen. Running workers
 as a user of their own (on in the compose file) is what keeps them out.
 
@@ -99,8 +106,10 @@ as a user of their own (on in the compose file) is what keeps them out.
 `overcli tokens` and `overcli org` decide who may call the server and what
 its org is, and a shell line that runs them names none of the guarded files
 (`overcli tokens create --state-dir /data`). So the gate refuses a line that
-runs either, in every permission mode: by name, by path, through `node` or
-`npx`, behind `env`, `bash -c`, `eval`, `xargs` or a substitution. A line
+runs either, in every permission mode: by name, by path, through `node`,
+`npx`, `npm exec`, `pnpm exec` or `dlx`, `yarn` or `bun x`, with `corepack`
+in front, behind `env`, `bash -c`, `eval`, `xargs` or a substitution. A line
+over 100,000 characters that names overcli is refused without being read. A line
 that only mentions the words (`rg "overcli tokens"`) is not one. The commands
 themselves also refuse inside any run's shell, Claude's included, where the
 permission broker's variables are set. Like the rest, a guard: running

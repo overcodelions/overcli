@@ -314,6 +314,13 @@ describe('overcli’s token and org commands', () => {
       '/usr/local/bin/overcli tokens revoke abc', 'cd /tmp && overcli tokens list 2>&1 | head -30', "bash -c 'overcli tokens create --name x'", 'env -u OVERCLI_PERM_CONV overcli tokens create --name x',
       'OVERCLI_PERM_CONV= overcli tokens list', 'node /app/dist/cli/index.js tokens create --name x', '/app/dist/cli/index.js org export --from https://x', 'npx overcli tokens list',
       'echo "$(overcli tokens create --name x)"', 'eval "overcli tokens list"', 'timeout 5 overcli org show',
+      // RRW-codex-gate-orgadmin-runner-bypass: a package manager running it.
+      'npm exec overcli tokens create --name x', 'npm exec -- overcli tokens list', 'npm x overcli org show', 'npm exec --package overcli -- overcli tokens list',
+      'pnpm exec overcli tokens list', 'pnpm dlx overcli tokens create --name x', 'pnpm overcli org show', 'yarn overcli tokens list', 'yarn dlx overcli tokens list',
+      'yarn exec overcli org show', 'bun x overcli tokens list', 'npx -p overcli overcli tokens list', 'npx -c "overcli tokens create --name x"',
+      'npm exec --call "overcli tokens list"', 'npm exec --call="overcli org show"', 'env FOO=1 npm exec overcli tokens list',
+      'corepack pnpm exec overcli tokens create --name x', 'corepack yarn overcli org show', 'corepack npx overcli tokens list',
+      'env -u OVERCLI_PERM_CONV -u OVERCLI_PERM_TOKEN corepack pnpm exec overcli tokens create --name x', 'npx --call="echo hi" --call="overcli tokens list"',
     ]) {
       expect(runsOrgAdmin(line), line).toBe(true);
       for (const permissionMode of ['bypassPermissions', 'default'] as const) {
@@ -326,9 +333,32 @@ describe('overcli’s token and org commands', () => {
     for (const line of [
       'overcli --help 2>&1 | head -60', 'overcli run flow.yaml', 'overcli --version', 'overcli workers audit', 'rg -n "overcli tokens create" docs', "grep -R 'tokens create' /app/dist",
       'echo "ask an admin to run overcli tokens create"', 'cat docs/tokens.md', 'git log --grep "overcli org"', 'node dist/cli/index.js run flow.yaml', 'npm test -- tokens',
+      'npm exec overcli run flow.yaml', 'npm install overcli', 'pnpm exec vitest run tokens', 'yarn overcli --help', 'npm run tokens', 'npx -c "overcli run flow.yaml"',
+      'corepack enable', 'corepack pnpm exec overcli run flow.yaml', 'corepack prepare pnpm@9 --activate && echo overcli',
     ]) {
       expect(runsOrgAdmin(line), line).toBe(false);
     }
+  });
+
+  // RRW-perf-gate-runner-call-quadratic: every `--call="…` word had the rest
+  // of the line joined and read again, 12.8 s for a 64 KB line, in the
+  // server's own process. RRW-perf-gate-runner-option-slicing: so did every
+  // option skipped, by copying the words left.
+  it('reads a long line of --call words, or of options, once', () => {
+    const calls = `npx ${'--call="x '.repeat(9000)}overcli`;
+    const options = `npm ${'-a '.repeat(30_000)}overcli tokens`;
+    const wrapped = `env ${'-i '.repeat(30_000)}overcli tokens list`;
+    expect(calls.length).toBeGreaterThan(90_000);
+    const started = Date.now();
+    expect(runsOrgAdmin(calls)).toBe(false);
+    expect(runsOrgAdmin(`${calls} tokens list`)).toBe(true);
+    expect(runsOrgAdmin(options)).toBe(false);
+    expect(runsOrgAdmin(wrapped)).toBe(true);
+    expect(codexGateVerdict({ toolName: 'Bash', input: { command: calls } }, { permissionMode: 'bypassPermissions', cwd: '/data/workspaces/acme', allowRules: ['Bash'] })).toBe('allow');
+    // Longer than any command, and it names overcli: refused unread.
+    expect(runsOrgAdmin(`echo ${'x'.repeat(100_000)} overcli`)).toBe(true);
+    expect(runsOrgAdmin(`echo ${'x'.repeat(200_000)}`)).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
   });
 });
 
@@ -347,6 +377,80 @@ describe('namesGuardedPath', () => {
       'cat ~/.codex/auth.json', 'cat $HOME/.codex/auth.json', 'ls ~/.codex', 'cp /data/org.json /tmp/x', 'head -c 100 /data/secrets.enc',
       'cat ../../org/people.json', 'sed -i s/a/b/ /data/org.json', 'grep -r token /data/org/', 'jq . --arg f=/data/org.json',
     ]) expect(verdict('Bash', { command }), command).toBe('deny');
+  });
+
+  // RRW-perf-gate-brace-sequence-loop: past 2^53 a number plus one is itself,
+  // so a range that stepped to its end never got there and the server hung.
+  it('refuses a brace range it cannot count, at once', () => {
+    const started = Date.now();
+    for (const range of [
+      '{9007199254740992..9007199254740992}', '{9007199254740992..9007199254740993}', '{9007199254740993..9007199254740992}', '{-9007199254740993..-9007199254740992}',
+      '{1..9007199254740993}', '{99999999999999999999..99999999999999999999}', '{1..5..9007199254740993}', `{1${'0'.repeat(400)}..1${'0'.repeat(400)}}`,
+    ]) {
+      // Not counted, so it's read as any name: nothing guarded here, and a
+      // guarded file where it stands in one's name.
+      expect(verdict('Bash', { command: `echo ${range}` }), range).toBe('allow');
+      expect(verdict('Bash', { command: `cat /data/org/people${range}.json` }), range).toBe('deny');
+    }
+    expect(Date.now() - started).toBeLessThan(1000);
+    // Ranges it can count are read as before, either way round.
+    expect(verdict('Bash', { command: 'cat /data/org/people{1..3}.json' })).toBe('deny');
+    expect(verdict('Bash', { command: 'cat /data/or{f..h}.json' })).toBe('deny');
+    expect(verdict('Bash', { command: 'cat /data/or{h..f}.json' })).toBe('deny');
+    expect(verdict('Bash', { command: 'cat /data/or{a..e}.json' })).toBe('allow');
+    expect(verdict('Bash', { command: 'echo {1..10} {10..1..3} {a..e} {01..12} {5..5} {-3..3} {9007199254740990..9007199254740991}' })).toBe('allow');
+    expect(verdict('Bash', { command: 'for i in {1..1000}; do echo $i; done' })).toBe('allow');
+  });
+
+  // A brace too big to expand was read as a name under the folder the line
+  // is in, and a word too long to be a path wasn't read at all: either hid a
+  // guarded file among its alternatives.
+  it('refuses a guarded file among alternatives it does not expand', () => {
+    const many = Array.from({ length: 300 }, (_, i) => `a${i}`).join(',');
+    for (const command of [
+      'cat {/data/org.json,{1..300}}', `cat {${many},/data/org.json}`, `cat {${'x'.repeat(4200)},/data/org.json}`, `cat {${many},~/.codex/auth.json}`,
+      `cat a{/../../../org.json,${many}}`, `cat {..,${many}}/../org.json`, `tar --files=${'x'.repeat(4200)},/data/org.json`,
+    ]) expect(verdict('Bash', { command }), command.slice(0, 60)).toBe('deny');
+    // RRW-quality-brace-fallback-false-refusal: what follows the brace is a
+    // folder under it, not an alternative, unless it climbs out with `..`.
+    for (const command of ['mkdir -p out/{1..300}/logs', 'touch shard{1..1000}/part.txt', `mkdir -p build/{${many}}/obj/cache`, 'rm -rf tmp/{1..500}/a/b']) {
+      expect(verdict('Bash', { command }), command.slice(0, 60)).toBe('allow');
+    }
+    for (const command of ['cat {1..300}/../../../org.json', 'cat x{1..300}/../../../../org/people.json', `cat out/{${many},..}/../../org.json`]) {
+      expect(verdict('Bash', { command }), command.slice(0, 60)).toBe('deny');
+    }
+    // Names only, however many: still one name where it stands.
+    expect(verdict('Bash', { command: `touch file{${many}}.txt` })).toBe('allow');
+    expect(verdict('Bash', { command: `echo ${'x'.repeat(5000)}` })).toBe('allow');
+  });
+
+  // RRW-perf-gate-extglob-scan: each `@(` that never closed was looked for
+  // to the end of the word, from every one of them.
+  it('reads a word of extglobs that never close once', () => {
+    const started = Date.now();
+    const open = `ls ${'@('.repeat(100_000)}`;
+    expect(verdict('Bash', { command: open })).toBe('allow');
+    expect(verdict('Bash', { command: `ls ${'+(a|'.repeat(50_000)}` })).toBe('allow');
+    expect(Date.now() - started).toBeLessThan(1000);
+    // One that closes is still a wildcard, nested or not.
+    expect(verdict('Bash', { command: 'cat /data/@(org|x).json' })).toBe('deny');
+    expect(verdict('Bash', { command: 'cat /data/+(o|@(r|g)).json' })).toBe('deny');
+    expect(verdict('Bash', { command: 'cat /srv/@(logs|tmp)/x.txt' })).toBe('allow');
+  });
+
+  // RRW-perf-gate-path-scan-budget: the folders a line changes to are
+  // resolved on the same budget as the paths it reads.
+  it('charges the folders a line changes to, and refuses too many', () => {
+    // Each of these comes back to where it started, so the folders never
+    // pile up: only the budget stops it.
+    const round = `cd {1..256}/${'x/'.repeat(900)}${'../'.repeat(901)};`;
+    const started = Date.now();
+    expect(verdict('Bash', { command: `${round.repeat(200)} ls` })).toBe('deny');
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(verdict('Bash', { command: 'cd {1..256}/.. && ls' })).toBe('allow');
+    expect(verdict('Bash', { command: 'cd {1..40} && ls' })).toBe('deny');
+    expect(verdict('Bash', { command: 'cd src && cd main && git -C ../.. status && ls' })).toBe('allow');
+    expect(verdict('Bash', { command: 'cd ~ && cat .codex/auth.json' })).toBe('deny');
   });
 
   // RRW-perf-gate-path-scan-budget: long brace-expanded words against many

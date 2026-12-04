@@ -519,16 +519,20 @@ function pipeline(line: string): Array<{ c: string; fed: boolean; typedOut: bool
 /// A command's words past its assignments and wrappers (`FOO=1 env timeout
 /// 5 python3`), and past busybox naming the program it is.
 function pastWrappers(words: string[]): string[] {
-  let w = words;
+  // Walked by index and cut once: a copy per word skipped made a long run
+  // of options cost the square of its length.
+  let i = 0;
   for (;;) {
-    while (w.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(w[0])) w = w.slice(1);
-    if (!w.length) return w;
-    const head = path.basename(w[0]);
-    if (head !== 'busybox' && !WRAPPERS.has(head) && !RUNNERS.has(head)) return w;
-    w = w.slice(1);
-    while (w.length && (w[0].startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(w[0]))) {
-      // env's options that take a value (`env -u NAME prog`).
-      w = w.slice(head === 'env' && /^(-u|--unset|-C|--chdir)$/.test(w[0]) ? 2 : 1);
+    while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[i])) i++;
+    if (i >= words.length) return [];
+    const head = path.basename(words[i]);
+    if (head !== 'busybox' && !WRAPPERS.has(head) && !RUNNERS.has(head)) return i ? words.slice(i) : words;
+    i++;
+    while (i < words.length && (words[i].startsWith('-') || /^\d+(\.\d+)?[smhd]?$/.test(words[i]))) {
+      // Options that take a value: env's (`env -u NAME prog`), and a
+      // runner's package (`npx -p overcli overcli tokens`).
+      const valued = (head === 'env' && /^(-u|--unset|-C|--chdir)$/.test(words[i])) || (RUNNERS.has(head) && /^(-p|--package)$/.test(words[i]));
+      i += valued ? 2 : 1;
     }
   }
 }
@@ -543,11 +547,55 @@ const ORG_ADMIN_COMMANDS = new Set(['tokens', 'org']);
 /// Programs that run the package named after them (`npx overcli tokens`).
 const RUNNERS = new Set(['npx', 'pnpx', 'bunx']);
 const OVERCLI_ENTRY = /(^|\/)cli\/index\.(c|m)?js$/;
+/// Package managers that run a package's program: by a subcommand (`npm
+/// exec overcli`, `npm x`, `pnpm exec`, `pnpm dlx`, `yarn dlx`, `bun x`),
+/// and for the ones marked `bare`, by its name alone (`yarn overcli`).
+const PACKAGE_RUNS = new Map<string, { subs: Set<string>; bare: boolean }>([
+  ['npm', { subs: new Set(['exec', 'x']), bare: false }],
+  ['pnpm', { subs: new Set(['exec', 'dlx']), bare: true }],
+  ['yarn', { subs: new Set(['exec', 'dlx', 'run']), bare: true }],
+  ['bun', { subs: new Set(['x', 'run']), bare: false }],
+]);
+const PACKAGE_RUN_VALUED = /^(-p|--package|-w|--workspace|--prefix|-C|--dir|--cwd|--filter|-F)$/;
+
+/// A command's words past its wrappers and past a package manager running
+/// a program (`npm exec -- overcli tokens` is `overcli tokens`), and past
+/// corepack standing in front of one (`corepack pnpm exec overcli tokens`).
+function pastPackageRunners(words: string[]): string[] {
+  let w = pastWrappers(words);
+  for (let n = 0; n < 8; n++) {
+    const head = w.length ? path.basename(w[0]) : '';
+    let i = 1;
+    const options = () => {
+      while (i < w.length && w[i].startsWith('-')) i += PACKAGE_RUN_VALUED.test(w[i]) ? 2 : 1;
+    };
+    if (head === 'corepack') {
+      options();
+      w = pastWrappers(w.slice(i));
+      continue;
+    }
+    const pm = PACKAGE_RUNS.get(head);
+    if (!pm) return w;
+    options();
+    if (i < w.length && pm.subs.has(w[i])) {
+      i++;
+      options();
+    } else if (!pm.bare) return w;
+    w = pastWrappers(w.slice(i));
+  }
+  return w;
+}
+
+/// The longest line read for these commands. A line that names overcli and
+/// is longer is refused unread: no command a run has cause to make is this
+/// long, and the reading is done in the server's own process.
+const ORG_ADMIN_LINE_CAP = 100_000;
 
 export function runsOrgAdmin(line: string, depth = 0): boolean {
   if (!/overcli|cli\/index\./.test(line)) return false;
-  // Deeper than real commands nest, and it names overcli: refused.
-  if (depth > NESTING_CAP) return true;
+  // Deeper than real commands nest, or longer than one is, and it names
+  // overcli: refused.
+  if (depth > NESTING_CAP || line.length > ORG_ADMIN_LINE_CAP) return true;
   return pipeline(line).some(({ c }) => {
     if (substitutions(c).some((x) => runsOrgAdmin(x, depth + 1))) return true;
     return wordsRunOrgAdmin(parseCommand(c).w, depth);
@@ -555,7 +603,27 @@ export function runsOrgAdmin(line: string, depth = 0): boolean {
 }
 
 function wordsRunOrgAdmin(words: string[], depth: number): boolean {
-  const w = pastWrappers(words);
+  // A runner handed a line to run (`npx -c "overcli tokens create"`, `npm
+  // exec --call "…"`): the string is read as the line it is.
+  const runner = words.findIndex((x) => RUNNERS.has(path.basename(x)) || PACKAGE_RUNS.has(path.basename(x)));
+  if (runner >= 0 && depth < NESTING_CAP) {
+    for (let i = runner + 1; i < words.length; i++) {
+      const call = /^(?:-c|--call)(?:=([\s\S]*))?$/.exec(words[i]);
+      if (!call) continue;
+      // `--call="a b"` reaches here as the words `--call="a`, `b"`: the
+      // rest of the words are read as its line, which reads more, never
+      // less. Read once: that rest holds every later `--call` too, so it is
+      // cut at each of them and every piece read as a line of its own.
+      // Reading the whole rest again from each was the square of the line.
+      if (call[1] !== undefined && /^["']/.test(call[1])) {
+        const rest = [call[1], ...words.slice(i + 1)].join(' ').replace(/["']/g, '');
+        if (rest.split(/\s(?:-c|--call)(?:=|\s)/).some((piece) => runsOrgAdmin(piece, depth + 1))) return true;
+        break;
+      }
+      if (runsOrgAdmin(call[1] ?? words[i + 1] ?? '', depth + 1)) return true;
+    }
+  }
+  const w = pastPackageRunners(words);
   if (!w.length) return false;
   const prog = path.basename(w[0]);
   const args = w.slice(1);
@@ -941,10 +1009,18 @@ function braceSequence(s: string): string[] | 'too many' | null {
   const a = num ? parseInt(m[1], 10) : m[1].codePointAt(0)!;
   const b = num ? parseInt(m[2], 10) : m[2].codePointAt(0)!;
   const step = Math.abs(parseInt(m[3] ?? '1', 10)) || 1;
-  if (Math.abs(b - a) / step >= BRACE_CAP) return 'too many';
+  // Past 2^53 a number plus one is itself, so a loop that steps to its end
+  // never gets there: such a sequence isn't counted, it's refused.
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || !Number.isSafeInteger(step)) return 'too many';
+  // How many words, worked out before any is made; the loop below runs
+  // that many times whatever the numbers are.
+  const count = Math.floor(Math.abs(b - a) / step) + 1;
+  if (!(count <= BRACE_CAP)) return 'too many';
+  const by = a <= b ? step : -step;
   const width = num && /^-?0\d/.test(m[1] + ' ' + m[2]) ? Math.max(m[1].length, m[2].length) : 0;
   const out: string[] = [];
-  for (let v = a; a <= b ? v <= b : v >= b; v += a <= b ? step : -step) {
+  for (let n = 0; n < count; n++) {
+    const v = a + n * by;
     out.push(num ? String(v).padStart(width, '0') : String.fromCodePoint(v));
   }
   return out;
@@ -994,19 +1070,29 @@ function globPattern(w: Ch[], home: string): string {
 /// `a:b`, `>x`, `a,b`), an extglob made one wildcard, braces expanded.
 const PATH_SEPARATORS = /[;|&()<>=`:]/;
 function wordPaths(word: Ch[], home: string, work: { left: number }): string[] {
-  // `@(…)` and its like, before `(` splits it.
+  // `@(…)` and its like, before `(` splits it. Where each `(` closes is
+  // worked out once for the word: looked for from every opener, a word of
+  // openers that never close was read over and over.
+  let closes: Int32Array | null = null;
+  const closeOf = (open: number): number => {
+    if (!closes) {
+      closes = new Int32Array(word.length).fill(-1);
+      const opened: number[] = [];
+      for (let k = 0; k < word.length; k++) {
+        if (!word[k].bare) continue;
+        if (word[k].c === '(') opened.push(k);
+        else if (word[k].c === ')' && opened.length) closes[opened.pop()!] = k;
+      }
+      work.left -= 1 + (word.length >> 4);
+    }
+    return closes[open];
+  };
   const w: Ch[] = [];
   for (let i = 0; i < word.length; i++) {
     const x = word[i];
     if (x.bare && '@!+*?'.includes(x.c) && word[i + 1]?.bare && word[i + 1].c === '(') {
-      let depth = 0;
-      let k = i + 1;
-      for (; k < word.length; k++) {
-        if (!word[k].bare) continue;
-        if (word[k].c === '(') depth++;
-        else if (word[k].c === ')' && !--depth) break;
-      }
-      if (k < word.length) { w.push({ c: EXTGLOB, bare: false }); i = k; continue; }
+      const k = closeOf(i + 1);
+      if (k >= 0) { w.push({ c: EXTGLOB, bare: false }); i = k; continue; }
     }
     w.push(x);
   }
@@ -1018,7 +1104,7 @@ function wordPaths(word: Ch[], home: string, work: { left: number }): string[] {
   pieces.push(cur);
   const out: string[] = [];
   for (const piece of pieces) {
-    if (!piece.length || piece.length > 4096) continue;
+    if (!piece.length) continue;
     // Its comma-separated parts too (`--files=a,~/.ssh/x`).
     const parts = [piece];
     if (piece.some((x) => x.c === ',')) {
@@ -1030,13 +1116,32 @@ function wordPaths(word: Ch[], home: string, work: { left: number }): string[] {
       if (!part.length) continue;
       const expanded: Ch[][] = [];
       work.left -= part.length;
-      // Too many to expand, or too much to look for braces in: from its first
-      // brace on, anything.
-      const braces = part.filter((x) => x.bare && x.c === '{').length;
-      if (braces > 64 || !braceExpand(part, 0, expanded, { n: BRACE_CAP })) {
-        const at = part.findIndex((x) => x.bare && x.c === '{');
+      const at = part.findIndex((x) => x.bare && x.c === '{');
+      // Longer than a path can be, with no brace that could expand to
+      // something shorter: nothing to open.
+      if (part.length > 4096 && at < 0) continue;
+      // Too many to expand, too long, or too much to look for braces in:
+      // not expanded, and read as whatever it could come to. With a `/`, a
+      // `~` or a `..` among its alternatives one of them can be a path of its
+      // own (`{a,…,/data/org.json}`), and with a `..` after it the path can
+      // climb out of where it stands, so it is any path at all. Without
+      // (`out/{1..300}/logs`), it is names under what stands before the brace.
+      const braces = at < 0 ? 0 : part.filter((x) => x.bare && x.c === '{').length;
+      if (part.length > 4096 || braces > 64 || !braceExpand(part, 0, expanded, { n: BRACE_CAP })) {
+        const rest = part.slice(at);
+        // Inside the braces (one never closed runs to the end), and after them.
+        let inside = '';
+        let after = '';
+        let open = 0;
+        for (const x of rest) {
+          if (x.bare && x.c === '{') open++;
+          if (open > 0) inside += x.c;
+          else after += x.c;
+          if (x.bare && x.c === '}' && open > 0) open--;
+        }
+        const anywhere = /[/~]/.test(inside) || /(^|[{,])\.\.?([,}]|$)/.test(inside) || /(^|\/)\.\.(\/|$)/.test(after);
         expanded.length = 0;
-        expanded.push([...part.slice(0, at), { c: GLOBSTAR, bare: false }]);
+        expanded.push(anywhere ? [{ c: '/', bare: false }, { c: GLOBSTAR, bare: false }] : [...part.slice(0, at), { c: GLOBSTAR, bare: false }]);
       }
       // Each expansion is charged for its length, and none is made once the
       // budget is spent (the caller refuses the line then).
@@ -1074,7 +1179,17 @@ function lineNamesGuarded(command: string, found: Guard[], cwd: string, home: st
       return;
     }
     const now = [...bases];
-    for (const p of wordPaths(first, home, work)) for (const b of now) bases.add(path.resolve(b, p));
+    for (const p of wordPaths(first, home, work)) {
+      for (const b of now) {
+        // Charged like any other resolve, before it's made, and no more are
+        // made once there are too many folders (the caller refuses the line).
+        work.left -= 1 + ((p.length + b.length) >> 4);
+        if (work.left < 0 || bases.size > PATH_BASES_CAP) return;
+        const folder = path.resolve(b, p);
+        // Longer than a path can be: no folder to be in.
+        if (folder.length <= 4096) bases.add(folder);
+      }
+    }
   };
   for (let n = 0; n < all.length; n++) {
     const t = textOf(all[n]);

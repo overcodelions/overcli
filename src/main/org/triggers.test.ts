@@ -1096,10 +1096,24 @@ describe('keepStates', () => {
   it('never drops an item listed this poll, and drops unlisted ones first', async () => {
     const { keepStates } = await import('./triggers');
     const states = { old1: 'Open', a: 'Open', old2: 'Done', b: 'Done', c: 'Open' };
-    expect(keepStates(states, ['a', 'b', 'c'], null, 4)).toEqual({ old2: 'Done', a: 'Open', b: 'Done', c: 'Open' });
-    expect(keepStates(states, ['a', 'b', 'c'], null, 2)).toEqual({ a: 'Open', b: 'Done', c: 'Open' });
-    expect(keepStates(states, ['a'], new Set(['a', 'old1']), 10)).toEqual({ old1: 'Open', a: 'Open' });
+    expect(keepStates(states, ['a', 'b', 'c'], null, null, null, 4)).toEqual({ old2: 'Done', a: 'Open', b: 'Done', c: 'Open' });
+    expect(keepStates(states, ['a', 'b', 'c'], null, null, null, 2)).toEqual({ a: 'Open', b: 'Done', c: 'Open' });
+    expect(keepStates(states, ['a'], new Set(['a', 'old1']), null, null, 10)).toEqual({ old1: 'Open', a: 'Open' });
     expect(keepStates(states, ['a', 'b', 'c'], null)).toEqual(states);
+  });
+
+  // RRW-perf-watch-changes-states-eviction: over the cap, an item whose repo
+  // wasn't asked this poll was dropped, and its next move was never seen.
+  it('keeps items from repos that were not asked or did not answer this poll', async () => {
+    const { keepStates } = await import('./triggers');
+    const states = { 'acme/api#1': 'Open', 'acme/web#1': 'Open', 'acme/web#2': 'Done', 'acme/api#2': 'Open', 'acme/old#9': 'Open' };
+    const inWatch = new Set(['acme/api', 'acme/web']);
+    // Only acme/api answered: acme/web's items wait for its turn; what
+    // acme/api no longer lists, and a repo out of the watch, go first.
+    expect(keepStates(states, ['acme/api#2'], null, new Set(['acme/api']), inWatch, 3)).toEqual({ 'acme/web#1': 'Open', 'acme/web#2': 'Done', 'acme/api#2': 'Open' });
+    expect(keepStates(states, ['acme/api#2'], null, new Set(['acme/api']), inWatch, 4)).toEqual({ 'acme/old#9': 'Open', 'acme/web#1': 'Open', 'acme/web#2': 'Done', 'acme/api#2': 'Open' });
+    // Never under the cap for room: the waiting ones stay even past it.
+    expect(Object.keys(keepStates(states, ['acme/api#2'], null, new Set(['acme/api']), inWatch, 1)).sort()).toEqual(['acme/api#2', 'acme/web#1', 'acme/web#2']);
   });
 });
 

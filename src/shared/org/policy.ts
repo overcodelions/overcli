@@ -134,8 +134,9 @@ export interface OrgPolicy {
   /// Whether overgo may post into Slack channels shared with another
   /// organisation (Slack Connect). Off: such a post is refused.
   externalSlackChannels: boolean;
-  /// A Bedrock guardrail every worker's Claude call carries, through the
-  /// server's Bedrock proxy (bedrockProxy.ts). Absent: none.
+  /// A Bedrock guardrail on workers' Claude calls that go through the
+  /// server's Bedrock proxy (bedrockProxy.ts): not the ones Claude makes
+  /// straight to Bedrock, see `guardrailSkipped`. Absent: none.
   bedrockGuardrail?: BedrockGuardrail;
   /// What workers may do on the server (Setup → Workers → Permissions).
   /// Absent: what `overcli serve --allow-tool` says, as before.
@@ -805,4 +806,25 @@ export function hireDecision(
 /// Who gets asked about a hire that needs approval.
 export function approversFor(policy: OrgPolicy): string[] {
   return policy.approvers.length ? policy.approvers : policy.admins;
+}
+
+/// Why an org's Bedrock guardrail can't apply to workers' Claude calls on
+/// this server, or null when it can (or none is set). The guardrail is added
+/// by the server's signing proxy. Claude skips that proxy with a Bedrock API
+/// key or with OVERCLI_WORKER_CLOUD=host, and never reaches it when it
+/// doesn't call Bedrock at all, so a guardrail set there would be silently
+/// idle: the server log says so at startup, and the rules say so whenever
+/// they are read or saved.
+export function guardrailSkipped(env: NodeJS.ProcessEnv, guardrailSet: boolean): string | null {
+  if (!guardrailSet) return null;
+  if (env.OVERCLI_WORKER_CLOUD?.trim().toLowerCase() === 'host') {
+    return 'A Bedrock guardrail is set, but OVERCLI_WORKER_CLOUD=host sends workers\' Claude calls straight to Bedrock: they carry no guardrail. Unset it to apply the guardrail.';
+  }
+  if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
+    return 'A Bedrock guardrail is set, but with a Bedrock API key (AWS_BEARER_TOKEN_BEDROCK) workers\' Claude calls go straight to Bedrock: they carry no guardrail. Use the server\'s role instead of the key to apply it.';
+  }
+  if (!/^(1|true|yes)$/i.test(env.CLAUDE_CODE_USE_BEDROCK?.trim() ?? '')) {
+    return 'A Bedrock guardrail is set, but Claude on this server doesn\'t call Bedrock (CLAUDE_CODE_USE_BEDROCK is off): workers\' Claude calls carry no guardrail.';
+  }
+  return null;
 }
