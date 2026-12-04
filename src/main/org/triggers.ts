@@ -459,7 +459,7 @@ export class TriggerService {
     const waits = (k: number) => `${k} repo${k === 1 ? ' waits' : 's wait'} for the next check`;
     const why = [...failed].slice(0, 3).map(([error, labels]) => (labels.length === failures && failures > 1 ? error : `${labels.slice(0, 3).join(', ')}${labels.length > 3 ? ` and ${labels.length - 3} more` : ''}: ${error}`));
     const parts = [
-      failures ? `${failures === repos.length ? `None of the ${repos.length} repos could be read` : `${failures} of ${repos.length} repos couldn't be read`}: ${why.join('; ')}${failed.size > 3 ? '; …' : ''}.` : '',
+      failures ? `${failures === repos.length ? repos.length === 1 ? "The repo couldn't be read" : `None of the ${repos.length} repos could be read` : `${failures} of ${repos.length} repos couldn't be read`}: ${why.join('; ')}${failed.size > 3 ? '; …' : ''}.` : '',
       skipped.slowDown ? `The host is rate-limiting: ${waits(skipped.slowDown)}. Check less often if this keeps happening.` : '',
       skipped.silent ? `The tool stopped answering (${SILENT_AFTER} repos in a row timed out): ${waits(skipped.silent)}.` : '',
       skipped.outOfTime ? `This check ran out of time: ${waits(skipped.outOfTime)}.` : '',
@@ -523,10 +523,10 @@ export class TriggerService {
       const fresh = this.get(id);
       if (!fresh) return;
       if (res.next) this.patchState(id, turn);
-      if (fresh.watch?.changes) return this.changed(fresh, res.answers.flatMap((a) => a.items), lastError);
-      const seen = new Set(fresh.seen ?? []);
       const answeredSet = res.asked ? new Set(answered(res.answers)) : null;
       const inWatch = res.asked ? new Set(res.asked) : null;
+      if (fresh.watch?.changes) return this.changed(fresh, res.answers.flatMap((a) => a.items), lastError, answeredSet, inWatch);
+      const seen = new Set(fresh.seen ?? []);
       if (!fresh.seeded) {
         const items = res.answers.flatMap((a) => a.items);
         this.patchState(id, { seen: keepSeen([], items.map((x) => x.id), answeredSet, inWatch), seeded: true, ...(res.asked ? { seededRepos: answered(res.answers) } : {}), lastPolledAt: this.now(), lastError });
@@ -562,7 +562,7 @@ export class TriggerService {
   /// Changes: compare each item's field with what it was last time. An item
   /// seen for the first time is only recorded, so tracking one more ticket
   /// doesn't announce where it already stands.
-  private changed(t: WorkerTrigger, items: WatchItem[], lastError?: string): void {
+  private changed(t: WorkerTrigger, items: WatchItem[], lastError?: string, answered: Set<string> | null = null, inWatch: Set<string> | null = null): void {
     const field = t.watch!.changes!;
     const states = { ...(t.states ?? {}) };
     const moves: Array<{ item: WatchItem; from: string; to: string }> = [];
@@ -576,7 +576,7 @@ export class TriggerService {
     }
     // Keep only what is still asked about (and a cap), so the record doesn't grow forever.
     const tracked = t.watch!.tracked ? new Set(t.watch!.tracked) : null;
-    const keep = keepStates(states, items.map((x) => x.id), tracked);
+    const keep = keepStates(states, items.map((x) => x.id), tracked, answered, inWatch);
     this.patchState(t.id, { states: keep, seeded: true, lastPolledAt: this.now(), lastError });
     for (const m of moves.slice(0, MAX_PER_POLL)) {
       const item = { ...m.item, title: `${m.item.title} moved from ${m.from} to ${m.to}`, data: { change: { field, from: m.from, to: m.to }, item: m.item.data } };
@@ -1331,18 +1331,6 @@ export function nextRepo(order: RepoRef[], window: number, calls: Array<ToolCall
 /// `listed`: the known ids this poll listed, in order. `answered`: the repos
 /// that answered, or null for a watch on one question (it answered).
 /// `inWatch`: the repos the watch covers.
-/// A changes watch's record of where each item stood, cut to `max`: an item
-/// listed this poll is never dropped (forgetting it would miss its next
-/// move), so what goes first is what the watch no longer lists.
-export function keepStates(states: Record<string, string>, listed: string[], tracked: Set<string> | null, max = MAX_SEEN): Record<string, string> {
-  const now = new Set(listed);
-  const entries = Object.entries(states).filter(([k]) => !tracked || tracked.has(k));
-  const here = entries.filter(([k]) => now.has(k));
-  const room = Math.max(0, max - here.length);
-  const gone = room ? entries.filter(([k]) => !now.has(k)).slice(-room) : [];
-  return Object.fromEntries([...gone, ...here]);
-}
-
 export function keepSeen(old: string[], listed: string[], answered: Set<string> | null, inWatch: Set<string> | null, max = MAX_SEEN): string[] {
   const now = new Set(listed);
   const repoOf = (id: string) => id.slice(0, Math.max(0, id.indexOf('#')));
@@ -1356,6 +1344,23 @@ export function keepSeen(old: string[], listed: string[], answered: Set<string> 
   }
   const room = Math.max(0, max - kept.length - now.size);
   return [...droppable.slice(droppable.length - Math.min(room, droppable.length)), ...kept, ...now];
+}
+
+/// A changes watch's record of where each item stood, cut to `max`, by the
+/// same rule as `keepSeen`. Never dropped: an item listed this poll, and one
+/// from a repo in the watch that wasn't asked or didn't answer this time
+/// (forgetting either would miss its next move). What goes first, oldest
+/// first, is what a source that answered no longer lists.
+export function keepStates(states: Record<string, string>, listed: string[], tracked: Set<string> | null, answered: Set<string> | null = null, inWatch: Set<string> | null = null, max = MAX_SEEN): Record<string, string> {
+  const now = new Set(listed);
+  const repoOf = (id: string) => id.slice(0, Math.max(0, id.indexOf('#')));
+  const entries = Object.entries(states).filter(([k]) => !tracked || tracked.has(k));
+  const here = entries.filter(([k]) => now.has(k));
+  const waits = (k: string) => !!answered && !answered.has(repoOf(k)) && !!inWatch?.has(repoOf(k));
+  const waiting = entries.filter(([k]) => !now.has(k) && waits(k));
+  const room = Math.max(0, max - here.length - waiting.length);
+  const gone = room ? entries.filter(([k]) => !now.has(k) && !waits(k)).slice(-room) : [];
+  return Object.fromEntries([...gone, ...waiting, ...here]);
 }
 
 /// What a listening worker is told before each message: the part a manager

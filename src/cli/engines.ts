@@ -108,6 +108,7 @@ import type { SecretsService } from '../main/org/secrets/service';
 import { teamHireJobDescription } from '../shared/flows/team';
 import type { OrgService } from '../main/org/orgService';
 import type { AccessService } from '../main/org/accessService';
+import { guardrailSkipped } from '../shared/org/policy';
 import { useOverdbWorkerLookup, useRunFilesLookup, useFormerNamesLookup } from '../main/org/overdbBinding';
 
 export interface HeadlessEngines {
@@ -1244,18 +1245,6 @@ export function ensureProject(projectPath: string, name?: string): void {
   ]);
 }
 
-/// Why an org's Bedrock guardrail can't apply to workers' Claude calls on
-/// this server, or null when it can (or none is set). The guardrail is added
-/// by the server's signing proxy, and Claude skips that proxy with a Bedrock
-/// API key or with OVERCLI_WORKER_CLOUD=host, so the console's promise of
-/// "every worker's Claude call" would be silently false: say so in the log.
-export function guardrailSkipped(env: NodeJS.ProcessEnv, guardrailSet: boolean): string | null {
-  if (!guardrailSet) return null;
-  if (env.OVERCLI_WORKER_CLOUD?.trim().toLowerCase() === 'host') {
-    return 'A Bedrock guardrail is set, but OVERCLI_WORKER_CLOUD=host sends workers\' Claude calls straight to Bedrock: they carry no guardrail. Unset it to apply the guardrail.';
-  }
-  if (env.AWS_BEARER_TOKEN_BEDROCK?.trim()) {
-    return 'A Bedrock guardrail is set, but with a Bedrock API key (AWS_BEARER_TOKEN_BEDROCK) workers\' Claude calls go straight to Bedrock: they carry no guardrail. Use the server\'s role instead of the key to apply it.';
-  }
-  return null;
-}
+/// Kept importable from here, where it was (shared/org/policy.ts has it now,
+/// so the rules page can say the same thing the startup log does).
+export { guardrailSkipped };

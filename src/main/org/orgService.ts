@@ -376,6 +376,9 @@ export interface WorkItem {
   /// What a run produced, when the item comes from the run itself rather
   /// than a journal entry: its newest artifact.
   body?: string;
+  /// The repos the org keeps from this caller that its worker reads: its
+  /// summary and body are left out, and its title is the run's own.
+  withheld?: string[];
 }
 
 export interface WorkSearchHit {
@@ -397,6 +400,9 @@ export interface TeamTaskSummary {
   kind?: 'learn';
   /// Answered from what the team knows, with no stages run.
   answered?: boolean;
+  /// The repos the org keeps from this caller that the team's members read:
+  /// what the team wrote (plan, questions, pack, room, errors) is left out.
+  withheld?: string[];
   teamId: UUID;
   teamName: string;
   title: string;
@@ -709,6 +715,10 @@ export interface LibraryItem {
   /// `file` is absent on a task item: the whole task, not one of its files.
   source: Deliverable['source'] | { kind: 'team'; teamId: string; teamName: string; taskId: string; file?: string };
   minutes?: number;
+  /// The repos the org keeps from this caller that its worker reads: no
+  /// body, error, links or outcome, here or when it is opened. A team's
+  /// items are withheld only from someone who may not give the team tasks.
+  withheld?: string[];
   rating?: { useful: boolean; by: string };
 }
 
@@ -746,6 +756,9 @@ export interface TrialSide {
 
 export interface WorkerDetail {
   worker: WorkerSummary;
+  /// The repos the org keeps from this caller that the worker reads: what
+  /// it wrote (results, errors, notes, reasoning, questions) is left out.
+  withheld?: string[];
   /// What its work could change; empty when it only reads, and then anyone
   /// who can ask it gets answers without its manager's OK. Absent: unknown here.
   changes?: string[];
@@ -1780,16 +1793,18 @@ export class OrgService {
       .sort((a, b) => a.name.localeCompare(b.name));
   }
 
-  getWorker(caller: OrgCaller, idOrName: string): Result<{ worker: WorkerSummary; jobDescription: string; recent: Array<{ at: number; kind: string; title: string; note?: string }> }> {
+  getWorker(caller: OrgCaller, idOrName: string): Result<{ worker: WorkerSummary; jobDescription: string; recent: Array<{ at: number; kind: string; title: string; note?: string }>; withheld?: string[] }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     const summary = this.summaryFor(caller, w.id)!;
+    // A note is the worker's own words, and can quote what it read.
+    const hidden = this.reposHiddenInRun(caller, w.id);
     const recent = this.deps.workers
       .journalFor(w.id)
       .slice(-8)
       .reverse()
-      .map((e) => ({ at: e.at, kind: e.kind, title: e.title, ...(e.note ? { note: e.note } : {}) }));
-    return { ok: true, worker: summary, jobDescription: w.jobDescription, recent };
+      .map((e) => ({ at: e.at, kind: e.kind, title: e.title, ...(e.note && !hidden.length ? { note: e.note } : {}) }));
+    return { ok: true, worker: summary, jobDescription: w.jobDescription, recent, ...(hidden.length ? { withheld: hidden } : {}) };
   }
 
   /// A worker's journal: its standing notes (instructions it keeps, from
@@ -1800,21 +1815,26 @@ export class OrgService {
     entries: Array<{ id: string; at: number; kind: string; title: string; note?: string; costUSD?: number; runId?: string; orchestrationId?: string }>;
     nextBefore: number | null;
     canChange: boolean;
+    withheld?: string[];
   }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
+    // When each thing happened and what it was called, for anyone who sees
+    // the worker; its notes only for those who may see its repos.
+    const hidden = this.reposHiddenInRun(caller, w.id);
     const all = [...this.deps.workers.journalFor(w.id)].sort((a, b) => b.at - a.at);
     const limit = Math.min(200, Math.max(1, opts.limit ?? 60));
     const page = (opts.before != null ? all.filter((e) => e.at < opts.before!) : all).filter((e) => e.kind !== 'note');
     const shown = page.slice(0, limit);
     return {
       ok: true,
-      notes: all.filter((e) => e.kind === 'note' && e.note).map((e) => ({ id: e.id, at: e.at, note: e.note! })),
+      notes: (hidden.length ? [] : all).filter((e) => e.kind === 'note' && e.note).map((e) => ({ id: e.id, at: e.at, note: e.note! })),
       // The batch id is what ties one piece of work's steps (proposed,
       // approved, started, finished) into one row; an answer is shown in full.
-      entries: shown.map((e) => ({ id: e.id, at: e.at, kind: e.kind, title: e.title, ...(e.note ? { note: e.note.slice(0, 4000) } : {}), ...(e.costUSD ? { costUSD: e.costUSD } : {}), ...(e.runId ? { runId: e.runId } : {}), ...(e.orchestrationId ? { orchestrationId: e.orchestrationId } : {}) })),
+      entries: shown.map((e) => ({ id: e.id, at: e.at, kind: e.kind, title: e.title, ...(e.note && !hidden.length ? { note: e.note.slice(0, 4000) } : {}), ...(e.costUSD ? { costUSD: e.costUSD } : {}), ...(e.runId ? { runId: e.runId } : {}), ...(e.orchestrationId ? { orchestrationId: e.orchestrationId } : {}) })),
       nextBefore: page.length > limit ? shown[shown.length - 1].at : null,
       canChange: canManage(this.policy(), this.deps.workers.roster(), w.id, caller),
+      ...(hidden.length ? { withheld: hidden } : {}),
     };
   }
 
@@ -3852,6 +3872,9 @@ export class OrgService {
       return { visibility: v, visibleTo: VISIBLE_TO[v] };
     };
     const deliverables = this.deliverableList();
+    // The workers whose repos the org keeps from this caller: their items
+    // are listed (that it happened, when, for whom), without what they wrote.
+    const kept = this.hiddenByWorker(caller, roster.filter((w) => visible.has(w.id)));
 
     const fromEvents: LibraryItem[] = deliverables
       .filter((d) => d.status !== 'skipped' && visible.has(d.workerId))
@@ -3871,9 +3894,10 @@ export class OrgService {
         at: d.doneAt ?? d.at,
         title: d.title,
         status: d.status,
-        ...(d.result ? { body: d.result } : {}),
-        ...(d.error ? { error: d.error } : {}),
-        links: d.links,
+        ...(d.result && !kept.has(d.workerId) ? { body: d.result } : {}),
+        ...(d.error && !kept.has(d.workerId) ? { error: d.error } : {}),
+        links: kept.has(d.workerId) ? [] : d.links,
+        ...(kept.has(d.workerId) ? { withheld: kept.get(d.workerId)! } : {}),
         deliveredTo: d.deliveredTo,
         source: d.source,
         ...(d.doneAt ? { minutes: Math.max(0.1, Math.round(((d.doneAt - d.at) / 60_000) * 10) / 10) } : {}),
@@ -3921,6 +3945,8 @@ export class OrgService {
     const teamsSeen = new Set(this.teams(caller, { disbanded: true }).map((t) => t.id));
     const teamData = this.deps.teams?.list() ?? { teams: [], tasks: [] };
     const taskById = new Map(teamData.tasks.map((t) => [t.id, t]));
+    const teamById = new Map(teamData.teams.map((t) => [t.id, t]));
+    const keptTask = (teamId: string, task?: TeamTask) => this.reposHiddenInTeam(caller, teamById.get(teamId), task);
     const pieceRuns = new Set<string>();
     const pieceBatches = new Set<string>();
     for (const t of teamData.tasks) {
@@ -3949,7 +3975,7 @@ export class OrgService {
     };
     const taskTitle = (t: TeamTask) => t.title?.trim() || t.brief.trim().split('\n')[0].slice(0, 120) || 'A team task';
 
-    const fromWork: LibraryItem[] = this.workItems(workers, 0, 300)
+    const fromWork: LibraryItem[] = this.workItems(workers, 0, 300, undefined, kept)
       .filter((x) => {
         const entry = entries.get(x.entryId);
         return !isPiece(x.runId ? runs.get(x.runId) : undefined, x.runId, entry);
@@ -3977,6 +4003,7 @@ export class OrgService {
           ...(x.runId ? { runId: x.runId } : {}),
           ...(x.body || x.summary ? { body: x.body || x.summary } : {}),
           links: linksIn(x.body || x.summary || ''),
+          ...(x.withheld ? { withheld: x.withheld } : {}),
           deliveredTo: [],
           source: { kind: 'ask' as const },
           ...(x.rating ? { rating: { useful: x.rating.useful, by: x.rating.by } } : {}),
@@ -4031,7 +4058,8 @@ export class OrgService {
           workingFiles = 0;
         }
         const title = taskTitle(t);
-        const body = t.pack?.summary ?? '';
+        const withheld = keptTask(t.teamId, t);
+        const body = withheld.length ? '' : t.pack?.summary ?? '';
         return {
           id: `task:${t.id}`,
           kind: 'task',
@@ -4047,8 +4075,9 @@ export class OrgService {
           title,
           status: t.status === 'done' || t.status === 'review' ? 'delivered' : 'failed',
           ...(body ? { body } : {}),
-          ...(t.error && t.status !== 'done' && t.status !== 'review' ? { error: t.error } : {}),
+          ...(t.error && !withheld.length && t.status !== 'done' && t.status !== 'review' ? { error: t.error } : {}),
           links: linksIn(body),
+          ...(withheld.length ? { withheld } : {}),
           deliveredTo: [],
           source: { kind: 'team' as const, teamId: t.teamId, teamName: t.teamName, taskId: t.id },
         };
@@ -4061,6 +4090,8 @@ export class OrgService {
         const r = ratings.get(`file:${k.id}`);
         const task = taskById.get(k.taskId);
         const stage = task ? this.fileOrigins(task).get(k.name)?.stage : undefined;
+        // A kept file's title is read from its text: its name stands in.
+        const withheld = keptTask(k.teamId, task);
         return {
           id: `file:${k.id}`,
           kind: 'file',
@@ -4069,10 +4100,11 @@ export class OrgService {
           workerId: k.writer?.workerId ?? '',
           workerName: k.writer?.name ?? k.teamName,
           at: k.at,
-          title: k.title,
+          title: withheld.length ? (k.name.split('/').pop() ?? k.name) : k.title,
           status: 'delivered',
-          ...(k.body ? { body: k.body } : {}),
-          links: linksIn(k.body),
+          ...(k.body && !withheld.length ? { body: k.body } : {}),
+          links: withheld.length ? [] : linksIn(k.body),
+          ...(withheld.length ? { withheld } : {}),
           deliveredTo: [],
           source: { kind: 'team' as const, teamId: k.teamId, teamName: k.teamName, taskId: k.taskId, file: k.name },
           ...(r ? { rating: { useful: r.useful, by: r.by } } : {}),
@@ -4125,7 +4157,7 @@ export class OrgService {
       return batch ? headlineByBatch.get(batch)?.headline : undefined;
     };
     const withOutcome = (x: LibraryItem): LibraryItem => {
-      if (x.kind === 'document' || x.kind === 'file' || x.status === 'failed') return x;
+      if (x.kind === 'document' || x.kind === 'file' || x.status === 'failed' || x.withheld) return x;
       const outcome = outcomeOf({ title: x.title, body: x.body, headline: headlineFor(x) });
       return outcome ? { ...x, outcome } : x;
     };
@@ -4151,6 +4183,8 @@ export class OrgService {
   libraryItem(caller: OrgCaller, id: string): Result<{ item: LibraryItem }> {
     const item = this.library(caller, { limit: 500, documents: id.startsWith('document:') }).find((x) => x.id === id);
     if (!item) return { ok: false, error: 'Nothing in the Library by that id that you can see.' };
+    // Listed without its text: opening it reads no more.
+    if (item.withheld) return { ok: true, item };
     if (item.kind === 'document' && item.source.kind === 'team' && item.source.file) {
       const file = this.teamTaskFile(caller, item.source.taskId, item.source.file);
       return file.ok ? { ok: true, item: { ...item, body: file.body } } : file;
@@ -5239,7 +5273,10 @@ export class OrgService {
   }
 
   /// Finished work since `sinceMs` and, when given, before `untilMs`.
-  private workItems(workers: readonly Worker[], sinceMs: number, limit: number, untilMs?: number): WorkItem[] {
+  /// `kept`: workers whose repos the caller may not see, with the repos. Their
+  /// items say that work was finished, when and what it cost; the worker's
+  /// own headline, note and answer are left out.
+  private workItems(workers: readonly Worker[], sinceMs: number, limit: number, untilMs?: number, kept?: ReadonlyMap<string, string[]>): WorkItem[] {
     const roster = this.deps.workers.roster();
     const ratings = this.ratingsByEntry();
     const runs = new Map(this.deps.runs.listRuns().map((r) => [r.id, r]));
@@ -5250,13 +5287,14 @@ export class OrgService {
         const run = e.runId ? runs.get(e.runId) : undefined;
         const rating = ratings.get(e.id);
         const manager = managerFor(roster, w.id);
+        const hidden = kept?.get(w.id);
         items.push({
           entryId: e.id,
           workerId: w.id,
           workerName: w.name,
           ...(manager ? { forManager: manager.name } : {}),
-          title: e.title || run?.digest?.headline || (run ? flowRunTitle(run) : 'Finished work'),
-          ...(run?.digest?.headline && run.digest.headline !== e.title ? { summary: run.digest.headline } : e.note ? { summary: e.note } : {}),
+          title: e.title || (hidden ? undefined : run?.digest?.headline) || (run ? flowRunTitle(run) : 'Finished work'),
+          ...(hidden ? { withheld: hidden } : run?.digest?.headline && run.digest.headline !== e.title ? { summary: run.digest.headline } : e.note ? { summary: e.note } : {}),
           at: e.at,
           ...(e.costUSD != null ? { costUSD: e.costUSD } : e.runId && this.deps.runCost?.(e.runId) != null ? { costUSD: this.deps.runCost(e.runId) } : {}),
           ...(e.runId ? { runId: e.runId } : {}),
@@ -5276,15 +5314,17 @@ export class OrgService {
       const entryId = `run:${r.id}`;
       const rating = ratings.get(entryId);
       const manager = managerFor(roster, w.id);
-      const answer = OrgService.newestArtifact(r);
+      const hidden = kept?.get(w.id);
+      const answer = hidden ? undefined : OrgService.newestArtifact(r);
       const cost = r.costUSD ?? this.deps.runCost?.(r.id);
       items.push({
         entryId,
         workerId: w.id,
         workerName: w.name,
         ...(manager ? { forManager: manager.name } : {}),
-        title: r.digest?.headline || flowRunTitle(r),
+        title: (hidden ? undefined : r.digest?.headline) || flowRunTitle(r),
         at,
+        ...(hidden ? { withheld: hidden } : {}),
         ...(cost != null ? { costUSD: cost } : {}),
         runId: r.id,
         ...(r.number ? { runNumber: r.number } : {}),
@@ -5304,7 +5344,7 @@ export class OrgService {
       opts.mine ? canManage(policy, roster, w.id, caller) && !(caller.admin && !managesDirectly(roster, w.id, caller)) : canSee(policy, roster, w.id, caller),
     );
     const days = Math.min(90, Math.max(1, opts.days ?? 14));
-    return this.workItems(workers, this.now() - days * 86_400_000, Math.min(200, opts.limit ?? 60));
+    return this.workItems(workers, this.now() - days * 86_400_000, Math.min(200, opts.limit ?? 60), undefined, this.hiddenByWorker(caller, workers));
   }
 
   /// How much of each artifact a search reads, and how much text the cache
@@ -5366,6 +5406,7 @@ export class OrgService {
     const visible = new Map(roster.filter((w) => canSee(policy, roster, w.id, caller)).map((w) => [w.id, w]));
     const since = this.now() - Math.min(365, Math.max(1, opts.days ?? 90)) * 86_400_000;
     const limit = Math.min(50, Math.max(1, opts.limit ?? 20));
+    const kept = this.hiddenByWorker(caller, [...visible.values()]);
     const all = this.deps.runs.listRuns();
     this.pruneSearchCache(new Set(all.map((r) => r.id)));
     const runs = all
@@ -5374,6 +5415,17 @@ export class OrgService {
     const hits: WorkSearchHit[] = [];
     for (const r of runs) {
       const w = visible.get(r.workerId!)!;
+      // A run whose worker reads a repo the org keeps from the caller is
+      // found by what its row shows and by nothing it wrote: a match in its
+      // summary or output would say what is in there.
+      if (kept.has(w.id)) {
+        const plain = flowRunTitle(r);
+        const row = [plain, r.number ? `#${r.number}` : '', w.name].join('\n').toLowerCase();
+        if (!words.every((x) => row.includes(x))) continue;
+        hits.push({ runId: r.id, ...(r.number ? { runNumber: r.number } : {}), workerId: w.id, workerName: w.name, title: plain, at: r.createdAt, status: OrgService.searchStatus(r) });
+        if (hits.length >= limit) break;
+        continue;
+      }
       const title = r.digest?.headline || flowRunTitle(r);
       // What the row already shows, and what it doesn't: a match in the
       // second gets a snippet so you can see why the run came up.
@@ -5515,16 +5567,21 @@ export class OrgService {
     const journal = this.deps.workers.journalFor(w.id);
     const now = this.now();
     const month = journal.filter((e) => now - e.at <= 30 * 86_400_000);
-    const delivered = this.workItems([w], now - 30 * 86_400_000, 20);
+    // Someone the org keeps this worker's repos from sees that it worked,
+    // when, how it ended and what it cost; not what it wrote.
+    const hidden = this.reposHiddenInRun(caller, w.id);
+    const kept = hidden.length > 0;
+    const delivered = this.workItems([w], now - 30 * 86_400_000, 20, undefined, this.hiddenByWorker(caller, [w]));
     const rated = delivered.filter((d) => d.rating);
-    const questions = this.workerQuestions(w);
+    const questions = kept ? [] : this.workerQuestions(w);
     // Counted from the runs themselves, the same list the page draws, so the
     // tally can't say "failed" beside a run it shows as finished. The journal
     // also logs attempts a run retried past.
-    const recentRuns = this.runsPast(w.id).filter((r) => now - r.at <= 30 * 86_400_000);
+    const recentRuns = this.runsPast(w.id, kept).filter((r) => now - r.at <= 30 * 86_400_000);
     return {
       ok: true,
       worker: summary,
+      ...(kept ? { withheld: hidden } : {}),
       ...(this.deps.workers.changesOf ? { changes: this.deps.workers.changesOf(w.id) } : {}),
       ...(this.deps.workers.flowsOf ? { flows: this.deps.workers.flowsOf(w.id) } : {}),
       ...(w.preferredFlowId ? { preferredFlowId: w.preferredFlowId } : {}),
@@ -5539,9 +5596,9 @@ export class OrgService {
       },
       delivered,
       questions: questions.slice(0, 20),
-      ...(w.knowledge ? { knowledge: w.knowledge } : {}),
+      ...(w.knowledge && !kept ? { knowledge: w.knowledge } : {}),
       ...(canManage(this.policy(), this.deps.workers.roster(), w.id, caller) ? { tuningCount: this.tuningCount(w) } : {}),
-      learned: journal
+      learned: (kept ? [] : journal)
         .filter((e) => e.kind === 'note' && e.note)
         .slice(-12)
         .reverse()
@@ -5549,7 +5606,7 @@ export class OrgService {
       recent: journal
         .slice(-10)
         .reverse()
-        .map((e) => ({ at: e.at, kind: e.kind, title: e.title, ...(e.note ? { note: e.note } : {}) })),
+        .map((e) => ({ at: e.at, kind: e.kind, title: e.title, ...(e.note && !kept ? { note: e.note } : {}) })),
       asks: this.visibleAsks(caller, w.id).slice(-10).reverse(),
       missingTools: this.deps.tools ? this.deps.tools.list([w]).missing.map((m) => m.name) : [],
       triggers: (() => {
@@ -5560,8 +5617,8 @@ export class OrgService {
       value: this.workerValue(w.id),
       now: this.runsNow(w.id),
       deciding: this.deps.planning?.(w.id) ?? null,
-      history: this.runsPast(w.id),
-      shifts: this.shiftsOf(w.id).slice(0, 10),
+      history: this.runsPast(w.id, kept),
+      shifts: this.shiftsOf(w.id, kept).slice(0, 10),
       proposals: this.proposals(caller).filter((b) => b.workerId === w.id),
       waiting: this.listWaiting(caller).filter((x) => x.workerId === w.id),
     };
@@ -5572,6 +5629,7 @@ export class OrgService {
   runLive(caller: OrgCaller, runId: UUID, after = 0): Result<{
     run: { id: UUID; title: string; workerId: string; workerName?: string; state: string; step: { index: number; total: number; name: string }; startedAt: number; costUSD?: number; youManage: boolean; error?: string };
     activity: Array<{ at: number; kind: 'tool' | 'said' | 'error' | 'denied'; text: string }>;
+    withheld?: string[];
   }> {
     const r = this.deps.runs.getRun(runId);
     const roster = this.deps.workers.roster();
@@ -5585,13 +5643,15 @@ export class OrgService {
     const steps = r.flowSnapshot.steps;
     const at = r.state.kind === 'running' ? r.state.currentStepId : r.state.kind === 'paused' ? r.state.nextStepId : undefined;
     const i = Math.max(0, steps.findIndex((s) => s.id === at));
+    const hiddenRepos = this.reposHiddenInRun(caller, r.workerId);
     const state = r.state.kind === 'paused' ? `paused: ${r.state.reason}` : r.state.kind === 'done' ? (r.state.success ? 'done' : 'failed') : r.state.kind;
     return {
       ok: true,
       run: { id: r.id, title: flowRunTitle(r), workerId: r.workerId, ...(r.workerName ? { workerName: r.workerName } : {}), state, step: { index: i + 1, total: steps.length, name: steps[i]?.id ?? '' }, startedAt: r.createdAt, ...(r.costUSD ? { costUSD: r.costUSD } : {}), youManage, ...(youManage && failed ? { error: failed } : {}) },
       // Where it is, for anyone who sees the worker; what it read and said,
       // only for those who may see its repos.
-      activity: this.reposHiddenInRun(caller, r.workerId).length ? [] : this.deps.runActivity?.(runId, after) ?? [],
+      activity: hiddenRepos.length ? [] : this.deps.runActivity?.(runId, after) ?? [],
+      ...(hiddenRepos.length ? { withheld: hiddenRepos } : {}),
     };
   }
 
@@ -5633,12 +5693,13 @@ export class OrgService {
     };
   }
 
-  runSteps(caller: OrgCaller, runId: UUID): Result<{ steps: Array<{ id: string; output?: string; body?: string; startedAt?: number; endedAt?: number; outcome?: string; costUSD?: number; error?: string; activity: Array<{ at: number; kind: string; text: string }> }> }> {
+  runSteps(caller: OrgCaller, runId: UUID): Result<{ steps: Array<{ id: string; output?: string; body?: string; startedAt?: number; endedAt?: number; outcome?: string; costUSD?: number; error?: string; activity: Array<{ at: number; kind: string; text: string }> }>; withheld?: string[] }> {
     const r = this.deps.runs.getRun(runId);
     if (!r?.workerId || !canSee(this.policy(), this.deps.workers.roster(), r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
     // Each step's timing and outcome for anyone who sees the worker; what it
     // wrote and did only for those who may see its repos.
-    const hidden = this.reposHiddenInRun(caller, r.workerId).length > 0;
+    const hiddenRepos = this.reposHiddenInRun(caller, r.workerId);
+    const hidden = hiddenRepos.length > 0;
     const activity = hidden ? [] : this.deps.runActivity?.(runId, 0) ?? [];
     const steps = r.flowSnapshot.steps.map((s) => {
       const tries = r.attempts.filter((a) => a.stepId === s.id);
@@ -5654,19 +5715,22 @@ export class OrgService {
         ...(last?.endedAt ? { endedAt: last.endedAt } : {}),
         ...(last?.outcome ? { outcome: last.outcome } : {}),
         ...(tries.some((a) => a.costUSD) ? { costUSD: tries.reduce((n, a) => n + (a.costUSD ?? 0), 0) } : {}),
-        ...(last?.errorMessage ? { error: last.errorMessage.slice(0, 800) } : {}),
+        ...(last?.errorMessage && !hidden ? { error: last.errorMessage.slice(0, 800) } : {}),
         activity: from ? activity.filter((x) => x.at >= from && x.at <= to).slice(-200) : [],
       };
     });
-    return { ok: true, steps };
+    return { ok: true, steps, ...(hidden ? { withheld: hiddenRepos } : {}) };
   }
 
   /// The files a run wrote besides what its steps said — a report's HTML,
   /// the data behind it — for whoever can see its worker. Its steps' text
   /// is the report you read in the thread; these are what it made.
-  runFiles(caller: OrgCaller, runId: UUID): Result<{ files: Array<{ name: string; bytes?: number }> }> {
+  runFiles(caller: OrgCaller, runId: UUID): Result<{ files: Array<{ name: string; bytes?: number }>; withheld?: string[] }> {
     const r = this.deps.runs.getRun(runId);
     if (!r?.workerId || !canSee(this.policy(), this.deps.workers.roster(), r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
+    // The run names its own files, after what it found.
+    const hidden = this.reposHiddenInRun(caller, r.workerId);
+    if (hidden.length) return { ok: true, files: [], withheld: hidden };
     const files = (this.deps.runDeliverables?.(runId) ?? []).filter((f) => f.sourcePath).map((f) => ({ name: f.name, ...(f.bytes ? { bytes: f.bytes } : {}) }));
     return { ok: true, files };
   }
@@ -5682,6 +5746,7 @@ export class OrgService {
     waiting: WaitingItem[];
     youManage: boolean;
     recent: Array<{ runId: UUID; title: string; at: number; minutes: number; outcome: RunPast['outcome'] }>;
+    withheld?: string[];
   }> {
     const r = this.deps.runs.getRun(runId);
     const roster = this.deps.workers.roster();
@@ -5689,11 +5754,13 @@ export class OrgService {
     const w = roster.find((x) => x.id === r.workerId);
     if (!w) return { ok: false, error: 'No run with that id that you can see.' };
     const ended = r.state.kind === 'done' || r.state.kind === 'aborted';
-    const past = ended ? this.runPast(r) : null;
+    const hiddenRepos = this.reposHiddenInRun(caller, r.workerId);
+    const past = ended ? this.runPast(r, hiddenRepos.length > 0) : null;
     const manager = managerFor(roster, w.id);
     return {
       ok: true,
       worker: { id: w.id, name: w.name, enabled: w.enabled, ...(manager ? { manager: manager.name } : {}) },
+      ...(hiddenRepos.length ? { withheld: hiddenRepos } : {}),
       run: {
         id: r.id,
         ...(r.number ? { number: r.number } : {}),
@@ -5707,7 +5774,7 @@ export class OrgService {
         ...(OrgService.runPause(r) ? { pause: OrgService.runPause(r) } : {}),
       },
       // The thread carries the answers, which can quote the repo's code.
-      thread: this.reposHiddenInRun(caller, w.id).length ? null : this.threadsFor(caller, w, false).find((t) => t.runs.some((x) => x.runId === r.id) || (t.followUps ?? []).some((f) => f.runs.some((x) => x.runId === r.id))) ?? null,
+      thread: hiddenRepos.length ? null : this.threadsFor(caller, w, false).find((t) => t.runs.some((x) => x.runId === r.id) || (t.followUps ?? []).some((f) => f.runs.some((x) => x.runId === r.id))) ?? null,
       waiting: this.listWaiting(caller).filter((x) => x.runId === r.id),
       youManage: canManage(this.policy(), roster, w.id, caller),
       recent: this.endedRuns(w.id)
@@ -5868,7 +5935,7 @@ export class OrgService {
         status: last?.outcome ?? (r.state.kind === 'running' && r.state.currentStepId === s.id ? 'running' : tries.length ? 'started' : 'not started'),
         ...(from ? { minutes: Math.max(0, Math.round(((last?.endedAt ?? this.now()) - from) / 60_000)) } : {}),
         ...(tries.length > 1 ? { tries: tries.length } : {}),
-        ...(last?.errorMessage ? { error: clean(last.errorMessage).slice(0, 800) } : {}),
+        ...(last?.errorMessage && !hidden.length ? { error: clean(last.errorMessage).slice(0, 800) } : {}),
       };
     });
     const artifacts: RunReport['artifacts'] = [];
@@ -5944,11 +6011,13 @@ export class OrgService {
   }
 
   /// The connected repos a worker works in: its repo, or its workspace's.
-  private repoNamesOf(w: Pick<Worker, 'projectPath'>): string[] {
+  /// `loaded`: the repos and workspaces, read already by a caller that asks
+  /// about many workers.
+  private repoNamesOf(w: Pick<Worker, 'projectPath'>, loaded?: { workspaces: ReturnType<NonNullable<OrgServiceDeps['repos']>['workspaces']>; list: ConnectedRepo[] }): string[] {
     const repos = this.deps.repos;
     if (!repos) return [];
-    const ws = repos.workspaces().find((x) => x.rootPath === w.projectPath);
-    return ws ? ws.repos : repos.list().filter((r) => r.path === w.projectPath).map((r) => r.name);
+    const ws = (loaded?.workspaces ?? repos.workspaces()).find((x) => x.rootPath === w.projectPath);
+    return ws ? ws.repos : (loaded?.list ?? repos.list()).filter((r) => r.path === w.projectPath).map((r) => r.name);
   }
 
   /// What the pull request watcher holds for a worker's repos, from its
@@ -6009,6 +6078,46 @@ export class OrgService {
     return w && !canManage(this.policy(), roster, w.id, caller) ? reposHiddenFrom(this.policy(), caller, this.repoNamesOf(w)) : [];
   }
 
+  /// Of `workers`, the ones with a repo `caller` may not see, and the repos.
+  /// This is about a worker's own pages; a team's follow `reposHiddenInTeam`.
+  /// The repos are read once for the whole list, not once per worker.
+  private hiddenByWorker(caller: OrgCaller, workers: readonly Worker[]): Map<string, string[]> {
+    const out = new Map<string, string[]>();
+    if (!Object.keys(this.policy().repoAudiences ?? {}).length) return out;
+    const repos = this.deps.repos;
+    if (!repos) return out;
+    const policy = this.policy();
+    const roster = this.deps.workers.roster();
+    const loaded = { workspaces: repos.workspaces(), list: repos.list() };
+    for (const w of workers) {
+      if (canManage(policy, roster, w.id, caller)) continue;
+      const hidden = reposHiddenFrom(policy, caller, this.repoNamesOf(w, loaded));
+      if (hidden.length) out.set(w.id, hidden);
+    }
+    return out;
+  }
+
+  /// The same for a team's own pages. A team is how people get answers drawn
+  /// from code they may not see, so whoever may give it tasks (`mayBrief`)
+  /// reads everything it wrote. Someone who only sees the team because they
+  /// can see one of its members is held to the repos' audiences like on any
+  /// worker's page: these are the repos its members read (and any worker
+  /// given a piece of `task`, should it have left the team since) that such
+  /// a caller may not see.
+  private reposHiddenInTeam(caller: OrgCaller, team: Team | undefined, task?: TeamTask): string[] {
+    if (!Object.keys(this.policy().repoAudiences ?? {}).length) return [];
+    if (team && this.mayBrief(caller, team)) return [];
+    const ids = new Set<string>((team?.members ?? []).map((m) => m.workerId));
+    for (const s of task?.stages ?? []) for (const a of s.assignments ?? []) ids.add(a.workerId);
+    return [...new Set([...ids].flatMap((id) => this.reposHiddenInRun(caller, id)))];
+  }
+
+  /// Why a team's files aren't handed over, or null when they may be.
+  private teamFilesKept(caller: OrgCaller, team: Team | undefined, task?: TeamTask): string | null {
+    const hidden = this.reposHiddenInTeam(caller, team, task);
+    return hidden.length ? `This team's work comes from ${hidden.join(', ')}, which the org's rules keep from you. Someone who may give the team tasks can read it.` : null;
+  }
+
   /// What a run has changed so far, repo by repo, for whoever can see its
   /// worker: before it pushes, so a Continue is made with the diff in view.
   async runChanges(caller: OrgCaller, runId: UUID, diff = false): Promise<Result<RunChanges>> {
@@ -6042,8 +6151,11 @@ export class OrgService {
 
   /// Everything in a worker's own files, newest first, for whoever can see
   /// the worker: its timeline of what it made.
-  workerFileList(caller: OrgCaller, workerId: UUID): Result<{ files: Array<{ name: string; bytes: number; at: number }> }> {
+  workerFileList(caller: OrgCaller, workerId: UUID): Result<{ files: Array<{ name: string; bytes: number; at: number }>; withheld?: string[] }> {
     if (!canSee(this.policy(), this.deps.workers.roster(), workerId, caller)) return { ok: false, error: NOT_FOUND };
+    // The worker names its own files, after what it found.
+    const hidden = this.reposHiddenInRun(caller, workerId);
+    if (hidden.length) return { ok: true, files: [], withheld: hidden };
     const files = (this.deps.workerFiles?.list(workerId) ?? []).slice(0, 500).map((f) => ({ name: f.name, bytes: f.bytes, at: f.modifiedAt }));
     return { ok: true, files };
   }
@@ -6052,6 +6164,8 @@ export class OrgService {
   /// reader, links resolved, so it can't reach anything outside.
   workerFile(caller: OrgCaller, workerId: UUID, name: string): Result<{ name: string; data: Buffer }> {
     if (!canSee(this.policy(), this.deps.workers.roster(), workerId, caller)) return { ok: false, error: NOT_FOUND };
+    const hidden = this.reposHiddenInRun(caller, workerId);
+    if (hidden.length) return { ok: false, error: `That file comes from ${hidden.join(', ')}, which the org's rules keep from you.` };
     const data = this.deps.workerFiles?.read(workerId, name);
     return data ? { ok: true, name, data } : { ok: false, error: 'That file is no longer there.' };
   }
@@ -6198,10 +6312,10 @@ export class OrgService {
   }
 
   /// Runs of this worker that have ended, newest first.
-  private runsPast(workerId: UUID): RunPast[] {
+  private runsPast(workerId: UUID, kept = false): RunPast[] {
     return this.endedRuns(workerId)
       .slice(0, 25)
-      .map((r) => this.runPast(r));
+      .map((r) => this.runPast(r, kept));
   }
 
   /// Every run of this worker that has ended, newest first, unmapped.
@@ -6297,10 +6411,13 @@ export class OrgService {
     return r.state.kind === 'done' && r.state.success ? 'done' : r.state.kind === 'aborted' ? 'stopped' : 'failed';
   }
 
-  private runPast(r: FlowRun): RunPast {
+  /// `kept`: the caller may not see a repo this run's worker reads, so what
+  /// it produced and the error it stopped on (which can quote either) are
+  /// left out; when it ran, how it ended and what it cost stay.
+  private runPast(r: FlowRun, kept = false): RunPast {
     const ended = OrgService.runEndedAt(r);
-    const failedAt = r.attempts.filter((a) => a.outcome === 'error' || a.outcome === 'reboundExhausted').pop();
-    const answer = OrgService.newestArtifact(r);
+    const failedAt = kept ? undefined : r.attempts.filter((a) => a.outcome === 'error' || a.outcome === 'reboundExhausted').pop();
+    const answer = kept ? undefined : OrgService.newestArtifact(r);
     const outcome = OrgService.runOutcome(r);
     const prs = pullRequestsIn(r.artifacts?.[LANDED_ARTIFACT]?.body ?? '');
     return {
@@ -6324,7 +6441,7 @@ export class OrgService {
     caller: OrgCaller,
     idOrName: string,
     opts: { before?: number; limit?: number; outcome?: string } = {},
-  ): Result<{ runs: RunPast[]; nextBefore: number | null; total: number }> {
+  ): Result<{ runs: RunPast[]; nextBefore: number | null; total: number; withheld?: string[] }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     const outcome = opts.outcome || undefined;
@@ -6333,12 +6450,14 @@ export class OrgService {
     const matching = this.endedRuns(w.id).filter((r) => !outcome || OrgService.runOutcome(r) === outcome);
     const before = opts.before;
     const page = before != null && Number.isFinite(before) ? matching.filter((r) => r.createdAt < before) : matching;
-    const runs = page.slice(0, limit).map((r) => this.runPast(r));
+    const hidden = this.reposHiddenInRun(caller, w.id);
+    const runs = page.slice(0, limit).map((r) => this.runPast(r, hidden.length > 0));
     return {
       ok: true,
       runs,
       nextBefore: page.length > limit ? runs[runs.length - 1].at : null,
       total: matching.length,
+      ...(hidden.length ? { withheld: hidden } : {}),
     };
   }
 
@@ -6346,7 +6465,7 @@ export class OrgService {
   /// decided each time and why, and the runs it started. The ones that
   /// started nothing are shifts too: without them Run now looked like it did
   /// nothing at all.
-  private shiftsOf(workerId: UUID): ShiftPast[] {
+  private shiftsOf(workerId: UUID, kept = false): ShiftPast[] {
     return this.deps.workers
       .journalFor(workerId)
       .filter((e) => e.kind === 'shift')
@@ -6366,8 +6485,8 @@ export class OrgService {
           waiting,
           runIds: items.flatMap((i) => (i.runId ? [i.runId] : [])),
           ...(e.orchestrationId ? { batchId: e.orchestrationId } : {}),
-          ...(e.note ? { note: e.note } : {}),
-          ...(reply ? { reasoning: reply.slice(0, 4000) } : {}),
+          ...(e.note && !kept ? { note: e.note } : {}),
+          ...(reply && !kept ? { reasoning: reply.slice(0, 4000) } : {}),
         };
       });
   }
@@ -6378,16 +6497,17 @@ export class OrgService {
     caller: OrgCaller,
     idOrName: string,
     opts: { before?: number; limit?: number; decision?: string } = {},
-  ): Result<{ shifts: ShiftPast[]; nextBefore: number | null; total: number }> {
+  ): Result<{ shifts: ShiftPast[]; nextBefore: number | null; total: number; withheld?: string[] }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     const decision = opts.decision || undefined;
     if (decision && !['nothing', 'proposed', 'started', 'declined'].includes(decision)) return { ok: false, error: 'Pick nothing, proposed, started or declined.' };
     const limit = Number.isFinite(opts.limit) ? Math.min(100, Math.max(1, Math.floor(opts.limit!))) : 50;
-    const matching = this.shiftsOf(w.id).filter((s) => !decision || s.decision === decision);
+    const hidden = this.reposHiddenInRun(caller, w.id);
+    const matching = this.shiftsOf(w.id, hidden.length > 0).filter((s) => !decision || s.decision === decision);
     const page = opts.before != null && Number.isFinite(opts.before) ? matching.filter((s) => s.at < opts.before!) : matching;
     const shifts = page.slice(0, limit);
-    return { ok: true, shifts, nextBefore: page.length > limit ? shifts[shifts.length - 1].at : null, total: matching.length };
+    return { ok: true, shifts, nextBefore: page.length > limit ? shifts[shifts.length - 1].at : null, total: matching.length, ...(hidden.length ? { withheld: hidden } : {}) };
   }
 
   /// Everything on one worker's page, for a window of days ending at
@@ -6405,6 +6525,7 @@ export class OrgService {
     history: RunPast[];
     shifts: ShiftPast[];
     older: boolean;
+    withheld?: string[];
   }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
@@ -6413,21 +6534,23 @@ export class OrgService {
     const days = opts.days != null && Number.isFinite(opts.days) ? Math.min(60, Math.max(1, Math.floor(opts.days))) : 14;
     const from = to - days * 86_400_000;
     const inWindow = (at: number) => at >= from && at < to;
+    const hidden = this.reposHiddenInRun(caller, w.id);
+    const kept = hidden.length > 0;
 
     const allAsks = this.visibleAsks(caller, w.id);
     const asks = allAsks
       .filter((a) => inWindow(a.at))
       .sort((a, b) => b.at - a.at)
       .slice(0, CAP);
-    const delivered = this.workItems([w], from, CAP, to);
+    const delivered = this.workItems([w], from, CAP, to, this.hiddenByWorker(caller, [w]));
     const allQuestions = this.workerQuestions(w);
-    const questions = allQuestions.filter((q) => inWindow(q.at)).slice(0, CAP);
+    const questions = kept ? [] : allQuestions.filter((q) => inWindow(q.at)).slice(0, CAP);
     const ended = this.endedRuns(w.id);
     const history = ended
       .filter((r) => inWindow(r.createdAt))
       .slice(0, CAP)
-      .map((r) => this.runPast(r));
-    const allShifts = this.shiftsOf(w.id);
+      .map((r) => this.runPast(r, kept));
+    const allShifts = this.shiftsOf(w.id, kept);
     const shifts = allShifts.filter((s) => inWindow(s.at)).slice(0, CAP);
     const older =
       allShifts.some((s) => s.at < from) ||
@@ -6435,7 +6558,7 @@ export class OrgService {
       this.deps.workers.journalFor(w.id).some((e) => e.kind === 'completed' && e.at < from) ||
       allQuestions.some((q) => q.at < from) ||
       ended.some((r) => r.createdAt < from);
-    return { ok: true, from, to, asks, delivered, questions, history, shifts, older };
+    return { ok: true, from, to, asks, delivered, questions, history, shifts, older, ...(kept ? { withheld: hidden } : {}) };
   }
 
   /// One worker's work as threads, newest first: each question, Run now,
@@ -6493,7 +6616,7 @@ export class OrgService {
     const age = hit ? this.now() - hit.at : Infinity;
     if (hit && (paging ? age < THREAD_REUSE_MS : age < FIRST_PAGE_REUSE_MS && hit.changes === this.changes)) return hit.all;
     const filed = new Map<string, { entryId: string; title: string; rating?: WorkItem['rating'] }>();
-    for (const it of this.workItems([w], 0, 1000)) {
+    for (const it of this.workItems([w], 0, 1000, undefined, this.hiddenByWorker(caller, [w]))) {
       if (it.runId && !filed.has(it.runId)) filed.set(it.runId, { entryId: it.entryId, title: it.title, ...(it.rating ? { rating: it.rating } : {}) });
     }
     const all = buildThreads({
@@ -9291,6 +9414,25 @@ export class OrgService {
     if (patch.avatarUrl && !/^https:\/\/\S{1,500}$/.test(patch.avatarUrl.trim())) return { ok: false, error: 'The picture must be an https:// image link.' };
     if (patch.whoCanBrief !== undefined && !['managers', 'team', 'org'].includes(patch.whoCanBrief)) return { ok: false, error: 'Who can give it tasks: managers, team or org.' };
     const who = patch.whoCanBrief ?? team.whoCanBrief ?? 'managers';
+    // Whoever may give a team tasks reads what it wrote, whatever its
+    // members' repos' audiences say. So opening it to more people is for an
+    // admin, or someone who manages every member that reads a repo with an
+    // audience: one member's manager can't hand out another's code.
+    const widens =
+      (patch.whoCanBrief !== undefined && who !== 'managers' && who !== (team.whoCanBrief ?? 'managers')) ||
+      (patch.audience != null && JSON.stringify(patch.audience) !== JSON.stringify(team.audience ?? null));
+    if (widens) {
+      const roster = this.deps.workers.roster();
+      const nobody: OrgCaller = { name: '', admin: false };
+      const held = team.members
+        .filter((m) => !this.managesOrAdmin(caller, m.workerId))
+        .map((m) => roster.find((w) => w.id === m.workerId))
+        .filter((w): w is Worker => !!w && reposHiddenFrom(this.policy(), nobody, this.repoNamesOf(w)).length > 0);
+      if (held.length) {
+        const names = held.map((w) => w.name).join(', ');
+        return { ok: false, error: `${names} read${held.length === 1 ? 's' : ''} a repo the org keeps to an audience, so only an admin, or someone who manages ${held.length === 1 ? 'it' : 'them'}, can change who gives ${team.name} tasks.` };
+      }
+    }
     const { piecesAskFirst: _was, avatarUrl: _pic, whoCanBrief: _who, audience: _aud, ...rest } = team;
     const audience = patch.audience === undefined ? team.audience : patch.audience ?? undefined;
     const saved = this.deps.teams.save({
@@ -9477,6 +9619,11 @@ export class OrgService {
 
   private summarizeTask(task: TeamTask, caller: OrgCaller, roster: readonly Worker[]): TeamTaskSummary {
     const names = new Map(roster.map((w) => [w.id, w.name]));
+    // What the team wrote can quote what its members read: someone the org
+    // keeps one of those repos from sees the task, its stages, who is on
+    // them and what it cost, not its plan, questions, pack or comments.
+    const hidden = this.reposHiddenInTeam(caller, this.deps.teams?.list().teams.find((t) => t.id === task.teamId), task);
+    const kept = hidden.length > 0;
     const waitingOnYou =
       this.askedForTask(task, caller) &&
       (task.status === 'questions' || task.status === 'proposed' || (task.status === 'waiting' && task.waiting?.reason !== 'away'));
@@ -9495,6 +9642,7 @@ export class OrgService {
       ...(task.kind ? { kind: task.kind } : {}),
       ...(task.answered ? { answered: true } : {}),
       id: task.id,
+      ...(kept ? { withheld: hidden } : {}),
       teamId: task.teamId,
       teamName: task.teamName,
       title: task.title ?? task.brief.slice(0, 80),
@@ -9502,9 +9650,9 @@ export class OrgService {
       ...(task.requestedBy ? { requestedBy: task.requestedBy.name } : {}),
       ...(needs ? { needs } : {}),
       waitingOnYou,
-      ...(task.status === 'questions' && task.questions ? { questions: task.questions } : {}),
-      ...(task.planNote ? { planNote: task.planNote } : {}),
-      ...(task.waiting ? { waitingMessage: task.waiting.message } : {}),
+      ...(task.status === 'questions' && task.questions && !kept ? { questions: task.questions } : {}),
+      ...(task.planNote && !kept ? { planNote: task.planNote } : {}),
+      ...(task.waiting && !kept ? { waitingMessage: task.waiting.message } : {}),
       spentUSD: task.spentUSD,
       budgetUSD: task.budgetUSD,
       stages: task.stages.map((stage, i) => ({
@@ -9515,7 +9663,7 @@ export class OrgService {
           ? (stage.assignments ?? []).map((a) => names.get(a.workerId) ?? 'a member')
           : ['the coordinator'],
       })),
-      ...(task.pack?.summary ? { packSummary: task.pack.summary } : {}),
+      ...(task.pack?.summary && !kept ? { packSummary: task.pack.summary } : {}),
       ...(task.code
         ? {
             code: {
@@ -9528,7 +9676,7 @@ export class OrgService {
             },
           }
         : {}),
-      ...(task.comments?.length ? { comments: task.comments } : {}),
+      ...(task.comments?.length && !kept ? { comments: task.comments } : {}),
       createdAt: task.createdAt,
       ...(task.finishedAt ? { finishedAt: task.finishedAt } : {}),
       updatedAt: task.updatedAt,
@@ -9560,7 +9708,7 @@ export class OrgService {
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 30)
       .map((t) => this.taskDetail(t, caller, roster, runsById, waiting));
-    const members = this.teamMembers(team, all.tasks, roster, runs);
+    const members = this.teamMembers(team, all.tasks, roster, runs, this.reposHiddenInTeam(caller, team).length > 0);
     const first = tasks.find((t) => t.waitingOnYou || t.piecesNeedYou > 0) ?? tasks.find((t) => t.status === 'running' || t.status === 'planning');
     const shortName = this.teamShortNames().get(team.id);
     return {
@@ -9606,7 +9754,7 @@ export class OrgService {
 
   /// A team's members and what each is doing for it now: its piece in a
   /// live task's current stage. The team page and a task page share it.
-  private teamMembers(team: Team, tasks: readonly TeamTask[], roster: readonly Worker[], runs: FlowRun[]): TeamMemberRow[] {
+  private teamMembers(team: Team, tasks: readonly TeamTask[], roster: readonly Worker[], runs: FlowRun[], kept = false): TeamMemberRow[] {
     const live = tasks.filter((t) => t.teamId === team.id && !['done', 'cancelled', 'failed'].includes(t.status));
     return team.members.map((m) => {
       const w = roster.find((x) => x.id === m.workerId);
@@ -9619,22 +9767,23 @@ export class OrgService {
         role: m.role,
         state: w ? workerState(w, runs) : ('idle' as WorkerState),
         ...(w?.avatarUrl ? { avatarUrl: w.avatarUrl } : {}),
-        ...(piece ? { doing: `${piece.t.stages[piece.t.stageIndex].title}: ${piece.a.ask.split(/(?<=[.!?])\s/)[0].slice(0, 140)}` } : {}),
+        ...(piece && !kept ? { doing: `${piece.t.stages[piece.t.stageIndex].title}: ${piece.a.ask.split(/(?<=[.!?])\s/)[0].slice(0, 140)}` } : {}),
       };
     });
   }
 
   private taskDetail(task: TeamTask, caller: OrgCaller, roster: readonly Worker[], runsById: Map<string, FlowRun>, waiting: WaitingItem[]): TeamTaskDetail {
     const summary = this.summarizeTask(task, caller, roster);
+    const kept = !!summary.withheld;
     const stages = task.stages.map((s, i) => ({
       title: s.title,
       label: TEAM_STAGE_LABEL[s.kind as TeamStageKind] ?? s.kind,
       status: s.status,
-      ...(s.ask ? { ask: s.ask } : {}),
+      ...(s.ask && !kept ? { ask: s.ask } : {}),
       ...(s.file ? { file: s.file } : {}),
       ...(s.startedAt ? { startedAt: s.startedAt } : {}),
       ...(s.finishedAt ? { finishedAt: s.finishedAt } : {}),
-      ...(s.error ? { error: s.error } : {}),
+      ...(s.error && !kept ? { error: s.error } : {}),
       current: i === task.stageIndex,
       ...(s.fromRoom ? { fromRoom: true } : {}),
       pieces: (s.assignments ?? []).map((a) => {
@@ -9646,14 +9795,14 @@ export class OrgService {
         return {
           workerId: a.workerId,
           workerName: a.workerName,
-          ask: a.ask,
+          ask: kept ? '' : a.ask,
           status: a.status,
           ...(a.runId ? { runId: a.runId } : {}),
           ...(idx >= 0 ? { step: { index: idx + 1, total: steps.length, name: steps[idx].id } } : {}),
           ...(run?.createdAt ? { startedAt: run.createdAt } : {}),
           ...(run?.costUSD ? { costUSD: run.costUSD } : {}),
           ...(a.file ? { file: a.file } : {}),
-          ...(a.error ? { error: a.error } : {}),
+          ...(a.error && !kept ? { error: a.error } : {}),
           ...(wait ? { waiting: wait } : {}),
         };
       }),
@@ -9678,7 +9827,7 @@ export class OrgService {
                   ? `${names(busy)} ${busy.length === 1 ? 'is' : 'are'} on stage ${task.stageIndex + 1} of ${stages.length}, ${cur.label.toLowerCase()}, of "${summary.title}".`
                   : `The coordinator is on stage ${task.stageIndex + 1} of ${stages.length}, ${cur.label.toLowerCase()}, of "${summary.title}".`
                 : task.status === 'waiting'
-                  ? task.waiting?.message ?? `${task.teamName} is waiting.`
+                  ? (kept ? undefined : task.waiting?.message) ?? `${task.teamName} is waiting.`
                   : `"${summary.title}" is ${task.status}.`;
     return {
       ...summary,
@@ -9686,14 +9835,14 @@ export class OrgService {
       brief: task.brief,
       createdAt: task.createdAt,
       ...(task.finishedAt ? { finishedAt: task.finishedAt } : {}),
-      ...(task.deliverables?.length ? { deliverables: task.deliverables } : {}),
-      ...(task.answers?.length ? { answers: task.answers } : {}),
-      ...(task.error ? { error: task.error } : {}),
+      ...(task.deliverables?.length && !kept ? { deliverables: task.deliverables } : {}),
+      ...(task.answers?.length && !kept ? { answers: task.answers } : {}),
+      ...(task.error && !kept ? { error: task.error } : {}),
       files: task.files.map((f) => ({ name: f.name, author: f.author, at: f.at })),
       ...(task.pack
         ? {
             pack: {
-              summary: task.pack.summary,
+              summary: kept ? '' : task.pack.summary,
               files: task.pack.files,
               ...(task.pack.version ? { version: task.pack.version } : {}),
               ...(task.pack.updatedAt ? { updatedAt: task.pack.updatedAt } : {}),
@@ -9701,7 +9850,7 @@ export class OrgService {
             },
           }
         : {}),
-      ...(task.room?.messages.length || task.room?.busy
+      ...(!kept && (task.room?.messages.length || task.room?.busy)
         ? {
             room: {
               messages: task.room.messages.map((m) => ({
@@ -9737,6 +9886,8 @@ export class OrgService {
     if (!teams?.readFile) return { ok: false, error: 'Team files are not available here.' };
     const task = teams.list().tasks.find((t) => t.id === taskId);
     if (!task || !this.teams(caller, { disbanded: true }).some((t) => t.id === task.teamId)) return { ok: false, error: 'No team task with that id.' };
+    const keptWhy = this.teamFilesKept(caller, teams.list().teams.find((t) => t.id === task.teamId), task);
+    if (keptWhy) return { ok: false, error: keptWhy };
     const res = teams.readFile(taskId, name);
     return res.ok ? { ok: true, name, body: res.body.slice(0, 200_000) } : res;
   }
@@ -9788,7 +9939,7 @@ export class OrgService {
     const runsById = new Map(runs.map((r) => [r.id, r]));
     return {
       ok: true,
-      team: { id: team.id, name: team.name, ...(team.purpose ? { purpose: team.purpose } : {}), members: this.teamMembers(team, all.tasks, roster, runs) },
+      team: { id: team.id, name: team.name, ...(team.purpose ? { purpose: team.purpose } : {}), members: this.teamMembers(team, all.tasks, roster, runs, this.reposHiddenInTeam(caller, team).length > 0) },
       task: this.taskDetail(task, caller, roster, runsById, this.listWaiting(caller)),
     };
   }
@@ -9934,6 +10085,9 @@ export class OrgService {
     if (!this.deps.teams) return { ok: false, error: 'Teams are not running on this server.' };
     const found = this.visibleTask(caller, taskId);
     if (!found) return { ok: false, error: 'No team task with that id.' };
+    // Keeping or saving a file copies its text out: the same rule as reading it.
+    const keptWhy = this.teamFilesKept(caller, found.team, found.task);
+    if (keptWhy) return { ok: false, error: keptWhy };
     const wanted = this.wantedNames(names);
     if (!wanted.length) return { ok: false, error: 'Say which files to keep.' };
     const missing = wanted.filter((n) => !found.task.folder || !readInFolder(found.task.folder, n));
@@ -9948,6 +10102,9 @@ export class OrgService {
     if (!this.deps.teams) return { ok: false, error: 'Teams are not running on this server.' };
     const found = this.visibleTask(caller, taskId);
     if (!found) return { ok: false, error: 'No team task with that id.' };
+    // Keeping or saving a file copies its text out: the same rule as reading it.
+    const keptWhy = this.teamFilesKept(caller, found.team, found.task);
+    if (keptWhy) return { ok: false, error: keptWhy };
     const wanted = this.wantedNames(names);
     if (!wanted.length) return { ok: false, error: 'Say which files to save.' };
     const { task, team } = found;
@@ -10046,6 +10203,8 @@ export class OrgService {
     const found = this.visibleTask(caller, taskId);
     if (!found) return { ok: false, error: 'No team task with that id.' };
     const { task } = found;
+    const keptWhy = this.teamFilesKept(caller, found.team, task);
+    if (keptWhy) return { ok: false, error: keptWhy };
     const entries: ZipEntry[] = [];
     let bytes = 0;
     for (const f of task.folder ? listFolder(task.folder) : []) {
@@ -10272,7 +10431,11 @@ export class OrgService {
   /// What a team knows, whole, for whoever can see the team.
   teamKnowledge(caller: OrgCaller, teamId: string): Result<{ body: string; updatedAt?: number }> {
     if (!this.deps.teams || !this.teams(caller).some((t) => t.id === teamId)) return { ok: false, error: 'No team by that name that you can see.' };
-    const k = this.deps.teams.list().teams.find((t) => t.id === teamId)?.knowledge;
+    const team = this.deps.teams.list().teams.find((t) => t.id === teamId);
+    // What a team knows is what its members read, written down.
+    const keptWhy = this.teamFilesKept(caller, team);
+    if (keptWhy) return { ok: false, error: keptWhy };
+    const k = team?.knowledge;
     if (!k?.body) return { ok: false, error: 'This team hasn’t learned anything yet.' };
     return { ok: true, body: k.body, ...(k.updatedAt ? { updatedAt: k.updatedAt } : {}) };
   }

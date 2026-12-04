@@ -22,7 +22,7 @@ import { healthyBackendsNow } from '../backendsNow';
 import { poolLimitsHere, type PoolLimits } from '../flows/pools';
 import { STARTER_ROLES, asCatalogRole, starterRole, type StarterRole } from '../../shared/org/starterRoles';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { isAdmin, parseOrgPolicy, type Audience, type BedrockGuardrail, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
+import { guardrailSkipped, isAdmin, parseOrgPolicy, type Audience, type BedrockGuardrail, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
 import { isSlackUserId } from '../../shared/flows/worker';
 import { PREMIUM_MODELS, friendlyModelLabel, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
@@ -234,6 +234,9 @@ export interface EditableRules {
   slackCodeLines: number;
   externalSlackChannels: boolean;
   bedrockGuardrail: BedrockGuardrail | null;
+  /// Read only: why the guardrail above applies to no Claude call on this
+  /// server as it is set up, or null when it does (or none is set).
+  bedrockGuardrailSkipped: string | null;
   providerModels: Record<string, string>;
   /// Read only, for the Model ids page: the Claude models overcli offers, and
   /// which provider this server's environment sends them to.
@@ -803,6 +806,7 @@ export class AccessService {
         slackCodeLines: p.slackCodeLines,
         externalSlackChannels: p.externalSlackChannels,
         bedrockGuardrail: p.bedrockGuardrail ?? null,
+        bedrockGuardrailSkipped: guardrailSkipped(process.env, !!p.bedrockGuardrail),
         providerModels: p.providerModels ?? {},
         claudeModels: [...PREMIUM_MODELS.claude],
         modelProvider: modelProvider(),
