@@ -107,7 +107,7 @@ describe('/worker', () => {
       undefined,
       {
         fetchImpl: (async (url: string, init: RequestInit) => {
-          if (url.startsWith('https://hooks.slack.com')) replies.push(JSON.parse(String(init.body)).text);
+          if (new URL(url).host === 'hooks.slack.com') replies.push(JSON.parse(String(init.body)).text);
           return new Response(JSON.stringify(url.endsWith('chat.postMessage') ? { ok: false, error: 'not_in_channel' } : { ok: true }));
         }) as never,
       },
