@@ -56,7 +56,7 @@ import {
   type OrgRole, inAudience, isEmptyAudience, reposHiddenFrom, type Audience } from '../../shared/org/policy';
 import { isEphemeralWorker, sensitiveToolsHeld } from '../../shared/org/ephemeral';
 import { movedOnFrom, stalledRuns } from '../../shared/org/insights';
-import { answerArtifact, buildThreads, hasStalledRun, nowLine, summarize, type WorkThread } from './workThreads';
+import { answerArtifact, buildThreads, hasStalledRun, nowLine, summarize, withheldThread, type WorkThread } from './workThreads';
 import { LANDED_ARTIFACT, pullRequestsIn, pullRequestsOpened, type LandedPullRequest } from './landBranches';
 import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools';
 import { stepsARunGrantCovers } from '../flows/stepEffect';
@@ -945,6 +945,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     /// Runs' costs and when they finished, in [fromMs, toMs). Absent: no
     /// spend-by-day chart.
     runCostsBetween?(fromMs: number, toMs: number): DatedRunCost[];
+    /// `runCostsBetween` for several ranges from one read of the run log.
+    /// Absent: each range is read on its own.
+    runCostsIn?(ranges: ReadonlyArray<readonly [number, number]>): DatedRunCost[][];
     /// One worker's spend in [fromMs, toMs), run by run and turn by turn
     /// (`runSummaryLog.workerSpendItems`). Absent: no itemised spend.
     spendItems?(workerId: UUID, fromMs: number, toMs?: number): WorkerSpendItem[];
@@ -1590,6 +1593,9 @@ export interface RunReport {
   answer?: { name: string; text: string; clipped?: true; chars?: number };
   /// Set when an ended run pushed nothing.
   pushed?: string;
+  /// Set when what the run wrote is kept from the caller: the worker reads
+  /// a repo the org's rules don't let them see. `artifacts` is then empty.
+  withheld?: string;
   /// A run that added to a pushed branch, and what it was told about it.
   continued?: { branch: string; toldOfConflicts: boolean; toldDefaultBranchMerged: boolean; toldWhyBuildFailed: boolean };
 }
@@ -2345,6 +2351,26 @@ export class OrgService {
         return { ok: false, error: `${w.name} reads ${hidden.length === 1 ? 'the repo' : 'the repos'} ${hidden.join(', ')}, which the org's rules keep from you. ${managerFor(this.deps.workers.roster(), w.id)?.name ?? 'Its manager'} or an admin can ask it, or give you access.` };
       }
     }
+    // A Slack listen trigger asks for whoever wrote the message it heard: the
+    // trigger's own rights would hand them the repo's code in the reply.
+    if (via === 'trigger' && about?.slackUserId) {
+      const author: OrgCaller = { slackUserId: about.slackUserId, name: 'the person it heard', admin: false };
+      const hidden = canManage(this.policy(), this.deps.workers.roster(), w.id, author) ? [] : reposHiddenFrom(this.policy(), author, this.repoNamesOf(w));
+      if (hidden.length) {
+        this.record({ ...caller, via }, `Refused a Slack message to ${w.name} through ${caller.name}: it reads ${hidden.join(', ')}, which its author may not see.`);
+        return { ok: false, error: `${w.name} reads ${hidden.length === 1 ? 'the repo' : 'the repos'} ${hidden.join(', ')}, which the org's rules keep from the person who asked.` };
+      }
+    }
+    // A Slack message with no author to check (`about` comes only from a
+    // Slack trigger): nobody to answer for, so it's taken as someone the
+    // org's rules name nowhere. Only a worker with a kept repo is affected.
+    if (via === 'trigger' && about && !about.slackUserId) {
+      const hidden = reposHiddenFrom(this.policy(), { name: '', admin: false }, this.repoNamesOf(w));
+      if (hidden.length) {
+        this.record({ ...caller, via }, `Refused a Slack message to ${w.name} through ${caller.name}: it reads ${hidden.join(', ')}, and who wrote the message isn't known.`);
+        return { ok: false, error: `${w.name} reads ${hidden.length === 1 ? 'the repo' : 'the repos'} ${hidden.join(', ')}, which the org's rules keep from some people, and who wrote this message isn't known. Its manager or an admin can ask it directly.` };
+      }
+    }
     // Someone using a worker that isn't theirs, on its manager's budget. A
     // trigger or a process stage was set up by someone who could.
     const use = !manages && via !== 'trigger' && !proposal ? this.useOfWorker(w, caller) : null;
@@ -2467,11 +2493,15 @@ export class OrgService {
     const ids = new Set(opts.workerId ? [opts.workerId] : shown.map((w) => w.id));
     const { asks, teamRuns } = this.spendTrace();
     const trace = runTracer(asks, teamRuns);
-    const rows = read(win.fromMs, win.toMs).filter((r) => ids.has(r.workerId));
+    // The range and the same number of days before it, from one read of the
+    // run log where the server offers it; each range charged as on its own.
+    const span = win.toMs - win.fromMs;
+    const ranges = [[win.fromMs, win.toMs], [win.fromMs - span, win.fromMs]] as const;
+    const [inRange, earlier] = this.deps.workers.runCostsIn?.(ranges) ?? ranges.map(([f, t]) => read(f, t));
+    const rows = inRange.filter((r) => ids.has(r.workerId));
     const days = spendByDay(rows, opts.from, opts.to, opts.tzOffsetMin, (r) => trace(r).source);
     const split = spendBreakdown(rows, trace);
-    const span = win.toMs - win.fromMs;
-    const before = read(win.fromMs - span, win.fromMs).filter((r) => ids.has(r.workerId));
+    const before = earlier.filter((r) => ids.has(r.workerId));
     const ymdOf = (ms: number) => new Date(ms - opts.tzOffsetMin * 60_000).toISOString().slice(0, 10);
     const bySource: Partial<Record<SpendSource, number>> = {};
     for (const d of days) for (const x of d.bySource) bySource[x.source] = (bySource[x.source] ?? 0) + x.costUSD;
@@ -5559,7 +5589,9 @@ export class OrgService {
     return {
       ok: true,
       run: { id: r.id, title: flowRunTitle(r), workerId: r.workerId, ...(r.workerName ? { workerName: r.workerName } : {}), state, step: { index: i + 1, total: steps.length, name: steps[i]?.id ?? '' }, startedAt: r.createdAt, ...(r.costUSD ? { costUSD: r.costUSD } : {}), youManage, ...(youManage && failed ? { error: failed } : {}) },
-      activity: this.deps.runActivity?.(runId, after) ?? [],
+      // Where it is, for anyone who sees the worker; what it read and said,
+      // only for those who may see its repos.
+      activity: this.reposHiddenInRun(caller, r.workerId).length ? [] : this.deps.runActivity?.(runId, after) ?? [],
     };
   }
 
@@ -5604,11 +5636,14 @@ export class OrgService {
   runSteps(caller: OrgCaller, runId: UUID): Result<{ steps: Array<{ id: string; output?: string; body?: string; startedAt?: number; endedAt?: number; outcome?: string; costUSD?: number; error?: string; activity: Array<{ at: number; kind: string; text: string }> }> }> {
     const r = this.deps.runs.getRun(runId);
     if (!r?.workerId || !canSee(this.policy(), this.deps.workers.roster(), r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
-    const activity = this.deps.runActivity?.(runId, 0) ?? [];
+    // Each step's timing and outcome for anyone who sees the worker; what it
+    // wrote and did only for those who may see its repos.
+    const hidden = this.reposHiddenInRun(caller, r.workerId).length > 0;
+    const activity = hidden ? [] : this.deps.runActivity?.(runId, 0) ?? [];
     const steps = r.flowSnapshot.steps.map((s) => {
       const tries = r.attempts.filter((a) => a.stepId === s.id);
       const last = tries[tries.length - 1];
-      const body = (last?.artifact?.body ?? (s.output ? r.artifacts?.[s.output]?.body : undefined))?.slice(0, 20_000);
+      const body = hidden ? undefined : (last?.artifact?.body ?? (s.output ? r.artifacts?.[s.output]?.body : undefined))?.slice(0, 20_000);
       const from = tries[0]?.startedAt;
       const to = last?.endedAt ?? this.now();
       return {
@@ -5671,7 +5706,8 @@ export class OrgService {
         ...(past?.error ? { error: past.error } : {}),
         ...(OrgService.runPause(r) ? { pause: OrgService.runPause(r) } : {}),
       },
-      thread: this.threadsFor(caller, w, false).find((t) => t.runs.some((x) => x.runId === r.id) || (t.followUps ?? []).some((f) => f.runs.some((x) => x.runId === r.id))) ?? null,
+      // The thread carries the answers, which can quote the repo's code.
+      thread: this.reposHiddenInRun(caller, w.id).length ? null : this.threadsFor(caller, w, false).find((t) => t.runs.some((x) => x.runId === r.id) || (t.followUps ?? []).some((f) => f.runs.some((x) => x.runId === r.id))) ?? null,
       waiting: this.listWaiting(caller).filter((x) => x.runId === r.id),
       youManage: canManage(this.policy(), roster, w.id, caller),
       recent: this.endedRuns(w.id)
@@ -5817,8 +5853,11 @@ export class OrgService {
     // as the server's logs are.
     const clean = (t: string) => this.scrubbedForReport(t);
     const ended = r.state.kind === 'done' || r.state.kind === 'aborted';
+    // What it wrote can quote its repos' code: only for those who may see
+    // them. Its state and each step's timing are for anyone who sees the worker.
+    const hidden = this.reposHiddenInRun(caller, r.workerId);
     // Only one the list below doesn't show already (an analysis's answer.md).
-    const found = ended ? this.runAnswer(r) : undefined;
+    const found = ended && !hidden.length ? this.runAnswer(r) : undefined;
     const answer = found && !REPORT_ARTIFACTS.includes(found.name) ? found : undefined;
     const steps = r.flowSnapshot.steps.map((s) => {
       const tries = r.attempts.filter((a) => a.stepId === s.id);
@@ -5833,7 +5872,7 @@ export class OrgService {
       };
     });
     const artifacts: RunReport['artifacts'] = [];
-    for (const name of REPORT_ARTIFACTS) {
+    for (const name of hidden.length ? [] : REPORT_ARTIFACTS) {
       const raw = r.artifacts?.[name]?.body;
       if (raw === undefined) continue;
       const body = clean(raw);
@@ -5857,6 +5896,7 @@ export class OrgService {
       steps,
       artifacts,
       ...(answer ? { answer } : {}),
+      ...(hidden.length ? { withheld: `What this run wrote comes from ${hidden.join(', ')}, which the org's rules keep from you.` } : {}),
       // Only a run that worked in a repo had anything to push.
       ...(ended && pushed === undefined && (r.worktreePath || r.workspaceWorktrees?.length || r.flowId.startsWith('org-pr-')) ? { pushed: 'Nothing was pushed: this run has no pull-requests.md.' } : {}),
       ...(r.continues
@@ -5960,6 +6000,15 @@ export class OrgService {
     return { ok: true, people, groups };
   }
 
+  /// The repos a run's worker reads that `caller` may not see. Their code can
+  /// be in the run's steps, files, activity and answers, so those are kept
+  /// from them; its manager and the admins see everything.
+  private reposHiddenInRun(caller: OrgCaller, workerId: string): string[] {
+    const roster = this.deps.workers.roster();
+    const w = roster.find((x) => x.id === workerId);
+    return w && !canManage(this.policy(), roster, w.id, caller) ? reposHiddenFrom(this.policy(), caller, this.repoNamesOf(w)) : [];
+  }
+
   /// What a run has changed so far, repo by repo, for whoever can see its
   /// worker: before it pushes, so a Continue is made with the diff in view.
   async runChanges(caller: OrgCaller, runId: UUID, diff = false): Promise<Result<RunChanges>> {
@@ -6012,6 +6061,8 @@ export class OrgService {
   runFile(caller: OrgCaller, runId: UUID, name: string): Result<{ name: string; data: Buffer }> {
     const r = this.deps.runs.getRun(runId);
     if (!r?.workerId || !canSee(this.policy(), this.deps.workers.roster(), r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
+    const hidden = this.reposHiddenInRun(caller, r.workerId);
+    if (hidden.length) return { ok: false, error: `That run's files come from ${hidden.join(', ')}, which the org's rules keep from you.` };
     const f = (this.deps.runDeliverables?.(runId) ?? []).find((x) => x.sourcePath && x.name === name);
     const data = f?.sourcePath ? this.deps.readRunFile?.(f.sourcePath) : null;
     return data ? { ok: true, name, data } : { ok: false, error: 'That file is no longer there.' };
@@ -6396,10 +6447,15 @@ export class OrgService {
     caller: OrgCaller,
     idOrName: string,
     opts: { before?: number; limit?: number } = {},
-  ): Result<{ threads: WorkThread[]; stalledThreads?: WorkThread[]; mayTell?: UUID[]; mayStop?: UUID[]; nextBefore: number | null; total: number; now: ReturnType<typeof nowLine>; waiting: WaitingItem[]; youManage: boolean }> {
+  ): Result<{ threads: WorkThread[]; stalledThreads?: WorkThread[]; mayTell?: UUID[]; mayStop?: UUID[]; nextBefore: number | null; total: number; now: ReturnType<typeof nowLine>; waiting: WaitingItem[]; youManage: boolean; withheld?: string[] }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     const all = this.threadsFor(caller, w, opts.before != null);
+    // The threads carry the worker's answers, which can quote its repos'
+    // code: someone the org keeps those repos from sees when each ran and
+    // where it stands, not what it said. Copies, as the build is reused.
+    const hidden = this.reposHiddenInRun(caller, w.id);
+    const seen = (t: WorkThread) => (hidden.length ? withheldThread(t, w.name) : t);
     const limit = Number.isFinite(opts.limit) ? Math.min(1000, Math.max(1, Math.floor(opts.limit!))) : 20;
     const page = opts.before != null && Number.isFinite(opts.before) ? all.filter((t) => t.lastAt < opts.before!) : all;
     const threads = page.slice(0, limit);
@@ -6413,15 +6469,16 @@ export class OrgService {
     const mayTell = going.filter((r) => !OrgService.onLastStep(r)).map((r) => r.id);
     return {
       ok: true,
-      threads,
-      ...(stalledThreads.length ? { stalledThreads } : {}),
+      threads: threads.map(seen),
+      ...(stalledThreads.length ? { stalledThreads: stalledThreads.map(seen) } : {}),
       ...(mayTell.length ? { mayTell } : {}),
       ...(mayStop.length ? { mayStop } : {}),
       nextBefore: page.length > limit ? threads[threads.length - 1].lastAt : null,
       total: all.length,
-      now: nowLine(all, w.name, this.now()),
+      now: nowLine(hidden.length ? all.map(seen) : all, w.name, this.now()),
       waiting: this.listWaiting(caller).filter((x) => x.workerId === w.id),
       youManage: canManage(this.policy(), this.deps.workers.roster(), w.id, caller),
+      ...(hidden.length ? { withheld: hidden } : {}),
     };
   }
 

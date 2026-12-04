@@ -1705,4 +1705,24 @@ describe('the MCP servers a Codex run with no allowlist gets', () => {
       mcpMocks.installed = before;
     }
   });
+
+  // A list naming a Claude account connector read as no list, and so as every
+  // org tool, on Codex, which has no way to narrow it again.
+  it('keeps a list that names an account connector to that list', () => {
+    setActiveWorkerUser({ uid: 1001, gid: 1001 });
+    const before = mcpMocks.installed;
+    mcpMocks.installed = { 'remote-tickets': { url: 'https://remote-tickets.acme.example/mcp' }, 'remote-db': { url: 'https://remote-db.acme.example/mcp' } };
+    try {
+      const config = codexMcpConfig({ ...args, mcpAllowlist: ['remote-tickets', 'claude.ai Acme Wiki'] }, env)!;
+      const names = Object.keys(config).filter((k) => !k.endsWith('.enabled')).join(' ');
+      expect(names).toContain('remote-tickets');
+      expect(names).not.toContain('remote-db');
+      expect(names).not.toContain('claude.ai');
+      // Only connectors: nothing of the org's.
+      const only = codexMcpConfig({ ...args, mcpAllowlist: ['claude.ai Acme Wiki'] }, env)!;
+      expect(Object.keys(only).filter((k) => k.includes('remote-'))).toEqual([]);
+    } finally {
+      mcpMocks.installed = before;
+    }
+  });
 });

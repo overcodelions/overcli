@@ -57,6 +57,14 @@ export interface ReportedTurnCost extends TurnCostTag {
 const MAX_BYTES = 4 * 1024 * 1024;
 const KEEP_MS = 366 * 86_400_000;
 
+/// How long an old planning row may follow the previous one and still be
+/// read as the same conversation by repairRunningTotals. Three hours covers
+/// an afternoon of desk back-and-forth with a lunch-length pause. A longer
+/// gap starts a new chain, which at worst leaves that one row at the full
+/// total it already showed; joining two fresh conversations instead would
+/// hide real spend, which is the worse error for a budget.
+const REPAIR_CHAIN_GAP_MS = 3 * 60 * 60 * 1000;
+
 function filePath(): string {
   try {
     return path.join(host().dataDir(), 'turn-costs.jsonl');
@@ -67,24 +75,58 @@ function filePath(): string {
 
 let cache: { file: string; size: number; rows: TurnCost[] } | null = null;
 
-/// The running total last recorded for `sessionId`, or 0 if none is.
-function lastTotalFor(sessionId: string): number {
-  const rows = loadTurnCosts();
+/// The running total last recorded for `sessionId`, or undefined if no row
+/// carries that session.
+function lastTotalFor(rows: TurnCost[], sessionId: string): number | undefined {
   for (let i = rows.length - 1; i >= 0; i--) {
     const r = rows[i];
     if (r.sessionId === sessionId && typeof r.cumulativeUSD === 'number') return r.cumulativeUSD;
   }
-  return 0;
+  return undefined;
+}
+
+/// Where a resumed session most likely stood when no row names it: a
+/// conversation that was already running when this version was installed
+/// left only rows without session ids. Of those, for the same worker,
+/// backend, model and kind, take the largest running total not above this
+/// turn's, the same rule the old-row repair uses, since several conversations
+/// can interleave and the newest row may belong to a smaller one. Rows that
+/// carry some other session id are never used: they belong to a conversation
+/// that is not this one. Undefined when nothing fits.
+function legacyTotalFor(rows: TurnCost[], entry: ReportedTurnCost, at: number): number | undefined {
+  let best: number | undefined;
+  for (const r of rows) {
+    if (r.sessionId || typeof r.cumulativeUSD !== 'number' || r.at > at) continue;
+    if (r.workerId !== entry.workerId || r.backend !== entry.backend || r.model !== entry.model || r.kind !== entry.kind) continue;
+    if (r.cumulativeUSD <= entry.cumulativeUSD && (best === undefined || r.cumulativeUSD > best)) best = r.cumulativeUSD;
+  }
+  return best;
 }
 
 /// Record a turn from its session's running total: charged the step from the
 /// total its resumed session last reached, or the whole total for a fresh
 /// session (or one that started counting again, which reads lower).
+///
+/// A resumed session the log has never seen is charged from the best old row
+/// that fits (legacyTotalFor). With nothing safe to measure from, it is
+/// charged nothing and only its total is kept, so the next turn has a
+/// baseline. Charging the whole total there would bill every earlier turn of
+/// that conversation a second time, once per live session after an upgrade.
 export function appendReportedTurnCost(entry: ReportedTurnCost): void {
   const total = entry.cumulativeUSD;
   if (!(total > 0) || !Number.isFinite(total)) return;
-  const before = entry.resumedFrom ? lastTotalFor(entry.resumedFrom) : 0;
-  const costUSD = total >= before ? total - before : total;
+  const at = entry.at ?? Date.now();
+  let costUSD = total;
+  if (entry.resumedFrom) {
+    const rows = loadTurnCosts();
+    const before = lastTotalFor(rows, entry.resumedFrom);
+    if (before !== undefined) {
+      costUSD = total >= before ? total - before : total;
+    } else {
+      const legacy = legacyTotalFor(rows, entry, at);
+      costUSD = legacy !== undefined ? total - legacy : 0;
+    }
+  }
   const sessionId = entry.sessionId ?? entry.resumedFrom;
   writeRow({
     costUSD,
@@ -92,7 +134,7 @@ export function appendReportedTurnCost(entry: ReportedTurnCost): void {
     model: entry.model,
     kind: entry.kind,
     ...(entry.workerId ? { workerId: entry.workerId } : {}),
-    ...(entry.at !== undefined ? { at: entry.at } : {}),
+    at,
     ...(sessionId ? { sessionId } : {}),
     cumulativeUSD: total,
   });
@@ -119,10 +161,27 @@ function writeRow(entry: Omit<TurnCost, 'id' | 'at'> & { at?: number }): void {
     ...(entry.sessionId ? { sessionId: entry.sessionId } : {}),
     ...(entry.cumulativeUSD !== undefined ? { cumulativeUSD: entry.cumulativeUSD } : {}),
   };
+  const file = filePath();
+  const line = JSON.stringify(row) + '\n';
   try {
-    fs.appendFileSync(filePath(), JSON.stringify(row) + '\n', 'utf-8');
+    fs.appendFileSync(file, line, 'utf-8');
   } catch (err) {
     log('warn', 'flows.turnCosts', 'could not record a turn’s cost', err);
+    return;
+  }
+  // Keep the cache in step with the append, so the next resumed turn does
+  // not parse the whole log again. Only when the file grew by exactly this
+  // line: anything else (another writer, a trim) leaves the size mismatched
+  // and the next read parses it afresh.
+  if (cache && cache.file === file) {
+    try {
+      const size = fs.statSync(file).size;
+      if (size === cache.size + Buffer.byteLength(line, 'utf-8')) {
+        cache = { file, size, rows: cache.rows.concat(row) };
+      }
+    } catch {
+      // unreadable now: the next read finds out
+    }
   }
 }
 
@@ -158,9 +217,17 @@ export function loadTurnCosts(): TurnCost[] {
     return [];
   }
   const repaired = repairRunningTotals(rows);
-  if (size > MAX_BYTES || repaired) {
+  // Past the size limit, rows older than a year go. Rewrite only when that
+  // or the repair actually changed something: a big log that is all recent
+  // would otherwise be rewritten on every read.
+  let trimmed = false;
+  if (size > MAX_BYTES) {
     const since = Date.now() - KEEP_MS;
-    if (size > MAX_BYTES) rows = rows.filter((r) => r.at >= since);
+    const kept = rows.filter((r) => r.at >= since);
+    trimmed = kept.length < rows.length;
+    rows = kept;
+  }
+  if (trimmed || repaired) {
     try {
       // Written beside it and swapped in, so a crash mid-write leaves the
       // old file whole rather than a truncated one. A turn appended since the
@@ -201,26 +268,32 @@ export function loadTurnCosts(): TurnCost[] {
 /// rows, once, to the step each one added.
 ///
 /// Rows carry no session, so the chains are rebuilt: per worker, backend and
-/// model, in time order, a row continues the open chain whose last total is
-/// the largest one not above it (several conversations can interleave), or
-/// starts a new chain. Every repaired row keeps its total as `cumulativeUSD`,
-/// which is also what marks it done, so this runs once. Mutates `rows`;
-/// true when it changed any.
+/// model (and session, should a row have one), in time order, a row continues
+/// the open chain whose last total is the largest one not above it (several
+/// conversations can interleave), or starts a new chain. Every repaired row
+/// keeps its total as `cumulativeUSD`, which is also what marks it done, so
+/// this runs once. Mutates `rows`; true when it changed any.
+///
+/// A chain only continues within REPAIR_CHAIN_GAP_MS of its last row. Without
+/// that, two separate fresh conversations hours apart ($0.30, then $0.35)
+/// read as one ($0.30, then 5¢) and real spend vanishes. See the constant for
+/// why that window.
 export function repairRunningTotals(rows: TurnCost[]): boolean {
-  const chains = new Map<string, number[]>();
+  const chains = new Map<string, Array<{ total: number; at: number }>>();
   let changed = false;
   for (const r of [...rows].sort((a, b) => a.at - b.at)) {
     if (r.kind !== 'planning' || !r.workerId || r.cumulativeUSD !== undefined) continue;
-    const key = `${r.workerId}\u0000${r.backend}\u0000${r.model}`;
-    const open = chains.get(key) ?? [];
+    const key = `${r.workerId}\u0000${r.backend}\u0000${r.model}\u0000${r.sessionId ?? ''}`;
+    // Chains gone quiet for longer than the window are closed.
+    const open = (chains.get(key) ?? []).filter((c) => r.at - c.at <= REPAIR_CHAIN_GAP_MS);
     let best = -1;
-    for (let i = 0; i < open.length; i++) if (open[i] <= r.costUSD && (best < 0 || open[i] > open[best])) best = i;
+    for (let i = 0; i < open.length; i++) if (open[i].total <= r.costUSD && (best < 0 || open[i].total > open[best].total)) best = i;
     const total = r.costUSD;
     if (best >= 0) {
-      r.costUSD = total - open[best];
-      open[best] = total;
+      r.costUSD = total - open[best].total;
+      open[best] = { total, at: r.at };
     } else {
-      open.push(total);
+      open.push({ total, at: r.at });
     }
     r.cumulativeUSD = total;
     chains.set(key, open);

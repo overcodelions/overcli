@@ -24,8 +24,10 @@ export function isMissingScope(error: string): boolean {
   return /\bmissing_scope\b/.test(error);
 }
 
-/// Methods that put something in front of people in a channel.
-const POSTS = new Set(['chat.postMessage', 'chat.postEphemeral', 'chat.scheduleMessage', 'files.completeUploadExternal']);
+/// Methods that put something in front of people in a channel. An edit counts:
+/// a worker's answer is written into the card it posted earlier (chat.update),
+/// and the channel may have been shared since that card went up.
+const POSTS = new Set(['chat.postMessage', 'chat.postEphemeral', 'chat.scheduleMessage', 'chat.meMessage', 'chat.update', 'files.completeUploadExternal']);
 
 /// Whether a channel is shared with another organisation (Slack Connect),
 /// and whether overgo may post there anyway (`OrgPolicy.externalSlackChannels`).
@@ -59,7 +61,8 @@ async function refusedPost(method: string, token: string, body: Record<string, u
 /// Answers are kept a while: a channel is rarely shared or unshared, and a
 /// lookup on every post would double the calls. Without the scope to look
 /// (channels:read and its kin) it can't tell, and says so once rather than
-/// stopping every post. A lookup that fails another way (a rate limit, a
+/// stopping every post; that answer is kept like any other, so a post doesn't
+/// pay for a lookup bound to fail. A lookup that fails another way (a rate limit, a
 /// blip) is tried once more, then falls back on the last answer for that
 /// channel however old: a worker's reply isn't dropped because Slack was
 /// busy. Only a channel never looked up, with Slack failing twice, is refused.
@@ -76,6 +79,10 @@ export function slackConnectCheck(log: (message: string) => void, ttlMs = 10 * 6
       if (isMissingScope(res.error)) {
         if (!warned) log('Slack Connect channels can\'t be told apart: the app needs channels:read, groups:read, im:read and mpim:read. Workers may post in shared channels until it has them.');
         warned = true;
+        /// Kept for the TTL like a real answer: a scope is added by reinstalling
+        /// the app, so asking again before then would only fail again.
+        known.set(channel, { external: false, at: now() });
+        if (known.size > 2000) known.delete(known.keys().next().value!);
         return false;
       }
       if (hit) return hit.external;

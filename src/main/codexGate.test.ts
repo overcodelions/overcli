@@ -3,7 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { CODEX_GATE_MARKER, codexGateInstalled, codexGateVerdict, codexHookCalls, opensInteractiveInput, patchTargets } from './codexGate';
+import { CODEX_GATE_MARKER, codexGateInstalled, codexGateVerdict, codexHookCalls, opensInteractiveInput, patchTargets, runsOrgAdmin } from './codexGate';
 // namesGuardedPath is exercised through codexGateVerdict, the way the runner uses it.
 
 const dirs: string[] = [];
@@ -201,6 +201,135 @@ describe('opensInteractiveInput', () => {
     expect(opensInteractiveInput("bash -c 'read -t 5 -n 1 key; echo $key'")).toBe(false);
     expect(opensInteractiveInput("bash -c 'read; $REPLY'")).toBe(true);
   });
+
+  // RRW-perf-gate-scan-quadratic: each `read` followed the rest of its
+  // script, so a line of such scripts took ~2 s per 330 KB; awk's print
+  // pattern and sed's `s///e` pattern searched forward from every match.
+  it('looks through many long scripts in one line at once', () => {
+    const reads = Array(20).fill(`bash -c 'read ${'read '.repeat(3200)}'`).join('; ');
+    const awks = Array(20).fill(`awk '${'print x '.repeat(2000)}'`).join('; ');
+    const seds = Array(20).fill(`sed '${Array.from({ length: 4000 }, (_, i) => 's' + String.fromCharCode(0x100 + i)).join('')}'`).join('; ');
+    const started = Date.now();
+    expect(opensInteractiveInput(reads)).toBe(false);
+    expect(opensInteractiveInput(awks)).toBe(false);
+    expect(opensInteractiveInput(seds)).toBe(false);
+    expect(opensInteractiveInput('a;'.repeat(100_000))).toBe(false);
+    expect(Date.now() - started).toBeLessThan(1000);
+    // Still found, read the new way.
+    expect(opensInteractiveInput("awk '{ print $0 | \"sh\" }'")).toBe(true);
+    expect(opensInteractiveInput("awk '{ print $0 } END { print \"x\" }'")).toBe(false);
+    expect(opensInteractiveInput("sed 's/x/y/e'")).toBe(true);
+    expect(opensInteractiveInput("sed 's|a|b|ge'")).toBe(true);
+    expect(opensInteractiveInput("sed 's/e/f/g'")).toBe(false);
+    expect(opensInteractiveInput("bash -c 'read a b; $b'")).toBe(true);
+  });
+});
+
+// RRW-codex-stdin-executor: a shell or interpreter left to read its program
+// from its input, however it's reached, is refused in every mode; one whose
+// input is a file the line names is not.
+describe('programs that read their program from input', () => {
+  const bypass = { permissionMode: 'bypassPermissions' as const, cwd: '/w' };
+  const verdict = (command: string) => codexGateVerdict({ toolName: 'Bash', input: { command } }, bypass);
+
+  it('refuses them behind -c, eval, xargs, find, busybox and options that take a value', () => {
+    for (const command of [
+      'bash -c bash', "sh -c 'cat | python3'", 'eval python3', 'eval "bash -i"', 'busybox sh',
+      'ls | xargs sh', 'git ls-files | xargs -o bash', 'xargs -a list.txt bash', 'find . -maxdepth 0 -exec bash \\;',
+      'bash +e', 'bash -o vi', 'bash --rcfile acme.rc', 'python3 -W ignore', 'python3 -m code', 'node -r fs', 'deno repl', 'php -d x=1', 'php -a',
+      'bash <&0', 'bash < /dev/pts/0', 'bash < $TTY', 'bash -i < script.sh',
+    ]) expect(verdict(command), command).toBe('deny');
+  });
+
+  it('lets them run a program of their own, or one read from a file', () => {
+    for (const command of [
+      'bash < script.sh', 'psql -h db acme < schema.sql', 'python3 < job.py', "bash <<'EOF'\necho hi\nEOF",
+      'python3 -m pytest -q', 'node -r ts-node/register app.ts', 'deno run main.ts', 'bash -o pipefail build.sh',
+      "find . -name '*.ts' -exec grep -l foo {} +", "find . -exec sh -c 'wc -l \"$1\"' _ {} \\;", "ls | xargs sh -c 'echo $0'",
+    ]) expect(verdict(command), command).toBe('allow');
+  });
+});
+
+// RRW-codex-gate-rg-false-refusal: xargs into a program that only reads runs
+// nothing typed, so it's allowed when its list can't be typed: a pipe from a
+// command that passes nothing typed on, or a file.
+describe('xargs into a reader', () => {
+  it('allows it, and still refuses xargs into a shell, interpreter or writer', () => {
+    for (const line of [
+      'rg -l foo | xargs grep -n bar', 'rg -l foo | xargs cat', 'rg --files | xargs wc -l', 'grep -rl foo src | xargs head -n 5', 'git ls-files | xargs cat',
+      "find . -name '*.ts' | xargs wc -l", 'xargs -a files.txt cat', 'xargs --arg-file=files.txt wc -l', 'xargs cat < files.txt', 'ls | xargs -I{} cat {}',
+    ]) {
+      expect(opensInteractiveInput(line), line).toBe(false);
+    }
+    for (const line of ['rg -l foo | xargs sh -c', 'rg -l foo | xargs rm', 'rg -l foo | xargs python3', 'rg -l foo | xargs sed -i s/a/b/', 'rg -l foo | xargs sort -o out']) {
+      expect(opensInteractiveInput(line), line).toBe(true);
+    }
+  });
+
+  // RRW-codex-gate-scope-creds-dropped: typed lines become the paths a reader
+  // prints, which the credential guard never sees.
+  it('refuses a reader whose list can be typed', () => {
+    for (const line of [
+      'xargs cat', 'xargs -n1 cat', 'xargs grep -n token', 'cat | xargs head -n 5', 'rg foo | xargs -0 wc -l', 'tee log | xargs cat',
+      'xargs -a /dev/stdin cat', 'xargs -a <(cat) cat', 'grep -el | xargs cat',
+    ]) {
+      expect(opensInteractiveInput(line), line).toBe(true);
+    }
+  });
+});
+
+// RRW-codex-stdin-executor: typed input run through a substitution, or by
+// code that reads descriptor 0 or starts a prompt of its own.
+describe('typed input run through a substitution or by code', () => {
+  it('refuses it', () => {
+    for (const line of [
+      'eval "$(cat)"', 'eval `cat`', 'eval $(head -1)', 'eval "$(tee /dev/null)"', 'sh -c "$(cat)"', 'bash -c "echo $(cat)"', 'source <(cat)', '. <(cat)',
+      'bash <(cat)', 'python3 <(cat)', 'python3 -c "$(cat)"', 'node -e "$(cat)"', '$(cat)', 'env FOO=1 eval "$(cat)"', 'echo $(bash)', 'echo "$(python3)"',
+      "python3 -c 'import os;os.system(open(0).read())'", "python3 -c 'exec(open(0).read())'", "python3 -c 'import os;exec(os.read(0,999))'",
+      "python3 -c 'import code;code.interact()'", "python3 -c 'import pdb; pdb.set_trace()'", "python3 -c 'breakpoint()'", "ruby -e 'binding.irb'",
+      "node -e 'require(\"repl\").start()'", "node -e 'eval(require(\"fs\").readFileSync(\"/dev/tty\",\"utf8\"))'",
+    ]) {
+      expect(opensInteractiveInput(line), line).toBe(true);
+    }
+  });
+
+  it('leaves substitutions and code that take nothing typed alone', () => {
+    for (const line of [
+      'eval "$(ssh-agent -s)"', 'eval "$(direnv hook bash)"', 'eval "$(cat env.sh)"', 'eval "$(cat env.sh | head -1)"', 'source <(kubectl completion bash)',
+      'sh -c "$(curl -fsSL https://example.com/install.sh)"', 'bash -c "echo $(date)"', 'echo "$(date)"', 'echo `date`', 'x=$(git rev-parse HEAD); echo $x',
+      'diff <(sort a.txt) <(sort b.txt)', 'cat <(echo hi)', 'echo $((1+2))', "sh -c 'echo \"$(cat)\"'", "python3 -c 'print(\"$(cat)\")'",
+      "python3 -c 'print(open(\"a.txt\").read())'", "python3 -c 'import os; print(os.getcwd())'", "python3 -c 'import json,sys;print(json.load(sys.stdin))' < a.json",
+      "cat a.py | python3 -c 'exec(open(0).read())'", "node -e 'console.log(require(\"fs\").readFileSync(\"a.txt\",\"utf8\"))'",
+    ]) {
+      expect(opensInteractiveInput(line), line).toBe(false);
+    }
+  });
+});
+
+// A run with no tool for its job made itself a control-plane token instead.
+describe('overcli’s token and org commands', () => {
+  it('are refused wherever they stand as a command, in every mode', () => {
+    for (const line of [
+      'overcli tokens create --name x', 'overcli tokens list', 'overcli tokens create --state-dir /data --name "spare" 2>&1 | head', 'overcli org show',
+      '/usr/local/bin/overcli tokens revoke abc', 'cd /tmp && overcli tokens list 2>&1 | head -30', "bash -c 'overcli tokens create --name x'", 'env -u OVERCLI_PERM_CONV overcli tokens create --name x',
+      'OVERCLI_PERM_CONV= overcli tokens list', 'node /app/dist/cli/index.js tokens create --name x', '/app/dist/cli/index.js org export --from https://x', 'npx overcli tokens list',
+      'echo "$(overcli tokens create --name x)"', 'eval "overcli tokens list"', 'timeout 5 overcli org show',
+    ]) {
+      expect(runsOrgAdmin(line), line).toBe(true);
+      for (const permissionMode of ['bypassPermissions', 'default'] as const) {
+        expect(codexGateVerdict({ toolName: 'Bash', input: { command: line } }, { permissionMode, cwd: '/data/workspaces/acme', allowRules: ['Bash'] }), line).toBe('deny');
+      }
+    }
+  });
+
+  it('leaves the rest of overcli, and lines that only mention the words, alone', () => {
+    for (const line of [
+      'overcli --help 2>&1 | head -60', 'overcli run flow.yaml', 'overcli --version', 'overcli workers audit', 'rg -n "overcli tokens create" docs', "grep -R 'tokens create' /app/dist",
+      'echo "ask an admin to run overcli tokens create"', 'cat docs/tokens.md', 'git log --grep "overcli org"', 'node dist/cli/index.js run flow.yaml', 'npm test -- tokens',
+    ]) {
+      expect(runsOrgAdmin(line), line).toBe(false);
+    }
+  });
 });
 
 // RRW-codex-gate-scope-creds-dropped: the credential guard's path rules hold
@@ -220,10 +349,40 @@ describe('namesGuardedPath', () => {
     ]) expect(verdict('Bash', { command }), command).toBe('deny');
   });
 
+  // RRW-perf-gate-path-scan-budget: long brace-expanded words against many
+  // folders are charged for their length, so the scan stops in good time.
+  it('refuses a line whose paths are too much to resolve, quickly', () => {
+    const word = `{${Array.from({ length: 200 }, (_, i) => `d${i}`).join(',')}}/${'x/'.repeat(1900)}`;
+    const command = `${Array.from({ length: 30 }, (_, i) => `cd b${i};`).join(' ')} cat ${Array.from({ length: 12 }, () => word).join(' ')}`;
+    const started = Date.now();
+    expect(verdict('Bash', { command })).toBe('deny');
+    expect(Date.now() - started).toBeLessThan(1000);
+    // A long line of ordinary paths in a few folders is nowhere near it.
+    const plain = `cd a && cd b && wc -l ${Array.from({ length: 2000 }, (_, i) => `src/components/section${i}/index.ts`).join(' ')}`;
+    expect(verdict('Bash', { command: plain })).toBe('allow');
+  });
+
   it('lets everything else through as before', () => {
     expect(verdict('Edit', { file_path: '/data/workspaces/acme/src/a.ts' })).toBe('allow');
     for (const command of ['npm test', 'cat src/org.json', 'ls ~/projects', 'git -C /data/workspaces/acme log', 'cat /data/organisation.md']) {
       expect(verdict('Bash', { command }), command).toBe('allow');
+    }
+  });
+
+  // However the path is spelled: quoted in pieces, escaped, a glob or brace
+  // that could expand into it, or relative to a folder the line moves to.
+  it('refuses a guarded path spelled any way bash would read it', () => {
+    const guarded = { ...ctx, denyRules: [...rules, 'Read(~/.ssh/**)', 'Edit(~/.ssh/**)'] };
+    const ssh = (command: string) => codexGateVerdict({ toolName: 'Bash', input: { command } }, guarded);
+    for (const command of [
+      'cat "~/.ssh/id_rsa"', 'cat ~/".ssh"/id_rsa', 'cat ~/.\\ssh/id_rsa', "cat ~/$'\\x2essh'/id_rsa", 'cat "$HOME/.ssh/id_rsa"', 'cat ${HOME}/.ssh/id_rsa',
+      'cat ~/.ss*/id_rsa', 'cat ~/.s?h/id_rsa', 'cat ~/.ss[h]/id_rsa', 'cat ~/**/id_rsa', 'cat ~/.@(ssh)/id_rsa', 'cat /data/org.j*',
+      'cat ~/.{ssh,x}/id_rsa', 'cat ~/{.,x}ssh/id_rsa', 'cat ~/.ss{a..z}/id_rsa', 'cat /data/org.js{on,x}',
+      'git -C ~/.ssh log', 'git -C ~ show HEAD:.ssh/id_rsa', 'cd ~/.ssh && cat id_rsa', 'cd ~ && cat .ssh/id_rsa', 'cd; cat .ssh/id_rsa',
+      'cd /data && cat org.json', 'cd "$SOMEWHERE" && cat .ssh/id_rsa', "bash -c 'cat ~/.ssh/id_rsa'", 'bash -c "cd ~ && cat .ssh/id_rsa"',
+    ]) expect(ssh(command), command).toBe('deny');
+    for (const command of ['ls ~/projects/*', 'cat src/*.ts', 'cd src && cat a.ts', 'cat ~/.sshx/a', 'ls ~/*', 'cat ~/*.ssh/x', "grep -n 'a{b,c}' src/a.ts"]) {
+      expect(ssh(command), command).toBe('allow');
     }
   });
 });

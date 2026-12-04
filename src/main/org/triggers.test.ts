@@ -1076,6 +1076,33 @@ describe('following a tracked ticket', () => {
   });
 });
 
+describe('keepable', () => {
+  it('keeps a long Slack message’s author and channel, so a retry asks for them', async () => {
+    const { keepable, slackSaid } = await import('./triggers');
+    const long = { id: 'C0ACME:1.2', title: 'A long one', data: { channel: 'C0ACME', ts: '1.2', user: 'U0ACMEJO', text: 'why? '.repeat(3000), followUp: true, thread: [{ from: 'Jo', text: 'earlier' }] } };
+    const kept = keepable(long, true);
+    expect(kept.data).toMatchObject({ channel: 'C0ACME', ts: '1.2', user: 'U0ACMEJO', followUp: true });
+    expect((kept.data as { text: string }).text).toHaveLength(8000);
+    expect((kept.data as { thread?: unknown }).thread).toBeUndefined();
+    expect(slackSaid({ name: 'Q&A', kind: 'slack' }, kept)?.slackUserId).toBe('U0ACMEJO');
+    // Anything else is cut to its text, as before; a small event is kept whole.
+    expect(keepable(long).data).toEqual({ text: JSON.stringify(long.data).slice(0, 8000) });
+    const small = { id: 'a', title: 'Small', data: { channel: 'C0ACME', text: 'hi', user: 'U0ACMEJO' } };
+    expect(keepable(small, true)).toBe(small);
+  });
+});
+
+describe('keepStates', () => {
+  it('never drops an item listed this poll, and drops unlisted ones first', async () => {
+    const { keepStates } = await import('./triggers');
+    const states = { old1: 'Open', a: 'Open', old2: 'Done', b: 'Done', c: 'Open' };
+    expect(keepStates(states, ['a', 'b', 'c'], null, 4)).toEqual({ old2: 'Done', a: 'Open', b: 'Done', c: 'Open' });
+    expect(keepStates(states, ['a', 'b', 'c'], null, 2)).toEqual({ a: 'Open', b: 'Done', c: 'Open' });
+    expect(keepStates(states, ['a'], new Set(['a', 'old1']), 10)).toEqual({ old1: 'Open', a: 'Open' });
+    expect(keepStates(states, ['a', 'b', 'c'], null)).toEqual(states);
+  });
+});
+
 describe('slackSaid', () => {
   it('gives a Slack message’s words, author and channel, and nothing for other events', async () => {
     const { slackSaid } = await import('./triggers');

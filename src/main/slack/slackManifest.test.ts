@@ -10,6 +10,11 @@ describe('slackManifest', () => {
     expect(slackManifest()).toEqual(file);
   });
 
+  it('asks for the scopes the Slack Connect guard needs to look a channel up', () => {
+    const scopes = (slackManifest() as { oauth_config: { scopes: { bot: string[] } } }).oauth_config.scopes.bot;
+    expect(scopes).toEqual(expect.arrayContaining(['channels:read', 'groups:read', 'im:read', 'mpim:read']));
+  });
+
   it('links to Slack with the manifest filled in', () => {
     const { yaml, createUrl } = slackManifestForConsole();
     expect(parse(yaml)).toEqual(slackManifest());

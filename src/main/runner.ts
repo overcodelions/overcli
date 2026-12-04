@@ -885,7 +885,8 @@ export function selectedClaudeMcpConfig(
 /// list gets, every tool the org configured, built as an allowlist of all of
 /// them: those that carry a credential through the relay, so the config Codex
 /// reads holds none. Without that a worker with every tool ran on Codex with
-/// none of them.
+/// none of them. Only a run with no list at all gets every tool: a list that
+/// names account connectors gets its other servers.
 /// Undefined: nothing narrows it, Codex loads its config as it is.
 export function codexMcpConfig(
   args: Pick<SendArgs, 'backend' | 'mcpAllowlist' | 'cwd' | 'conversationId' | 'skipGlobalMcp'> & Partial<Pick<SendArgs, 'sandboxFsWrites' | 'permissionMode' | 'allowedDirs' | 'readOnlyTools'>>,
@@ -893,7 +894,11 @@ export function codexMcpConfig(
   profileDir?: () => string,
 ): Record<string, unknown> | undefined {
   if (args.backend !== 'codex') return undefined;
-  const allowlist = effectiveMcpAllowlist(args.mcpAllowlist);
+  // A list that names a Claude account connector reads as no list
+  // (`effectiveMcpAllowlist`), and Claude narrows it again by blocking every
+  // other server (`mcpBlockedTools`). Codex has no such step and can't reach
+  // those connectors: it gets the list without them, never every tool.
+  const allowlist = args.mcpAllowlist ? args.mcpAllowlist.filter((name) => !isAccountConnector(name)) : undefined;
   const onServer = codexGateInstalled() || !!activeWorkerUser();
   if (!allowlist && !args.skipGlobalMcp && !args.readOnlyTools && !onServer) return undefined;
   let servers: Record<string, McpServerConfig> = {};

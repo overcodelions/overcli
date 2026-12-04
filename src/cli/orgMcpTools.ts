@@ -942,7 +942,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
           'modelDefaults ({provider: {fast|standard|thinking|frontier: model id}}: which model each tier means here), workerModelCeiling ("fast", "standard" or "thinking": the highest tier a worker that doesn’t write code may run). ' +
           'repoAudiences ({repo name: {people, groups ("team:<name>"), roles}}: who may see a repo’s code; a worker that reads it answers only them, its manager and admins), ' +
           'groundRules (text every worker reads above its job: what no worker here does, whoever asks), slackCodeLines (most lines of code one Slack message may carry; 0 or unset: no limit), ' +
-          'externalSlackChannels (true lets overgo post in Slack Connect channels; default false), bedrockGuardrail ({id, version}: a Bedrock guardrail put on every worker’s Claude call). ' +
+          'externalSlackChannels (true lets overgo post in Slack Connect channels; default false), bedrockGuardrail ({id, version}: a Bedrock guardrail on workers’ Claude calls that go through the server’s Bedrock proxy; not with a Bedrock API key or OVERCLI_WORKER_CLOUD=host). ' +
           'Read org_rules first, and confirm the change with the person.',
         inputSchema: { patch: z.record(z.string(), z.unknown()) },
       },

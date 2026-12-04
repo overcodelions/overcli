@@ -197,8 +197,25 @@ export function apiScript(a: {
     } catch (e) {
       return { error: 'fetch', message: String((e && e.message) || e).slice(0, 300) };
     }
+    // Read only as far as is returned, plus room to see a whole session value
+    // that straddles the cut, then cancel the rest: a large export would
+    // otherwise be held whole in the test browser before being thrown away.
+    const margin = hide.reduce((m, v) => Math.max(m, v.length, encodeURIComponent(v).length, JSON.stringify(v).length), 0);
+    const cap = a.maxBodyChars + 2 * margin;
     let body = '';
-    try { body = await res.text(); } catch {}
+    let more = false;
+    try {
+      if (res.body) {
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) { body += dec.decode(); break; }
+          body += dec.decode(value, { stream: true });
+          if (body.length > cap) { more = true; await reader.cancel().catch(() => {}); break; }
+        }
+      } else body = await res.text();
+    } catch {}
     const durationMs = Math.round(performance.now() - started);
     const bodyChars = body.length;
     for (const v of hide.sort((x, y) => y.length - x.length)) {
@@ -209,7 +226,10 @@ export function apiScript(a: {
       const esc = JSON.stringify(v).slice(1, -1);
       if (esc !== v) body = body.split(esc).join('[hidden]');
     }
-    return { status: res.status, statusText: res.statusText, type: res.type, contentType: res.headers.get('content-type') || '', url: res.url, body: body.slice(0, a.maxBodyChars), bodyChars, durationMs };
+    // A cut body may end in part of a session value, too short to match. It
+    // sits in the last margin characters, so those go.
+    if (more) body = body.slice(0, Math.max(0, body.length - margin));
+    return { status: res.status, statusText: res.statusText, type: res.type, contentType: res.headers.get('content-type') || '', url: res.url, body: body.slice(0, a.maxBodyChars), bodyChars, more, durationMs };
   }, a);
   return JSON.stringify(out);
 }`;
@@ -1134,7 +1154,10 @@ export class TestSystemsSession {
       body: bodyText,
       durationMs,
       url: `${url.pathname}${url.search}`,
-      ...(bodyChars > bodyText.length ? { truncated: `${bodyText.length} of ${bodyChars} characters; raise maxBodyChars for more` } : {}),
+      /// `more`: the browser stopped reading, so the full length isn't known.
+      ...(out.more === true || bodyChars > bodyText.length
+        ? { truncated: `${bodyText.length} of ${bodyChars}${out.more === true ? '+' : ''} characters; raise maxBodyChars for more` }
+        : {}),
       ...(status === 401 || redirected ? { hint: 'The session may have run out: call sign_in_again, then retry.' } : {}),
     };
     return finish({ content: [{ type: 'text', text: this.hideSecrets(JSON.stringify(reply, null, 2)) }] }, { status: redirected ? 0 : status, ...(durationMs !== undefined ? { durationMs } : {}) });

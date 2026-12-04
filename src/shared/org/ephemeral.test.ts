@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { isEphemeralMessage, type EphemeralMessageWorker, type EphemeralPolicy } from './ephemeral';
+import { afterEach, describe, expect, it } from 'vitest';
+import { isEphemeralMessage, isEphemeralWorker, sensitiveToolsHeld, setUnlistedWorkerTools, type EphemeralMessageWorker, type EphemeralPolicy } from './ephemeral';
 
 const policy: EphemeralPolicy = { sensitiveTools: ['Acme Logs'], roles: [] };
 const roster: EphemeralMessageWorker[] = [
@@ -23,5 +23,31 @@ describe('whose message is an ephemeral worker’s', () => {
 
   it('is nobody’s when the org names no sensitive tools', () => {
     expect(isEphemeralMessage({ username: 'Logan' }, roster, { roles: [] })).toBe(false);
+  });
+});
+
+// On the server a worker with no tool list runs with every configured tool,
+// so it holds the sensitive ones and its messages must be scrubbed.
+describe('a worker with no tool list', () => {
+  afterEach(() => setUnlistedWorkerTools(null));
+
+  it('holds every configured tool once the server says which those are', () => {
+    expect(isEphemeralWorker({}, policy)).toBe(false);
+    setUnlistedWorkerTools(() => ['acme-wiki', 'Acme_Logs']);
+    expect(isEphemeralWorker({}, policy)).toBe(true);
+    expect(sensitiveToolsHeld({}, policy)).toEqual(['Acme_Logs']);
+    expect(isEphemeralMessage({ username: 'Nolist' }, [{ name: 'Nolist' }], policy)).toBe(true);
+  });
+
+  it('changes nothing for a worker with a list, even an empty one', () => {
+    setUnlistedWorkerTools(() => ['Acme_Logs']);
+    expect(isEphemeralWorker({ mcpServers: [] }, policy)).toBe(false);
+    expect(isEphemeralWorker({ mcpServers: ['acme-wiki'] }, policy)).toBe(false);
+    expect(isEphemeralMessage({ username: 'Wiki' }, roster, policy)).toBe(false);
+  });
+
+  it('is not ephemeral when the configured tools hold nothing sensitive', () => {
+    setUnlistedWorkerTools(() => ['acme-wiki']);
+    expect(isEphemeralWorker({}, policy)).toBe(false);
   });
 });

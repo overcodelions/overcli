@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import type { ToolCall } from './mcpDirect';
-import { TriggerService, argsFor, type Deliverable, type RepoRef, type WorkerTrigger } from './triggers';
+import { TriggerService, argsFor, keepSeen, nextRepo, type Deliverable, type RepoRef, type WorkerTrigger } from './triggers';
 
 /// Open pull requests by repo, as a Bitbucket-style tool answers.
-function harness(opts: { connected?: RepoRef[]; each?: boolean } = {}) {
+function harness(opts: { connected?: RepoRef[]; each?: boolean; perPoll?: number } = {}) {
   let triggers: WorkerTrigger[] = [];
   let deliverables: Deliverable[] = [];
   let connected = opts.connected ?? [
@@ -15,10 +15,13 @@ function harness(opts: { connected?: RepoRef[]; each?: boolean } = {}) {
   const paths: string[] = [];
   const batches: number[] = [];
   const asked: string[] = [];
+  // A host that answers `perPoll` calls a check, then says to slow down.
+  let calls = 0;
   const answer = (args: Record<string, unknown>): ToolCall => {
     const path = String(args.path);
     paths.push(path);
     const repo = /\/repositories\/[^/]+\/([^/]+)\//.exec(path)?.[1] ?? '';
+    if (opts.perPoll !== undefined && ++calls > opts.perPoll) return { ok: false, error: 'HTTP 429 Too Many Requests' };
     if (fails[repo]) return { ok: false, error: fails[repo] };
     const json = { values: prs[repo] ?? [] };
     return { ok: true, text: JSON.stringify(json), json };
@@ -37,6 +40,7 @@ function harness(opts: { connected?: RepoRef[]; each?: boolean } = {}) {
       ? {
           callToolEach: async (_c: unknown, _t: string, list: Array<Record<string, unknown>>, stop?: (c: ToolCall) => boolean) => {
             batches.push(list.length);
+            calls = 0;
             const out: ToolCall[] = [];
             let halted = false;
             for (const a of list) {
@@ -181,7 +185,128 @@ describe('a watch across repos', () => {
     expect(h.paths).toEqual([]);
   });
 
+  it('starts the next check at the rate-limited repo, so the ones at the end of the list get asked too', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const h = harness({ each: true, perPoll: 2, connected: names.map((name) => ({ owner: 'acme', name })) });
+    for (const n of names) h.prs[n] = [{ id: 1, title: `Old ${n} change` }];
+    const made = h.svc.create(openPrs());
+    if (!made.ok) throw new Error(made.error);
+    const repoOf = (p: string) => /\/acme\/([^/]+)\//.exec(p)![1];
+    await h.svc.poll(made.trigger.id);
+    expect(h.paths.map(repoOf)).toEqual(['a', 'b', 'c']);
+    expect(h.triggers()[0].repoNext).toBe('acme/c');
+    h.paths.length = 0;
+    await h.svc.poll(made.trigger.id);
+    expect(h.paths.map(repoOf)).toEqual(['c', 'd', 'e']);
+    h.paths.length = 0;
+    await h.svc.poll(made.trigger.id);
+    expect(h.paths.map(repoOf)).toEqual(['e', 'f', 'a']);
+    // Every repo has answered once: each one's backlog was recorded, not fired.
+    expect(new Set(h.triggers()[0].seededRepos)).toEqual(new Set(names.map((n) => `acme/${n}`)));
+    expect(h.asked).toEqual([]);
+    // And something new at the far end is found on its turn.
+    h.prs.f.push({ id: 2, title: 'Late change' });
+    for (let i = 0; i < 3; i++) await h.svc.poll(made.trigger.id);
+    expect(h.asked).toHaveLength(1);
+    expect(h.asked[0]).toContain('f: Late change');
+  });
+
+  it('keeps the same order every check when nothing is cut short', async () => {
+    const h = harness({ each: true });
+    const made = h.svc.create(openPrs());
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    await h.svc.poll(made.trigger.id);
+    expect(h.paths).toEqual(['/repositories/acme/web/pullrequests', '/repositories/acme/api/pullrequests', '/repositories/acme/web/pullrequests', '/repositories/acme/api/pullrequests']);
+  });
+
+  it('asks the first 100 of more connected repos, then the rest on the next check, and says so', async () => {
+    const h = harness({ each: true, connected: Array.from({ length: 150 }, (_, i) => ({ owner: 'acme', name: `r${i}` })) });
+    const made = h.svc.create(openPrs());
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    expect(h.batches).toEqual([100]);
+    expect(h.paths[0]).toContain('/r0/');
+    expect(h.paths[99]).toContain('/r99/');
+    expect(h.triggers()[0].lastError).toContain('It asks 100 of the 150 repos each check, taking turns');
+    h.paths.length = 0;
+    await h.svc.poll(made.trigger.id);
+    expect(h.paths[0]).toContain('/r100/');
+    expect(h.paths[49]).toContain('/r149/');
+    expect(h.paths[50]).toContain('/r0/');
+    expect(h.triggers()[0].seededRepos).toHaveLength(150);
+  });
+
+  it('stops after three repos in a row time out, says so, and carries on from there next time', async () => {
+    const names = ['a', 'b', 'c', 'd', 'e', 'f'];
+    const h = harness({ connected: names.map((name) => ({ owner: 'acme', name })) });
+    const made = h.svc.create(openPrs());
+    if (!made.ok) throw new Error(made.error);
+    for (const n of ['b', 'c', 'd']) h.fails[n] = 'The tool did not answer within a minute.';
+    await h.svc.poll(made.trigger.id);
+    const repoOf = (p: string) => /\/acme\/([^/]+)\//.exec(p)![1];
+    expect(h.paths.map(repoOf)).toEqual(['a', 'b', 'c', 'd']);
+    expect(h.triggers()[0].lastError).toContain('The tool stopped answering (3 repos in a row timed out): 2 repos wait for the next check');
+    expect(h.triggers()[0].repoNext).toBe('acme/e');
+    h.paths.length = 0;
+    await h.svc.poll(made.trigger.id);
+    expect(h.paths.map(repoOf)).toEqual(['e', 'f', 'a', 'b', 'c', 'd']);
+  });
+
+  it('never forgets a pull request still open, however many there are, so none fires twice', async () => {
+    const names = Array.from({ length: 11 }, (_, i) => `r${i}`);
+    const h = harness({ each: true, connected: names.map((name) => ({ owner: 'acme', name })) });
+    for (const n of names) h.prs[n] = Array.from({ length: 500 }, (_, i) => ({ id: i, title: `Old ${n} #${i}` }));
+    const made = h.svc.create(openPrs());
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    expect(h.triggers()[0].seen).toHaveLength(5500);
+    await h.svc.poll(made.trigger.id);
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toEqual([]);
+  });
+
   it('leaves {{repo}} alone on a watch of one question', () => {
     expect(argsFor({ server: 's', tool: 't', everyMinutes: 5, args: { path: '/x/{{repo}}' } })).toEqual({ path: '/x/{{repo}}' });
+  });
+});
+
+describe('keepSeen', () => {
+  const web = new Set(['acme/web']);
+  const both = new Set(['acme/web', 'acme/api']);
+
+  it('drops what a repo that answered no longer lists first, and never what is still listed', () => {
+    const old = ['acme/web#1', 'acme/web#2', 'acme/web#3'];
+    expect(keepSeen(old, ['acme/web#2', 'acme/web#3'], web, web, 2)).toEqual(['acme/web#2', 'acme/web#3']);
+    expect(keepSeen(old, ['acme/web#2', 'acme/web#3', 'acme/web#4'], web, web, 2)).toHaveLength(3);
+    expect(keepSeen(old, ['acme/web#3'], web, web, 3)).toEqual(['acme/web#1', 'acme/web#2', 'acme/web#3']);
+  });
+
+  it('keeps what a repo not asked this time holds, and lets a repo that left the watch go', () => {
+    const old = ['acme/api#1', 'acme/gone#1', 'acme/web#1'];
+    expect(keepSeen(old, ['acme/web#1'], web, both, 2)).toEqual(['acme/api#1', 'acme/web#1']);
+  });
+
+  it('moves an id seen again to the end, on a watch of one question', () => {
+    expect(keepSeen(['x', 'y', 'z'], ['x'], null, null, 2)).toEqual(['z', 'x']);
+  });
+});
+
+describe('nextRepo', () => {
+  const order = ['a', 'b', 'c'].map((name) => ({ owner: 'acme', name }));
+  const ok: ToolCall = { ok: true, text: '', json: null };
+  const skip = { ok: false as const, error: 'Not asked', skipped: true as const };
+
+  it('stays put when everything was asked', () => {
+    expect(nextRepo(order, 3, [ok, ok, ok])).toBe('acme/a');
+  });
+
+  it('starts at the rate-limited repo, or past one that timed out', () => {
+    expect(nextRepo(order, 3, [ok, { ok: false, error: 'HTTP 429' }, skip])).toBe('acme/b');
+    expect(nextRepo(order, 3, [ok, { ok: false, error: 'The tool did not answer within a minute.' }, skip])).toBe('acme/c');
+  });
+
+  it('starts past the window when there are more repos than one check asks', () => {
+    expect(nextRepo(order, 2, [ok, ok])).toBe('acme/c');
   });
 });

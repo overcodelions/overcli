@@ -159,6 +159,19 @@ describe('spend by the day it was spent', () => {
     expect(store.workerSpendSince('w1', 0)).toBeCloseTo(305);
   });
 
+  // The spend report read the run log twice, once for its range and once
+  // for the days before; one read gives each range what its own read gave.
+  it('reads several ranges at once, each as on its own', async () => {
+    const store = await freshStore();
+    store.appendRunSummary(makeRun({
+      id: 'long', workerId: 'w1', createdAt: day(2026, 11, 28), costUSD: 305,
+      costByDay: { '2026-11-28': 300, '2026-12-02': 5 },
+      attempts: [{ stepId: 's', costUSD: 300, startedAt: day(2026, 11, 28), endedAt: day(2026, 12, 2) }],
+    } as unknown as unknown as Partial<FlowRun>));
+    const ranges = [[dec1, day(2026, 12, 31)], [day(2026, 11, 1, 0), dec1]] as const;
+    expect(store.workerRunCostsIn(ranges)).toEqual(ranges.map(([f, t]) => store.workerRunCostsBetween(f, t)));
+  });
+
   it('still counts a line written before days were kept whole, on the day it ended', async () => {
     const store = await freshStore();
     store.appendRunSummary(makeRun({ id: 'old', workerId: 'w1', attempts: [{ stepId: 's', costUSD: 9, startedAt: day(2026, 11, 28), endedAt: day(2026, 12, 2) }] } as unknown as unknown as Partial<FlowRun>));

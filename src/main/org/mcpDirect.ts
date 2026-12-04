@@ -107,45 +107,98 @@ export async function callTool(config: McpServerConfig, tool: string, args: Reco
   }
 }
 
+/// A call not made this time: what stopped the run is in `error` (one of
+/// NOT_ASKED). The caller carries on from it next time.
+export type NotAsked = { ok: false; error: string; skipped: true };
+
+/// Why the rest of a run of calls wasn't made.
+export const NOT_ASKED = {
+  slowDown: 'Not asked this time: the host asked to slow down.',
+  silent: 'Not asked this time: the tool stopped answering.',
+  outOfTime: 'Not asked this time: the check ran out of time.',
+} as const;
+
+/// Timeouts in a row after which a run stops: a server that has gone quiet
+/// would otherwise cost a full minute per call, ~100 minutes for 100 repos.
+export const SILENT_AFTER = 3;
+
+/// A call that timed out, as `timed` words it.
+export const noAnswer = (call: ToolCall | NotAsked): boolean => !call.ok && !('skipped' in call) && /^The tool did not answer/.test(call.error);
+
+/// Calls made one after another, stopping early: when `stop` says to after
+/// an answer (the host is rate-limiting), after SILENT_AFTER timeouts in a
+/// row, or once `endsAt` has passed. What isn't asked comes back as
+/// NotAsked, in place, so the caller knows where to pick up. `call` is given
+/// the time it may take: a minute, or what is left before `endsAt`.
+export async function inTurn(
+  argsList: Array<Record<string, unknown>>,
+  call: (args: Record<string, unknown>, budgetMs: number) => Promise<ToolCall>,
+  opts: { stop?: (call: ToolCall) => boolean; silentAfter?: number; endsAt?: number; now?: () => number } = {},
+): Promise<Array<ToolCall | NotAsked>> {
+  const now = opts.now ?? Date.now;
+  const endsAt = opts.endsAt ?? Infinity;
+  const silentAfter = opts.silentAfter ?? SILENT_AFTER;
+  const out: Array<ToolCall | NotAsked> = [];
+  let halted: string | null = null;
+  let quiet = 0;
+  for (const args of argsList) {
+    if (!halted) {
+      const last = out[out.length - 1] as ToolCall | undefined;
+      if (last && opts.stop?.(last)) halted = NOT_ASKED.slowDown;
+      else if (quiet >= silentAfter) halted = NOT_ASKED.silent;
+      else if (now() >= endsAt) halted = NOT_ASKED.outOfTime;
+    }
+    if (halted) {
+      out.push({ ok: false, error: halted, skipped: true });
+      continue;
+    }
+    const res = await call(args, Math.max(1, Math.min(CALL_TIMEOUT_MS, endsAt - now())));
+    quiet = noAnswer(res) ? quiet + 1 : 0;
+    out.push(res);
+  }
+  return out;
+}
+
 /// The same tool asked once per set of arguments, over one connection: a
 /// watch across 34 repos is one server start a poll, not 34. Each call has
-/// its own minute. `stop`: after an answer that says to (the host is
-/// rate-limiting), the rest aren't asked and come back as `skipped`.
+/// its own minute, cut short by `deadlineMs` for the whole run (connecting
+/// included). It stops early as `inTurn` does; what isn't asked comes back
+/// as `skipped`.
 export async function callToolEach(
   config: McpServerConfig,
   tool: string,
   argsList: Array<Record<string, unknown>>,
   stop: (call: ToolCall) => boolean = () => false,
-): Promise<Array<ToolCall | { ok: false; error: string; skipped: true }>> {
-  const out: Array<ToolCall | { ok: false; error: string; skipped: true }> = [];
+  opts: { deadlineMs?: number } = {},
+): Promise<Array<ToolCall | NotAsked>> {
+  const endsAt = opts.deadlineMs !== undefined ? Date.now() + opts.deadlineMs : Infinity;
   let client: Client | null = null;
-  const timed = <T>(p: Promise<T>): Promise<T> => {
+  const timed = <T>(p: Promise<T>, ms = CALL_TIMEOUT_MS): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | null = null;
-    return Promise.race([p, new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error('The tool did not answer within a minute.')), CALL_TIMEOUT_MS)))]).finally(() => {
+    const why = ms >= CALL_TIMEOUT_MS ? 'The tool did not answer within a minute.' : 'The tool did not answer in time.';
+    return Promise.race([p, new Promise<T>((_, reject) => (timer = setTimeout(() => reject(new Error(why)), ms)))]).finally(() => {
       if (timer) clearTimeout(timer);
     });
   };
   try {
     try {
-      client = await timed(connect(config));
+      client = await timed(connect(config), Math.max(1, Math.min(CALL_TIMEOUT_MS, endsAt - Date.now())));
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       return argsList.map(() => ({ ok: false as const, error }));
     }
-    let halted = false;
-    for (const args of argsList) {
-      halted ||= out.length > 0 && stop(out[out.length - 1]);
-      if (halted) {
-        out.push({ ok: false, error: 'Not asked this time: the host asked to slow down.', skipped: true });
-        continue;
-      }
-      try {
-        out.push(answerOf(await timed(client.callTool({ name: tool, arguments: args }))));
-      } catch (err) {
-        out.push({ ok: false, error: err instanceof Error ? err.message : String(err) });
-      }
-    }
-    return out;
+    const c = client;
+    return await inTurn(
+      argsList,
+      async (args, budgetMs) => {
+        try {
+          return answerOf(await timed(c.callTool({ name: tool, arguments: args }), budgetMs));
+        } catch (err) {
+          return { ok: false, error: err instanceof Error ? err.message : String(err) };
+        }
+      },
+      { stop, endsAt },
+    );
   } finally {
     try {
       await (client as Client | null)?.close();

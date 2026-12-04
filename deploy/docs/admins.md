@@ -240,6 +240,16 @@ Screenshots a worker takes are kept with the run (on its page under Files) in th
 - **A pointer** moves to each click, so the video is easy to follow, unless the worker turns it off.
 - **It needs Playwright's ffmpeg,** which `playwright install chromium` brings with the browser. Without it, `start_video` says this server can't record video, and the worker takes screenshots instead.
 
+**API calls** (optional, under **More**). With these set, a worker can call the app's API as the test account, through the tool's `api_request`:
+
+- **API paths start with:** the prefix every call must use, such as `/api/`. Calls go only to the open environment, under that prefix.
+- **Session in local storage:** the key the app keeps its sign-in under.
+- **Headers from the session:** one per line, such as `Authorization: Bearer {token}`. `{token}` is a field of the stored JSON; `{*}` is the whole stored value.
+
+The call runs inside the signed-in page, so the worker never sees the token, and session values are hidden in what comes back. A worker can send GET, POST, PUT, PATCH and DELETE. That means it can change and delete data as the test account, so give the account only the access a test needs. Leave the fields empty to turn API calls off.
+
+Every call is logged to `test-systems-calls.jsonl`, beside `test-systems.json` in the org folder (`/data/org/` in the image): the time, worker, run, app, environment, method, path, and the status or error. Bodies and headers are never logged. Past 5 MB the log keeps its newest half.
+
 **Test** opens the app as a worker would, on the environment you type, and says whether it got in. Use a test account with the least access it needs, on non-production environments only. The Docker image comes with the Chromium this uses (leave it out with `--build-arg INSTALL_BROWSER=0`, about 400 MB); the first use fetches Playwright MCP from the npm registry. Running the server outside the image, install the browser once with `npx playwright install --with-deps chromium`.
 
 ## Setup → Secrets
@@ -523,6 +533,7 @@ Every Monday at 9am in the org's time zone, overgo DMs a short week in review:
   - Slack's team cards catch up.
 
   If the release notes say the Slack manifest changed, update the app from the new manifest and reinstall it.
+- **Slack apps made before the Slack Connect check** need four more scopes: `channels:read`, `groups:read`, `im:read` and `mpim:read`. Add them on the app's **OAuth & Permissions** page (or update it from the new manifest), then reinstall the app. They let the server tell a channel shared with another company. Without them it can't, so workers may post in shared channels even when the org's rules say not to (`externalSlackChannels`), and the server log says so once.
 - **Logs** go to stdout: startup, Slack, the secrets store, the control plane.
 
 The [operator's guide](../README.md) covers the container itself.

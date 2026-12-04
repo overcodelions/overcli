@@ -419,8 +419,10 @@ export function OrgWorkerSettings({ server, detail, onChanged, top = 0 }: { serv
               {!(w.tools ?? []).length && <div className="px-4 py-3 text-sm text-ink-muted">No tools yet. Add them on the console’s Tools page.</div>}
             </div>
             <div className="mt-5 grid grid-cols-1 gap-4 md:grid-cols-3">
-              <Field id="s-code" label="Writes code">
-                <select id="s-code" value={f.writesCode} onChange={(e) => set('writesCode', e.target.value as Form['writesCode'])} className={field}>
+              {/* Only an admin may change this: the server refuses a manager's
+                  change, and that refusal failed the whole save. */}
+              <Field id="s-code" label="Writes code" help={admin ? undefined : 'Only an admin can change this.'}>
+                <select id="s-code" value={f.writesCode} disabled={!admin} onChange={(e) => set('writesCode', e.target.value as Form['writesCode'])} className={field}>
                   <option value="flows">From its flows</option>
                   <option value="yes">Writes code: a checkout and a pull request per run</option>
                   <option value="no">Only reads code</option>

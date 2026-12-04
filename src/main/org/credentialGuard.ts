@@ -11,6 +11,12 @@
 // edit the CLIs' config or org.json could give itself tools or people admin
 // rights.
 //
+// The server's own commands that decide who may call it (`overcli tokens`,
+// `overcli org`) are refused inside a run too: by the command itself
+// (cli/insideRun.ts), and for a gated Codex run by the gate, which sees the
+// line before it runs (codexGate.ts `runsOrgAdmin`). A run that found no
+// tool for its job once made itself a token instead.
+//
 // A guard, not a wall: the rules don't reach Claude's shell; a gated Codex
 // run is held to them for its edits and for paths its shell lines name, but
 // not for a path a line builds at run time (codexGate.ts); Gemini gets none;
@@ -45,6 +51,8 @@ export function credentialRules(dataDir: string): string[] {
     path.join(dataDir, 'org', '**'),
     path.join(dataDir, 'secrets*'),
     path.join(dataDir, 'org.json'),
+    // The server's own config: where its tools are and how it reaches them.
+    path.join(dataDir, 'overcli.json'),
   ].map(rulePath);
   const tmp = new Set([os.tmpdir()]);
   try { tmp.add(fs.realpathSync(os.tmpdir())); } catch { /* keep the plain path */ }

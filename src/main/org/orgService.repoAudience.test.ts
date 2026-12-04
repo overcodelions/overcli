@@ -30,7 +30,16 @@ const reader: Worker = {
   visibility: 'org',
 };
 
-const run = { id: 'run-1', workerId: 'reader', createdAt: 0 } as unknown as FlowRun;
+const run = {
+  id: 'run-1',
+  workerId: 'reader',
+  flowId: 'analysis',
+  createdAt: 0,
+  state: { kind: 'done', success: true },
+  flowSnapshot: { steps: [{ id: 'answer', output: 'answer.md' }] },
+  attempts: [{ stepId: 'answer', outcome: 'success', startedAt: 1, endedAt: 2, artifact: { body: 'refund = total * RATE  // from billing/src/refund.ts' } }],
+  artifacts: { 'plan.md': { name: 'plan.md', body: 'Read billing/src/refund.ts and explain the rate.' }, 'answer.md': { name: 'answer.md', body: 'refund = total * RATE  // from billing/src/refund.ts' } },
+} as unknown as FlowRun;
 
 function harness(policy: Partial<OrgPolicy>) {
   const repos: ConnectedRepo[] = [{ name: 'billing', url: 'https://github.com/acme/billing', path: '/data/repos/billing', defaultBranch: 'main', addedBy: 'Bo', at: 0 }];
@@ -55,6 +64,9 @@ function harness(policy: Partial<OrgPolicy>) {
     runs: { listRuns: () => [run], getRun: (id) => (id === run.id ? run : null), steerRun: () => ({ ok: true }), resumeRun: () => ({ ok: true }) },
     runChanges: async () => ({ repos: [] }) as never,
     rejectRun: () => ({ ok: true }),
+    runActivity: () => [{ at: 1, kind: 'said', text: 'reading billing/src/refund.ts' }],
+    runDeliverables: () => [{ name: 'refund.ts', sourcePath: '/data/runs/run-1/refund.ts' }] as never,
+    readRunFile: () => Buffer.from('export const RATE = 0.1;'),
     policy: () => ({ ...DEFAULT_ORG_POLICY, ...policy }),
     draft: async () => ({ ok: false, error: 'no' }),
     saveHire: () => ({ ok: false, error: 'no' }),
@@ -110,5 +122,98 @@ describe('who may see a repo', () => {
     const h = harness(policy);
     expect(await h.svc.runChanges(lee, 'run-1', true)).toMatchObject({ ok: false, error: expect.stringContaining('billing') });
     expect(await h.svc.runChanges(sam, 'run-1', true)).toMatchObject({ ok: true });
+  });
+
+  // Refused an ask, they could read the same code through the run's pages.
+  it('shows them the run but not what it read or wrote', () => {
+    const h = harness(policy);
+    const steps = h.svc.runSteps(lee, 'run-1');
+    if (!steps.ok) throw new Error(steps.error);
+    expect(steps.steps[0]).toMatchObject({ id: 'answer', outcome: 'success', activity: [] });
+    expect(steps.steps[0].body).toBeUndefined();
+    const live = h.svc.runLive(lee, 'run-1');
+    if (!live.ok) throw new Error(live.error);
+    expect(live.run.state).toBe('done');
+    expect(live.activity).toEqual([]);
+    expect(h.svc.runFile(lee, 'run-1', 'refund.ts')).toMatchObject({ ok: false, error: expect.stringContaining('billing') });
+  });
+
+  it('shows the people on the repo and its manager everything, as before', () => {
+    const h = harness(policy);
+    for (const who of [sam, pat]) {
+      const steps = h.svc.runSteps(who, 'run-1');
+      if (!steps.ok) throw new Error(steps.error);
+      expect(steps.steps[0].body).toContain('refund.ts');
+      const live = h.svc.runLive(who, 'run-1');
+      expect(live.ok && live.activity.length).toBe(1);
+      expect(h.svc.runFile(who, 'run-1', 'refund.ts')).toMatchObject({ ok: true });
+    }
+  });
+
+  // The same text, through the report a chat reads and the worker's threads.
+  it('keeps what the run wrote out of its report and the worker’s threads', () => {
+    const h = harness(policy);
+    const report = h.svc.runReport(lee, 'run-1');
+    if (!report.ok) throw new Error(report.error);
+    expect(report.run.state).toBe('done');
+    expect(report.steps[0]).toMatchObject({ step: 'answer', status: 'success' });
+    expect(report.artifacts).toEqual([]);
+    expect(report.answer).toBeUndefined();
+    expect(report.withheld).toContain('billing');
+    const threads = h.svc.workerThreads(lee, 'reader');
+    if (!threads.ok) throw new Error(threads.error);
+    expect(threads.withheld).toEqual(['billing']);
+    expect(threads.threads.length).toBeGreaterThan(0);
+    expect(threads.threads[0].runs[0]).toMatchObject({ runId: 'run-1', state: 'done' });
+    expect(JSON.stringify([report, threads])).not.toContain('refund');
+  });
+
+  it('gives the people on the repo and its manager the report and threads whole', () => {
+    const h = harness(policy);
+    for (const who of [sam, pat, boss]) {
+      const report = h.svc.runReport(who, 'run-1');
+      if (!report.ok) throw new Error(report.error);
+      expect(report.withheld).toBeUndefined();
+      expect(JSON.stringify(report)).toContain('refund.ts');
+      const threads = h.svc.workerThreads(who, 'reader');
+      if (!threads.ok) throw new Error(threads.error);
+      expect(threads.withheld).toBeUndefined();
+      expect(JSON.stringify(threads.threads)).toContain('refund.ts');
+    }
+  });
+
+  // A listen trigger asked with the trigger's rights, whoever wrote the message.
+  it('asks for the person a Slack trigger heard', async () => {
+    const h = harness(policy);
+    const trigger: OrgCaller = { name: 'Billing questions', admin: true };
+    const ask = (slackUserId?: string) =>
+      h.svc.startAsk(trigger, 'reader', 'how are refunds calculated?', 'trigger', undefined, undefined, undefined, undefined, false, false, { ...(slackUserId ? { slackUserId } : {}), where: 'a channel' } as never);
+    expect(ask(LEE)).toMatchObject({ ok: false, error: expect.stringContaining('billing') });
+    for (const who of [SAM, PAT]) {
+      const res = ask(who);
+      if (!res.ok) throw new Error(`${who}: ${res.error}`);
+      await res.done;
+    }
+    expect(h.errands).toHaveLength(2);
+  });
+
+  // A retry that lost the message's author ran with the trigger's rights.
+  it('refuses a Slack message whose author isn’t known, and leaves other triggers alone', async () => {
+    const h = harness(policy);
+    const trigger: OrgCaller = { name: 'Billing questions', admin: true };
+    const unsigned = h.svc.startAsk(trigger, 'reader', 'how are refunds calculated?', 'trigger', undefined, undefined, undefined, undefined, false, false, { where: 'a channel' } as never);
+    expect(unsigned).toMatchObject({ ok: false, error: expect.stringContaining('billing') });
+    expect(h.audit.join('\n')).toContain('who wrote the message isn\'t known');
+    // A watch or a webhook has no author: set up by someone who could ask.
+    const watch = h.svc.startAsk(trigger, 'reader', 'a new ticket: refunds are wrong', 'trigger');
+    if (!watch.ok) throw new Error(watch.error);
+    await watch.done;
+    expect(h.errands).toHaveLength(1);
+    // No audience on the repo: an unsigned message is answered as before.
+    const open = harness({});
+    const res = open.svc.startAsk(trigger, 'reader', 'how are refunds calculated?', 'trigger', undefined, undefined, undefined, undefined, false, false, { where: 'a channel' } as never);
+    if (!res.ok) throw new Error(res.error);
+    await res.done;
+    expect(open.errands).toHaveLength(1);
   });
 });
