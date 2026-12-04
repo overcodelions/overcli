@@ -306,7 +306,7 @@ describe('typed input run through a substitution or by code', () => {
   });
 });
 
-// A run with no tool for its job made itself a control-plane token instead.
+// They decide who may call the server, and a line that runs them names no guarded path.
 describe('overcli’s token and org commands', () => {
   it('are refused wherever they stand as a command, in every mode', () => {
     for (const line of [

@@ -2,9 +2,9 @@
 //
 // `overcli tokens` and `overcli org` decide who may call the server and what
 // its org is. A person runs them from their own shell on the box. A run's
-// shell is the model's: one that found no tool for its job once made itself
-// a token to call the control plane with instead. So inside a run (its shell
-// carries the permission broker's variables) they refuse. A guard, not a
+// shell is the model's, and nothing a run is given to do needs them. So
+// inside a run (its shell carries the permission broker's variables) they
+// refuse. A guard, not a
 // wall: a run can clear the variables, which is why a gated Codex run is
 // also refused the line itself (codexGate.ts `runsOrgAdmin`), and why the
 // state they write is kept from a worker running as its own user.

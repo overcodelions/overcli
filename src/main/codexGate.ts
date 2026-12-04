@@ -535,9 +535,9 @@ function pastWrappers(words: string[]): string[] {
 
 /// overcli's own commands that decide who may call the server and what its
 /// org is: making or revoking tokens, reading or replacing the org. A run
-/// has no business with them: one that found no tool for its job made
-/// itself a token instead (`overcli tokens create --state-dir /data`), which
-/// names no guarded path. Looked for where a command stands, so a search
+/// has no business with them, and the credential guard's paths can't hold
+/// them: `overcli tokens create --state-dir /data` names a state folder,
+/// not the token file. Looked for where a command stands, so a search
 /// for the words (`rg "overcli tokens"`) is not one.
 const ORG_ADMIN_COMMANDS = new Set(['tokens', 'org']);
 /// Programs that run the package named after them (`npx overcli tokens`).

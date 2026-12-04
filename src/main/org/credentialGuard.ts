@@ -14,8 +14,8 @@
 // The server's own commands that decide who may call it (`overcli tokens`,
 // `overcli org`) are refused inside a run too: by the command itself
 // (cli/insideRun.ts), and for a gated Codex run by the gate, which sees the
-// line before it runs (codexGate.ts `runsOrgAdmin`). A run that found no
-// tool for its job once made itself a token instead.
+// line before it runs (codexGate.ts `runsOrgAdmin`). The path rules below
+// can't hold them: such a line names a state folder, not the token file.
 //
 // A guard, not a wall: the rules don't reach Claude's shell; a gated Codex
 // run is held to them for its edits and for paths its shell lines name, but
