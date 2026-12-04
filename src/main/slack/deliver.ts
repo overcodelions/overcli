@@ -27,6 +27,28 @@ const UPLOADABLE = /\.(md|markdown|txt|csv|json|html?|pdf|png|jpe?g|svg|docx|ppt
 export interface PostAs {
   name: string;
   iconUrl?: string;
+  /// What it does, shown short beside its name (`postedName`): with many
+  /// workers in a channel, "Vantage" alone says nothing.
+  tagline?: string;
+}
+
+/// How much of a tagline fits beside a name: Slack cuts a display name at 80,
+/// and every message carries it, so a hint rather than the whole line.
+export const POSTED_TAGLINE_MAX = 30;
+/// Words a cut can leave hanging at the end: "Triages tickets and…".
+const DANGLING = /\s+(?:and|or|the|a|an|of|for|to|with|in|on|at|by|from|&)$/i;
+
+/// The name a worker posts under: "Vantage (Competitive analyst)", the tagline
+/// cut at a word to `POSTED_TAGLINE_MAX`. No tagline, just the name.
+export function postedName(name: string, tagline?: string): string {
+  const t = (tagline ?? '').replace(/[()]/g, '').replace(/\s+/g, ' ').trim().replace(/[.;:,]+$/, '');
+  if (!t) return name;
+  if (t.length <= POSTED_TAGLINE_MAX) return `${name} (${t})`;
+  const head = t.slice(0, POSTED_TAGLINE_MAX + 1);
+  const space = head.lastIndexOf(' ');
+  let short = (space >= 12 ? head.slice(0, space) : t.slice(0, POSTED_TAGLINE_MAX)).replace(/[\s.;:,\-–—]+$/, '');
+  while (DANGLING.test(short)) short = short.replace(DANGLING, '');
+  return `${name} (${short}…)`;
 }
 
 export interface DeliverIo {

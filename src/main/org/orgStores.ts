@@ -497,6 +497,8 @@ export interface WorkerConfig {
   /// The line under its name; '' for none. Absent in versions kept before
   /// taglines were, which leave the current one alone when restored.
   tagline?: string;
+  /// Older versions have none.
+  slackTag?: string;
   mcpServers: string[];
   toolScopes?: Record<string, unknown>;
   trust: string;

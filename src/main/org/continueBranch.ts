@@ -35,6 +35,9 @@ export interface ContinueBranchDeps {
   fixAskedOn(workerId: string, branch: string, repos?: string[]): boolean;
   /// Still there on origin, and not merged into the repo's default branch.
   open(repo: ConnectedRepo, branch: string): Promise<boolean>;
+  /// Whether the server's record says this worker's runs pushed that branch
+  /// in that repo (prGate's pushers): runs are pruned, the record lasts.
+  pushedByWorker?(workerId: string, repo: ConnectedRepo, branch: string): boolean;
   /// Whether this worker works on the team's open pull requests (WorkerCaps.continueOpenPrs).
   mayContinueOpenPrs?(workerId: string): boolean;
   /// Whether the branch has an open pull request in that repo, asked of its host.
@@ -105,7 +108,8 @@ export async function continueBranchFor(
   // line, in any of this place's repos, whoever names it.
   const raw = continueBranchOf(args.prompt);
   const marked = raw && !repos.some((r) => isSharedLine(r, raw)) ? raw : null;
-  if (marked && (deps.fixAskedOn(args.workerId, marked, names) || pushedBy(ownRuns).some((p) => p.branch === marked))) return firstOpen([marked]);
+  const ownMarked = (b: string) => pushedBy(ownRuns).some((p) => p.branch === b) || repos.some((r) => deps.pushedByWorker?.(args.workerId, r, b) === true);
+  if (marked && (deps.fixAskedOn(args.workerId, marked, names) || ownMarked(marked))) return firstOpen([marked]);
   // A worker that looks after the team's pull requests may name anyone's,
   // but only a branch its host says has one open here: never a branch a
   // prompt merely mentions. A branch other pull requests merge into is fine

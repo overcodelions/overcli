@@ -29,7 +29,8 @@ import { TEST_SYSTEMS_FILE, TEST_SYSTEMS_VERSION, TEST_SYSTEMS_TOOL, type TestSy
 import { makeNotifyPerson, type NotifyPerson } from './notifyPerson';
 import { talkNotInPack } from '../../shared/flows/team';
 import type { AboutCard } from './aboutCards';
-import { isMissingScope, setChannelGuard, slackConnectCheck, listPeople, unescapeSlack, downloadFile, fetchMessage, fetchRecent, openIm, fetchThread, deleteMessage, lookupByEmail, openView, permalink, postMessage, slackRead, updateMessage, uploadFile } from './slackApi';
+import { postedName } from './deliver';
+import { isMissingScope, setChannelGuard, slackConnectCheck, listPeople, unescapeSlack, downloadFile, fetchMessage, fetchRecent, openIm, fetchThread, deleteMessage, addReaction, lookupByEmail, openView, permalink, postMessage, slackRead, updateMessage, uploadFile } from './slackApi';
 import { FrontDoor, namedWorker, type FrontDoorState, type FrontDoorWorker } from './frontDoor';
 import { isEmptyAudience } from '../../shared/org/policy';
 import { answerGeneral, routeRequest } from './frontDoorRoute';
@@ -56,7 +57,7 @@ import { digestDue } from '../org/orgService';
 import { Store } from '../store';
 import { setOrgModelDefaults } from '../../shared/modelCatalog';
 import { ceilingPreview } from '../../shared/flows/modelCeiling';
-import { isCodingWorker } from '../../shared/flows/worker';
+import { isCodingWorker, workerSlackTag } from '../../shared/flows/worker';
 import { loadAllFlows } from '../flows/storage';
 import { setProviderModels } from '../backends/providerModels';
 import { changesOfRun } from '../org/runChanges';
@@ -504,7 +505,7 @@ export function createOrgControl(
     ...triggerFiles(orgDir()),
     worker: (id) => {
       const w = engines.workerEngine.roster().find((x) => x.id === id);
-      return w ? { id: w.id, name: w.name, enabled: w.enabled, avatarUrl: w.avatarUrl ?? initialsPicture(w.id, w.name) } : null;
+      return w ? { id: w.id, name: w.name, enabled: w.enabled, tagline: workerSlackTag(w), avatarUrl: w.avatarUrl ?? initialsPicture(w.id, w.name) } : null;
     },
     ask: (workerId, triggerName, text, startsOnItsOwn, about) => {
       const started = org.startAsk({ name: triggerName, admin: true }, workerId, text, 'trigger', undefined, undefined, undefined, about?.said, false, startsOnItsOwn, about ? { ...(about.slackUserId ? { slackUserId: about.slackUserId } : {}), where: about.where } : undefined);
@@ -531,7 +532,7 @@ export function createOrgControl(
       post: async (channel, text, threadTs, as) => {
         const bot = configuredSlackToken('bot');
         if (!bot || !slack.teamId()) return false;
-        let res = await postMessage(bot, { channel, text, ...(threadTs ? { threadTs } : {}), ...(as ? { username: as.name, ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {}) });
+        let res = await postMessage(bot, { channel, text, ...(threadTs ? { threadTs } : {}), ...(as ? { username: postedName(as.name, as.tagline), ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {}) });
         // An app installed before it could post under another name: as
         // itself, the worker's name in front unless the text already leads with it.
         if (!res.ok && as && isMissingScope(res.error)) res = await postMessage(bot, { channel, text: text.startsWith(`*${as.name}*`) ? text : `*${as.name}:* ${text}`, ...(threadTs ? { threadTs } : {}) });
@@ -541,7 +542,7 @@ export function createOrgControl(
       postTs: async (channel, text, threadTs, as, blocks) => {
         const bot = configuredSlackToken('bot');
         if (!bot || !slack.teamId()) return null;
-        const who = as ? { username: as.name, ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {};
+        const who = as ? { username: postedName(as.name, as.tagline), ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {};
         let res = await postMessage(bot, { channel, text, threadTs, ...who, ...(blocks ? { blocks } : {}) });
         if (!res.ok && as && isMissingScope(res.error)) res = await postMessage(bot, { channel, text, threadTs, ...(blocks ? { blocks } : {}) });
         return res.ok ? res.data.ts : null;
@@ -874,6 +875,7 @@ export function createOrgControl(
           id: w.id,
           name: w.name,
           ...(w.tagline ? { tagline: w.tagline } : {}),
+          ...(w.slackTag ? { slackTag: w.slackTag } : {}),
           ...(roster.get(w.id)?.jobDescription ? { job: roster.get(w.id)!.jobDescription } : {}),
           ...(w.manager ? { manager: w.manager } : {}),
           ...(w.tools.length ? { tools: w.tools.filter((t) => t.ok).map((t) => t.name) } : {}),
@@ -919,7 +921,7 @@ export function createOrgControl(
       post: async (channel, text, threadTs, as) => {
         const token = bot();
         if (!token) return false;
-        let res = await postMessage(token, { channel, text, threadTs, ...(as ? { username: as.name, ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {}) });
+        let res = await postMessage(token, { channel, text, threadTs, ...(as ? { username: postedName(as.name, as.tagline), ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {}) });
         // An app installed before it could post under another name: as
         // itself, the worker's name written in front instead.
         if (!res.ok && as && isMissingScope(res.error)) res = await postMessage(token, { channel, text: `*${as.name}:* ${text}`, threadTs });
@@ -962,6 +964,13 @@ export function createOrgControl(
         const res = await deleteMessage(token, { channel, ts });
         return res.ok;
       },
+      react: async (channel, ts, name) => {
+        const token = bot();
+        if (!token) return false;
+        const res = await addReaction(token, { channel, ts, name });
+        if (!res.ok) log('warn', 'slack', `The front door could not react in ${channel}: ${res.error}`);
+        return res.ok;
+      },
       openView: async (triggerId, view) => {
         const token = bot();
         if (!token) return false;
@@ -972,7 +981,7 @@ export function createOrgControl(
       postTs: async (channel, text, threadTs, as, blocks) => {
         const token = bot();
         if (!token) return null;
-        const who = as ? { username: as.name, ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {};
+        const who = as ? { username: postedName(as.name, as.tagline), ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) } : {};
         let res = await postMessage(token, { channel, text, threadTs, ...who, ...(blocks ? { blocks } : {}) });
         if (!res.ok && as && isMissingScope(res.error)) res = await postMessage(token, { channel, text, threadTs, ...(blocks ? { blocks } : {}) });
         return res.ok ? res.data.ts : null;
@@ -1058,7 +1067,7 @@ export function createOrgControl(
       const runId = engines.flowRuntime.runIdForConversation(conversationId);
       const run = runId ? engines.flowRuntime.getRun(runId) : null;
       const w = run?.workerId ? engines.workerEngine.get(run.workerId) : undefined;
-      return w ? { id: w.id, name: w.name, ...(w.avatarUrl ? { avatarUrl: w.avatarUrl } : {}), ...(run?.id ? { runId: run.id } : {}) } : undefined;
+      return w ? { id: w.id, name: w.name, tagline: workerSlackTag(w), ...(w.avatarUrl ? { avatarUrl: w.avatarUrl } : {}), ...(run?.id ? { runId: run.id } : {}) } : undefined;
     },
     // A reply under a worker's channel post (its shift's top ten, say) goes
     // to that worker, with the run as its context.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  grantedGitSubcommands,
   alwaysAllowRule,
   bashAllowPrefix,
   decideBeforeAsking,
@@ -543,3 +544,47 @@ describe('git fetch, where a read check allows it', () => {
     expect(bashReadsOnlyUnder(cmd, root, [root], { fetches: true })).toBe(false);
   });
 });
+
+describe('git reads a test run\'s step grants by name', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'grantread-'));
+  const granted = grantedGitSubcommands(['Read', 'Bash(git diff:*)', 'Bash(git log:*)']);
+
+  it('reads the grants the way a real run approves them', () => {
+    expect([...granted].sort()).toEqual(['diff', 'log']);
+    expect([...grantedGitSubcommands(['Bash'])]).toEqual(['*']);
+    expect([...grantedGitSubcommands(['Bash(git:*)'])]).toEqual(['*']);
+    expect([...grantedGitSubcommands(['Bash(git log --oneline:*)'])]).toEqual(['log']);
+    // An exact grant approves only the bare command, so it opens no flags.
+    expect([...grantedGitSubcommands(['Bash(git diff)', 'Bash(rg:*)'])]).toEqual([]);
+  });
+
+  it.each([
+    'git diff --function-context origin/master...HEAD',
+    'git diff --diff-algorithm=histogram HEAD~1',
+    'git diff --color-moved=zebra origin/master...HEAD',
+    'git diff --ignore-submodules origin/master...HEAD -- src/',
+    'git log --oneline --ancestry-path abc123..def456',
+    'git log --no-walk HEAD',
+    'git diff --src-prefix=a/ --dst-prefix=b/ origin/master...HEAD | head -400',
+  ])('lets a granted read take its flags: %s', (cmd) => {
+    expect(bashReadsOnlyUnder(cmd, root, [root])).toBe(false);
+    expect(bashReadsOnlyUnder(cmd, root, [root], { grantedGit: granted })).toBe(true);
+  });
+
+  it.each([
+    'git diff --output=/tmp/x.diff HEAD~1',
+    'git diff --out=/tmp/x.diff HEAD~1',
+    'git diff --ext-diff HEAD~1',
+    'git log --textconv -p',
+    'git diff --no-index /etc/passwd a',
+    'git -c diff.external=sh diff HEAD~1',
+    'git diff HEAD~1 > /tmp/x.diff',
+    'git log $(git rev-parse HEAD)',
+    // Not granted by name: the reader's own flag list still decides.
+    'git show --function-context HEAD',
+    'git grep -O less needle',
+  ])('still refuses what writes, runs something or isn\'t granted: %s', (cmd) => {
+    expect(bashReadsOnlyUnder(cmd, root, [root], { grantedGit: granted })).toBe(false);
+  });
+});
+

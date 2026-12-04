@@ -103,6 +103,11 @@ export interface WorkerCaps {
   /// request in its place counts, so its fixes land on that pull request.
   /// An admin's call: it pushes onto branches other people opened.
   continueOpenPrs?: boolean;
+  /// Its own pull requests (on branches its runs pushed) are watched for
+  /// conflicts and broken builds, and it's woken to fix them, in every repo it
+  /// works in. Absent: on; only `false` turns it off. Its manager's call: it
+  /// only ever touches branches it pushed itself.
+  keepOwnPrsMergeable?: boolean;
   /// May hand a task to its manager's overcli desktop (the server's
   /// ask_desktop): browser work with their sign-ins, design, local files.
   /// The manager's call; each task still waits for them to allow it.
@@ -140,6 +145,10 @@ export interface Worker {
   /// still finds it, unless another worker has since taken that name.
   formerNames?: string[];
   tagline?: string;
+  /// A few words shown beside its name on what it posts in Slack:
+  /// "Vantage (Competitive analyst)". Absent: its tagline, cut short
+  /// (`workerSlackTag`). Kept apart so the tagline can stay a full line.
+  slackTag?: string;
   /// Two or three example errands, in the user's own voice, offered as
   /// one-click starters at the worker's desk.
   ///
@@ -869,6 +878,15 @@ export function workerTagline(worker: Pick<Worker, 'tagline' | 'jobDescription'>
   const explicit = worker.tagline?.trim();
   if (explicit) return clampTagline(explicit);
   return clampTagline(deriveTagline(worker.jobDescription ?? ''));
+}
+
+/// How long a Slack tag may be: it sits beside the name on every message.
+export const SLACK_TAG_MAX = 30;
+
+/// What goes beside its name in Slack: its own Slack tag, else its tagline
+/// (cut to fit where it's posted).
+export function workerSlackTag(worker: Pick<Worker, 'slackTag' | 'tagline' | 'jobDescription'>): string {
+  return worker.slackTag?.trim() || workerTagline(worker);
 }
 
 function deriveTagline(job: string): string {

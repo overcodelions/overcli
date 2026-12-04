@@ -8341,6 +8341,16 @@ export const CONSOLE_JS = String.raw`
             if (x.ok === false) { skip.checked = !skip.checked; skipOut.appendChild(msg(x)); } else { w.skipCheckpoints = skip.checked; skipOut.appendChild(msg(x, 'Saved. It applies from its next run.')); }
           });
         };
+        // Its own pull requests: kept mergeable unless its manager turns it off.
+        var own = w.youManage || state.me.admin ? h('input', { type: 'checkbox', checked: w.keepOwnPrsMergeable !== false }) : null;
+        var ownOut = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
+        if (own) own.onchange = function () {
+          own.disabled = true;
+          api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { keepOwnPrsMergeable: own.checked } }).then(function (x) {
+            own.disabled = false; ownOut.textContent = '';
+            if (x.ok === false) { own.checked = !own.checked; ownOut.appendChild(msg(x)); } else { if (own.checked) delete w.keepOwnPrsMergeable; else w.keepOwnPrsMergeable = false; ownOut.appendChild(msg(x, 'Saved. The next check uses it.')); }
+          });
+        };
         var prs = state.me.admin ? h('input', { type: 'checkbox', checked: !!w.continueOpenPrs }) : null;
         var prsOut = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
         if (prs) prs.onchange = function () {
@@ -8523,7 +8533,9 @@ export const CONSOLE_JS = String.raw`
           others: section('Work from others', 'When someone other than its manager asks.',
             h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap' }, h('span', { style: 'font-size:13px', text: othersLine }))),
           teamPrs: section('Team pull requests', 'Whether it may add its fixes to pull requests other people opened, when its work names one. Only a branch with an open pull request; never forced, and a conflict it leaves unresolved is never pushed.',
-            [prs ? h('div', { class: 'row', style: 'gap:10px' }, h('label', { class: 'toggle' }, prs, h('span', { text: 'Push fixes to the team’s open pull requests' })), prsOut)
+            [own ? h('div', { class: 'row', style: 'gap:10px' }, h('label', { class: 'toggle' }, own, h('span', { text: 'Keep its own pull requests mergeable (it merges the default branch in and resolves conflicts, in every repo it works in)' })), ownOut)
+              : h('p', { class: 'faint', style: 'font-size:13px', text: w.keepOwnPrsMergeable === false ? 'It leaves conflicts on its own pull requests to people. Its manager can change that.' : 'It keeps its own pull requests mergeable, resolving conflicts when the default branch moves.' }),
+            prs ? h('div', { class: 'row', style: 'gap:10px' }, h('label', { class: 'toggle' }, prs, h('span', { text: 'Push fixes to the team’s open pull requests' })), prsOut)
               : h('p', { class: 'faint', style: 'font-size:13px', text: w.continueOpenPrs ? 'It pushes fixes to the team’s open pull requests. An admin set this.' : 'It only adds to pull requests it opened. Only an admin can change that.' }),
             w.continueOpenPrs ? prPeople(w, 'prAuthors', 'Only pull requests by', 'Everyone’s', 'Whose pull requests it fixes broken builds and conflicts on, as Bitbucket or GitHub names them, comma separated. Empty: everyone’s.') : null,
             w.continueOpenPrs ? prPeople(w, 'prCommentAuthors', 'Also fix review comments on pull requests by', 'Nobody’s', 'Whose pull requests it also fixes valid, quick review comments on, AI reviewers’ included. Empty: none; it leaves review comments to people.') : null]),
@@ -17891,7 +17903,7 @@ export const CONSOLE_JS = String.raw`
           } })) : null),
       h('span', { class: 'muted', style: 'font-size:13.5px', text: triggerWhen(t) + ' → ' + (t.notifyOnly ? 'says what changed' : (t.startsOnItsOwn ? 'starts on its own: ' : '') + t.instructions.split('\n')[0].slice(0, 140)) + (deliver.length ? ' → ' + deliver.join(', ') : '') }),
       tracked,
-      h('span', { class: 'faint', text: [t.handledTotal + ' handled', t.handledToday + ' today of ' + t.maxPerDay, t.lastFiredAt ? 'last ' + ago(t.lastFiredAt) : 'not set off yet', t.kind === 'watch' && t.lastPolledAt ? 'checked ' + ago(t.lastPolledAt) : null, t.kind === 'watch' && t.seeded ? (t.lastFiredAt ? 'has seen ' + plural(t.seenCount || 0, 'item', 'items') : 'watching for new ones — ' + plural(t.seenCount || 0, 'item', 'items') + ' already there skipped') : null].filter(Boolean).join(' · ') }),
+      h('span', { class: 'faint', text: [t.handledTotal + ' handled', t.handledToday + ' today of ' + t.maxPerDay, t.overLimitToday ? t.overLimitToday + ' skipped for the limit' : null, t.lastFiredAt ? 'last ' + ago(t.lastFiredAt) : 'not set off yet', t.kind === 'watch' && t.lastPolledAt ? 'checked ' + ago(t.lastPolledAt) : null, t.kind === 'watch' && t.seeded ? (t.lastFiredAt ? 'has seen ' + plural(t.seenCount || 0, 'item', 'items') : 'watching for new ones — ' + plural(t.seenCount || 0, 'item', 'items') + ' already there skipped') : null].filter(Boolean).join(' · ') }),
       t.lastError ? h('div', { class: 'msg err', text: t.lastError }) : null,
       out]);
     return row;

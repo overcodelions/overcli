@@ -20,7 +20,8 @@
 import { randomUUID } from 'node:crypto';
 import type { FlowRun } from '../../shared/flows/schema';
 import { flowRunTitle } from '../../shared/flows/schema';
-import type { Worker } from '../../shared/flows/worker';
+import { workerSlackTag, type Worker } from '../../shared/flows/worker';
+import { postedName } from './deliver';
 import { managerFor } from '../../shared/flows/org';
 import type { UUID } from '../../shared/types';
 import { authTest, escapeMrkdwn, openIm, postMessage, updateMessage, type FetchLike, type SlackIdentity, uploadFile } from './slackApi';
@@ -377,7 +378,7 @@ export class SlackBridge {
         channel: earlier?.channel ?? im.data,
         text,
         blocks,
-        username: worker.name,
+        username: postedName(worker.name, workerSlackTag(worker)),
         iconUrl: worker.avatarUrl ?? initialsPicture(worker.id, worker.name),
         // Shown in the conversation too, so asking again still notifies.
         ...(earlier ? { threadTs: earlier.threadTs, broadcast: true } : inThread ? { threadTs: inThread.threadTs } : {}),
@@ -396,6 +397,7 @@ export class SlackBridge {
       ...(exchange ? { exchangeId: exchange.id } : {}),
       workerId: worker.id,
       workerName: worker.name,
+      workerTagline: workerSlackTag(worker),
       managerSlackUserId,
       channel: posted.data.channel,
       threadTs: earlier?.threadTs ?? inThread?.threadTs ?? posted.data.ts,
@@ -445,7 +447,7 @@ export class SlackBridge {
   private async reply(t: SlackThread, text: string): Promise<void> {
     const bot = this.deps.tokens().bot;
     if (!bot) return;
-    const res = await postMessage(bot, { channel: t.channel, threadTs: t.threadTs, text, username: t.workerName }, this.deps.fetchImpl);
+    const res = await postMessage(bot, { channel: t.channel, threadTs: t.threadTs, text, username: postedName(t.workerName, t.workerTagline) }, this.deps.fetchImpl);
     if (!res.ok) this.deps.log('warn', `Could not reply in Slack: ${res.error}`);
   }
 

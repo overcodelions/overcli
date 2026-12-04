@@ -27,14 +27,14 @@ function flow(): Flow {
 }
 
 function harness(run: Partial<FlowRun>) {
-  const sends: Array<{ permissionMode?: string; enabledTools?: string[]; mcpAllowlist?: string[]; mcpDeniedTools?: string[] }> = [];
+  const sends: Array<{ permissionMode?: string; enabledTools?: string[]; mcpAllowlist?: string[]; mcpDeniedTools?: string[]; prompt?: string }> = [];
   const answers: Array<[string, boolean]> = [];
   const notes: string[] = [];
   const runner = {
     prewarm: () => {},
     dropIfPrewarmed: () => {},
-    send: (args: { permissionMode?: string; enabledTools?: string[]; mcpAllowlist?: string[]; mcpDeniedTools?: string[] }) => {
-      sends.push({ permissionMode: args.permissionMode, enabledTools: args.enabledTools, mcpAllowlist: args.mcpAllowlist, mcpDeniedTools: args.mcpDeniedTools });
+    send: (args: { permissionMode?: string; enabledTools?: string[]; mcpAllowlist?: string[]; mcpDeniedTools?: string[]; prompt?: string }) => {
+      sends.push({ permissionMode: args.permissionMode, enabledTools: args.enabledTools, mcpAllowlist: args.mcpAllowlist, mcpDeniedTools: args.mcpDeniedTools, prompt: args.prompt });
       return { ok: true as const };
     },
     respondPermission: (_c: string, requestId: string, approved: boolean, ...rest: unknown[]) => { answers.push([requestId, approved]); notes.push(String(rest[3] ?? '')); },
@@ -57,8 +57,8 @@ function harness(run: Partial<FlowRun>) {
     ...run,
   };
   (rt as never as { runs: Map<UUID, FlowRun> }).runs.set(RUN_ID, r);
-  const ask = (requestId: string, toolName: string) => {
-    const ev = { timestamp: Date.now(), kind: { type: 'permissionRequest', info: { requestId, toolName, description: '', toolInput: '' } } };
+  const ask = (requestId: string, toolName: string, toolInput: unknown = '') => {
+    const ev = { timestamp: Date.now(), kind: { type: 'permissionRequest', info: { requestId, toolName, description: '', toolInput } } };
     (rt as never as { observeEvent: (e: MainToRendererEvent) => void }).observeEvent({ type: 'stream', conversationId: 'conv-1' as UUID, events: [ev as never] });
     return (ev.kind.info as { decisionNote?: string }).decisionNote;
   };
@@ -213,11 +213,69 @@ describe('a test run', () => {
     expect(h.answers).toEqual([['read', true], ['app', true]]);
   });
 
+  it('reads with git the way its real run does: a step that grants `git diff` takes its flags', async () => {
+    const review = flow();
+    review.steps[0] = { ...review.steps[0], tools: ['Read', 'Bash(git diff:*)', 'Bash(git log:*)'] };
+    const h = harness({ ...trial, flowSnapshot: review });
+    h.rt.resumeRun({ runId: RUN_ID });
+    await flush();
+    // Approved ahead in a real run; here each comes to the check instead.
+    expect(h.sends[0].enabledTools).not.toContain('Bash(git diff:*)');
+    h.ask('ranged', 'Bash', { command: 'git log --oneline --ancestry-path abc123..def456' });
+    h.ask('diff', 'Bash', { command: 'git diff --function-context origin/master...HEAD | head -400' });
+    h.ask('show', 'Bash', { command: 'git show --function-context HEAD' });
+    h.ask('out', 'Bash', { command: 'git diff --output=/tmp/x.diff HEAD~1' });
+    expect(h.answers).toEqual([['ranged', true], ['diff', true], ['show', false], ['out', false]]);
+  });
+
   it('doesn’t stop for approval, since nothing outside can change', () => {
     const step = { id: 's', role: 'custom', tools: ['mcp__atlassian__createJiraIssue'], output: 'a.md', effect: 'external', pauseBefore: true } as never;
     const base = { workerId: 'w' as never, allowExternalActions: false, externalActionRunGrant: [] };
     expect(pauseReasonBeforeStep(base, step)).toBe('externalAction');
     expect(pauseReasonBeforeStep({ ...base, trial: true }, step)).toBeNull();
+  });
+});
+
+describe('picking a stopped run up again', () => {
+  // A ticket flow stopped by its eval: the work before it is kept, and the
+  // step re-run hears what the eval found, as a send-back would tell it.
+  const stopped = () => {
+    const f = flow();
+    f.steps.push({ id: 'eval', participantId: 'primary', role: 'custom', inputs: ['triage.md'], tools: [], output: 'eval.md' } as never);
+    return {
+      ...paused,
+      flowSnapshot: f,
+      state: { kind: 'aborted' } as never,
+      artifacts: {
+        'triage.md': { name: 'triage.md', kind: 'markdown', body: 'Triaged.', producedByStepId: 'triage', producedAt: 1 },
+        'eval.md': { name: 'eval.md', kind: 'markdown', body: 'CHANGES REQUESTED\n1. Revert list.component.spec.ts: the plan forbids spec edits.', producedByStepId: 'eval', producedAt: 2 },
+      },
+    } as never;
+  };
+
+  it('re-runs the step with the findings that stopped it', async () => {
+    const h = harness(stopped());
+    const res = h.rt.rerunFromStep({ runId: RUN_ID, stepId: 'triage', feedback: { fromStepId: 'eval', reason: '"eval" stopped this run.' } });
+    expect(res.ok).toBe(true);
+    await flush();
+    expect(h.sends).toHaveLength(1);
+    expect(h.sends[0].prompt).toContain('Rejected by step "eval"');
+    expect(h.sends[0].prompt).toContain('Revert list.component.spec.ts');
+  });
+
+  it('a plain re-run carries no stale findings', async () => {
+    const h = harness(stopped());
+    expect(h.rt.rerunFromStep({ runId: RUN_ID, stepId: 'triage' }).ok).toBe(true);
+    await flush();
+    expect(h.sends[0].prompt).not.toContain('Rejected by step');
+  });
+
+  it('refuses when its working folder is gone', () => {
+    const h = harness({ ...(stopped() as object), worktreePath: '/tmp/overcli-no-such-worktree-rerun' } as never);
+    const res = h.rt.rerunFromStep({ runId: RUN_ID, stepId: 'triage' });
+    expect(res).toMatchObject({ ok: false });
+    expect(!res.ok && res.error).toContain('cleaned up');
+    expect(h.sends).toHaveLength(0);
   });
 });
 

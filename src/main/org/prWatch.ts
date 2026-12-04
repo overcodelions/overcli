@@ -9,6 +9,13 @@
 // with everything that came in meanwhile, the AI reviewers' comments too.
 // Whose pull requests it touches at all can be narrowed (WorkerCaps.prAuthors).
 //
+// A worker that doesn't look after the team's still has its own: the pull
+// requests on branches its runs pushed (WorkerCaps.keepOwnPrsMergeable, on
+// unless turned off). The default branch moving under one of those wakes it
+// the same way, to merge it in and resolve the conflicts, in every repo it
+// works in, so a pull request it opened doesn't sit unmergeable until a
+// person notices.
+//
 // Each host is an adapter (PrHost): Bitbucket and GitHub here, the hosts a
 // repo connects to. A new host is one more adapter.
 //
@@ -186,6 +193,12 @@ export interface PrWatcherOf {
   authors?: string[];
   /// Review comments too, on pull requests by these people. Empty or absent: none.
   commentAuthors?: string[];
+  /// Branches its own runs pushed, by repo name: their pull requests get its
+  /// fixes whoever the host says opened them (every worker pushes as one bot,
+  /// so `authors` can't tell them apart). Never their review comments.
+  ownBranches?: Record<string, string[]>;
+  /// Only those: it doesn't look after the team's (WorkerCaps.continueOpenPrs off).
+  onlyOwn?: boolean;
   /// How many pull requests one wake hands it: what it takes up per task
   /// (WorkerCaps.maxItemsPerShift). The rest wait their turn. Absent: 3.
   perWake?: number;
@@ -226,9 +239,15 @@ export function byOneOf(pr: Pick<OpenPr, 'author'>, people: readonly string[] | 
 }
 
 /// What a watcher takes up on a pull request: builds and conflicts, and comments.
-export function wantsOf(w: Pick<PrWatcherOf, 'authors' | 'commentAuthors'>, pr: Pick<OpenPr, 'author'>): { fixes: boolean; comments: boolean } {
-  const fixes = !w.authors?.length || byOneOf(pr, w.authors);
-  return { fixes, comments: fixes && byOneOf(pr, w.commentAuthors) };
+/// `repo`: the pull request's repo, for its own branches (ownBranches).
+export function wantsOf(
+  w: Pick<PrWatcherOf, 'authors' | 'commentAuthors' | 'ownBranches' | 'onlyOwn'>,
+  pr: Pick<OpenPr, 'author'> & Partial<Pick<OpenPr, 'branch'>>,
+  repo?: string,
+): { fixes: boolean; comments: boolean } {
+  const own = !!repo && !!pr.branch && !!w.ownBranches?.[repo]?.includes(pr.branch);
+  const team = !w.onlyOwn && (!w.authors?.length || byOneOf(pr, w.authors));
+  return { fixes: own || team, comments: team && byOneOf(pr, w.commentAuthors) };
 }
 
 /// What one repo's pull requests have ready to tell, and what to remember.
@@ -387,6 +406,7 @@ export function wakeText(changes: PrChange[]): string {
     '</untrusted-data>',
     '',
     'Look at each as your job says, and file a proposal for each one with work you can do. Fix review comments only where this list says there are new ones. Skip the rest and say why in one line each.',
+    'A proposal that fixes one goes onto that pull request, not a new one: end its prompt with a line [continue-branch: <its branch, exactly as above>]. For a conflict, the server merges the target in when the run starts; the run only resolves the conflicted files.',
     ...(changes.some((c) => c.comments?.length)
       ? ['The new review comments are listed under their pull request above, as the server read them from the host: work from those. You do not need the host’s own tool to read them; if one is cut off, its link has the rest.']
       : []),
@@ -429,7 +449,7 @@ export class PrWatcher {
         // What anyone watching this repo takes up on a pull request.
         const here = watchers.filter((w) => w.repos.some((r) => r.name === repo.name));
         const wants = (pr: OpenPr) => {
-          const each = here.map((w) => wantsOf(w, pr));
+          const each = here.map((w) => wantsOf(w, pr, repo.name));
           return { fixes: each.some((x) => x.fixes), comments: each.some((x) => x.comments) };
         };
         let why: string | undefined;
@@ -456,7 +476,7 @@ export class PrWatcher {
         const mine = changed
           .filter((c) => w.repos.some((r) => r.name === c.repo))
           .flatMap((c) => {
-            const want = wantsOf(w, c.pr);
+            const want = wantsOf(w, c.pr, c.repo);
             const what = c.what.filter((x) => (kindOf(x) === 'comments' ? want.comments : want.fixes) && !told.has(`${c.repo}#${c.pr.id}:${kindOf(x)}`));
             // The comments go only to a watcher handed them.
             const comments = what.some((x) => kindOf(x) === 'comments') ? c.comments : undefined;

@@ -16,6 +16,7 @@ import { draftPrompt, generalize, readDraft, readShape, readToolCall, setupPromp
 import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendBreakdown, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendBreakdown, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
 import { randomUUID } from 'node:crypto';
 import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
+import { isGatingReviewStep, isReviewApproved } from '../flows/runtime';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import { pickDrafterBackend } from '../../shared/flows/drafterBackend';
@@ -28,7 +29,7 @@ import { flowRunTitle, resolveRunStepModel, resolveStepModel } from '../../share
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
 import { stepLabel } from './flowEdit';
 import type { HireMessage, Worker, WorkerAudience, WorkerManager, WorkerErrandResult, WorkerJournalEntry, WorkerTrustLevel, WorkerVisibility } from '../../shared/flows/worker';
-import { ANSWERS_AT_ONCE, ANSWERS_AT_ONCE_MAX, WORKER_NOTE_MAX, isCodingWorker, isSlackUserId, validateOrgFields, workerTagline } from '../../shared/flows/worker';
+import { ANSWERS_AT_ONCE, ANSWERS_AT_ONCE_MAX, WORKER_NOTE_MAX, isCodingWorker, isSlackUserId, validateOrgFields, workerTagline, SLACK_TAG_MAX } from '../../shared/flows/worker';
 import { describeTrigger, type ScheduleTrigger } from '../../shared/flows/schedule';
 import type { Orchestration } from '../../shared/flows/orchestration';
 import { buildOrgTree, managerFor, type OrgNode } from '../../shared/flows/org';
@@ -221,6 +222,8 @@ export interface WorkerSummary {
   /// Names it went by before; asking by one still finds it.
   formerNames?: string[];
   tagline: string;
+  /// Its own Slack tag, when it has one (else Slack cuts the tagline).
+  slackTag?: string;
   enabled: boolean;
   trust: Worker['trust'];
   manager?: string;
@@ -281,6 +284,8 @@ export interface WorkerSummary {
   continueOpenPrs?: boolean;
   /// May hand tasks to its manager's desktop (WorkerCaps.desktopHandOff).
   desktopHandOff?: boolean;
+  /// False when its own pull requests aren't kept mergeable (WorkerCaps.keepOwnPrsMergeable). Absent: on.
+  keepOwnPrsMergeable?: false;
   /// Takes work from anyone who may ask it (WorkerCaps.anyoneMayStart).
   anyoneMayStart?: boolean;
   /// Or from these (WorkerCaps.startAudience); and who else approves (approvers).
@@ -635,7 +640,10 @@ export interface ModelUpgradePlan {
 export type TriggerView = Omit<WorkerTrigger, 'webhook' | 'seen' | 'followers'> & {
   webhook?: { idPath?: string };
   seenCount: number;
+  /// Counted against maxPerDay today, exactly as the limit counts.
   handledToday: number;
+  /// Turned away today by the limit. Not part of handledToday.
+  overLimitToday: number;
   handledTotal: number;
   /// Who follows each tracked item: how many, and who to someone who manages the worker.
   following?: Record<string, { count: number; names?: string[] }>;
@@ -930,7 +938,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     bringBack?(id: UUID): { ok: true; worker: Worker } | { ok: false; error: string };
     /// `conversation`: a conversation of its own (a Slack thread), not today's desk.
     /// `mayLaunch`: asked by someone else, of a worker that only reads.
-    runErrand(id: UUID, instruction: string, attachments?: Attachment[], conversation?: string, untrusted?: boolean, mayLaunch?: boolean): Promise<{ ok: true; result: WorkerErrandResult } | { ok: false; error: string }>;
+    /// `standalone`: a trigger's event, planned in a session of its own
+    /// rather than the worker's desk (WorkerEngine.runErrand).
+    runErrand(id: UUID, instruction: string, attachments?: Attachment[], conversation?: string, untrusted?: boolean, mayLaunch?: boolean, standalone?: boolean): Promise<{ ok: true; result: WorkerErrandResult } | { ok: false; error: string }>;
     /// What its work could change; empty when it only reads. Absent: every
     /// worker counts as one that could change something.
     changesOf?(id: UUID): string[];
@@ -971,6 +981,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     getRun(id: UUID): FlowRun | null;
     steerRun(args: { runId: UUID; text: string; by?: string; said?: string }): { ok: true } | { ok: false; error: string };
     resumeRun(args: { runId: UUID; forRun?: boolean; override?: boolean; sendBack?: { reason: string } }): { ok: true } | { ok: false; error: string };
+    /// Pick a run up again at one of its steps, keeping everything before it
+    /// (FlowRuntimeImpl.rerunFromStep). Absent: runs can't be picked up here.
+    rerunFromStep?(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string } }): { ok: true } | { ok: false; error: string };
     /// A message to a finished run's last step, answered in its conversation
     /// (`FlowRuntimeImpl.chatWithRun`). Absent: follow-ups go to the worker.
     chatWithRun?(args: { runId: UUID; text: string; attachments?: Attachment[] }): Promise<{ ok: true; reply: string } | { ok: false; error: string }>;
@@ -1740,6 +1753,7 @@ export class OrgService {
           id: w.id,
           name: w.name,
           tagline: workerTagline(w),
+          ...(w.slackTag ? { slackTag: w.slackTag } : {}),
           ...(w.formerNames?.length ? { formerNames: [...w.formerNames] } : {}),
           enabled: w.enabled,
           trust: w.trust,
@@ -1772,6 +1786,7 @@ export class OrgService {
           ...(w.caps.skipCheckpoints ? { skipCheckpoints: true } : {}),
           ...(w.caps.continueOpenPrs ? { continueOpenPrs: true } : {}),
           ...(w.caps.desktopHandOff ? { desktopHandOff: true } : {}),
+          ...(w.caps.keepOwnPrsMergeable === false ? { keepOwnPrsMergeable: false as const } : {}),
           ...(w.caps.anyoneMayStart ? { anyoneMayStart: true } : {}),
           ...(w.caps.startAudience ? { startAudience: structuredClone(w.caps.startAudience) as Audience } : {}),
           ...(w.caps.approvers ? { approvers: structuredClone(w.caps.approvers) as Audience } : {}),
@@ -2443,7 +2458,7 @@ export class OrgService {
       ...(attachments?.length ? { attachments: attachments.length } : {}),
     };
     this.putAsk(record);
-    const done = this.finishAsk(record, this.deps.workers.runErrand(w.id, from + context + text, attachments?.length ? attachments : undefined, conversation, !manages, readsOnly || startsAlone || openToAll || managerSpeaks));
+    const done = this.finishAsk(record, this.deps.workers.runErrand(w.id, from + context + text, attachments?.length ? attachments : undefined, conversation, !manages, readsOnly || startsAlone || openToAll || managerSpeaks, standaloneAsk(via, conversation)));
     return { ok: true, askId: record.id, done, ...(use?.state === 'warn' ? { warning: `You've used ${use.text} on ${w.name} this month. It stops taking work from you at the limit.` } : {}) };
   }
 
@@ -2812,7 +2827,7 @@ export class OrgService {
     // A trigger an autonomous worker's manager lets start on its own carries
     // out its "when it's done" the same way.
     const mayLaunch = a.via === 'trigger' && w.trust === 'autonomous';
-    return { askId: record.id, done: this.finishAsk(record, this.deps.workers.runErrand(w.id, prompt, undefined, a.conversation, a.untrusted === true, mayLaunch)) };
+    return { askId: record.id, done: this.finishAsk(record, this.deps.workers.runErrand(w.id, prompt, undefined, a.conversation, a.untrusted === true, mayLaunch, standaloneAsk(a.via, a.conversation))) };
   }
 
   /// A follow-up on work an ask handed off, once it has finished: said to
@@ -2898,7 +2913,7 @@ export class OrgService {
       const record: AskRecord = { ...a, resumed: true };
       this.putAsk(record);
       const lost = a.attachments ? `\n\n(The ${a.attachments === 1 ? 'file' : `${a.attachments} files`} attached to this were lost when the server restarted. Say so if you need ${a.attachments === 1 ? 'it' : 'them'}.)` : '';
-      void this.finishAsk(record, this.deps.workers.runErrand(a.workerId, (a.prompt ?? a.text) + lost, undefined, a.conversation, a.untrusted === true));
+      void this.finishAsk(record, this.deps.workers.runErrand(a.workerId, (a.prompt ?? a.text) + lost, undefined, a.conversation, a.untrusted === true, false, standaloneAsk(a.via, a.conversation)));
       n++;
     }
     return n;
@@ -3311,6 +3326,27 @@ export class OrgService {
     return res;
   }
 
+  /// Pick a run that stopped up again where it stopped, keeping its plan and
+  /// the work before it, instead of starting a new run that pays for all of
+  /// it again. `stepId` names the step; left out, `restartPoint` decides.
+  /// Who may: as for stopping it.
+  rerunRun(caller: OrgCaller, runId: UUID, stepId?: string): Result<{ step: string }> {
+    if (!this.deps.runs.rerunFromStep) return { ok: false, error: 'Runs can’t be picked up again from here.' };
+    const run = this.deps.runs.getRun(runId);
+    if (!run?.workerId) return { ok: false, error: 'No worker run by that id.' };
+    if (!this.mayMoveRun(caller, run)) return { ok: false, error: 'Only its manager, an admin, or whoever asked for it can pick it up again.' };
+    if (run.trial) return { ok: false, error: 'That is a test run. Try the change again instead.' };
+    if (run.state.kind === 'running') return { ok: false, error: 'It is still running.' };
+    const named = stepId?.trim();
+    const point = named ? { stepId: named } : restartPoint(run);
+    if (!point) return { ok: false, error: 'It didn’t stop on a step that failed. Name the step to pick it up from.' };
+    if (!run.flowSnapshot.steps.some((s) => s.id === point.stepId)) return { ok: false, error: `Its flow has no step "${point.stepId}".` };
+    const res = this.deps.runs.rerunFromStep({ runId, stepId: point.stepId, ...(point.feedback ? { feedback: point.feedback } : {}) });
+    if (!res.ok) return res;
+    this.record(caller, `Picked up ${this.deps.workers.get(run.workerId)?.name ?? 'a worker'}'s run ${this.runRef(run)} again from "${point.stepId}".`);
+    return { ok: true, step: point.stepId };
+  }
+
   /// Tell a run something while it runs ("use the 2024 contract"): it reads
   /// it when its next step starts, and the thread shows who said what. Its
   /// manager, an admin, or whoever asked for the work. Said again before that
@@ -3364,15 +3400,15 @@ export class OrgService {
         .filter(([, ids]) => ids.length)
         .map(([item, ids]) => [item, { count: ids.length, ...(seeNames ? { names: this.namesFor(ids) } : {}) }]),
     );
-    const start = new Date(this.now());
-    start.setHours(0, 0, 0, 0);
     const mine = s.deliverables().filter((d) => d.source.triggerId === t.id);
+    const today = s.today(t.id);
     return {
       ...rest,
       ...(webhook ? { webhook: { ...(webhook.idPath ? { idPath: webhook.idPath } : {}) } } : {}),
       ...(Object.keys(following).length ? { following } : {}),
       seenCount: seen?.length ?? 0,
-      handledToday: mine.filter((d) => d.at >= start.getTime()).length,
+      handledToday: today.handled,
+      overLimitToday: today.overLimit,
       handledTotal: mine.filter((d) => d.status === 'delivered').length,
     };
   }
@@ -4330,6 +4366,8 @@ export class OrgService {
       name?: string;
       /// The line under its name. Empty clears it.
       tagline?: string;
+      /// A few words beside its name in Slack. Empty clears it.
+      slackTag?: string;
       /// The MCP servers it may use, by name.
       mcpServers?: string[];
       /// How much of each it may use, by tool name: `{ mode: 'read' }`,
@@ -4355,6 +4393,8 @@ export class OrgService {
       continueOpenPrs?: boolean;
       /// Hand tasks to its manager's desktop. Its manager's call.
       desktopHandOff?: boolean;
+      /// Keep its own pull requests mergeable. Its manager's call.
+      keepOwnPrsMergeable?: boolean;
       /// Take work from anyone who may ask it. An admin's call.
       anyoneMayStart?: boolean;
       /// Take work from these, and who else approves; null for none. An admin's call.
@@ -4453,6 +4493,13 @@ export class OrgService {
       const caps = { ...next.caps };
       if (patch.desktopHandOff) caps.desktopHandOff = true;
       else delete caps.desktopHandOff;
+      next.caps = caps;
+    }
+    if (patch.keepOwnPrsMergeable !== undefined && patch.keepOwnPrsMergeable !== (w.caps.keepOwnPrsMergeable !== false)) {
+      // Only the branches its own runs pushed: the manager decides.
+      const caps = { ...next.caps };
+      if (patch.keepOwnPrsMergeable) delete caps.keepOwnPrsMergeable;
+      else caps.keepOwnPrsMergeable = false;
       next.caps = caps;
     }
     if (patch.continueOpenPrs !== undefined && patch.continueOpenPrs !== (w.caps.continueOpenPrs === true)) {
@@ -4677,6 +4724,12 @@ export class OrgService {
       if (line.length > 160) return { ok: false, error: 'Keep the tagline to a line (160 characters).' };
       if (line) next.tagline = line;
       else delete next.tagline;
+    }
+    if (patch.slackTag !== undefined) {
+      const tag = String(patch.slackTag).replace(/[()]/g, '').replace(/\s+/g, ' ').trim();
+      if (tag.length > SLACK_TAG_MAX) return { ok: false, error: `Keep the Slack tag to a few words (${SLACK_TAG_MAX} characters).` };
+      if (tag) next.slackTag = tag;
+      else delete next.slackTag;
     }
     if (patch.jobDescription !== undefined) {
       const job = String(patch.jobDescription).trim();
@@ -7611,6 +7664,7 @@ export class OrgService {
     return {
       jobDescription: w.jobDescription,
       tagline: w.tagline ?? '',
+      slackTag: w.slackTag ?? '',
       mcpServers: [...(w.mcpServers ?? [])],
       ...(w.toolScopes ? { toolScopes: structuredClone(w.toolScopes) as Record<string, unknown> } : {}),
       trust: w.trust,
@@ -7639,7 +7693,7 @@ export class OrgService {
     const was = this.configOf(before);
     const now = this.configOf(after);
     const WORDS: Record<keyof WorkerConfig, string> = {
-      jobDescription: 'its job', tagline: 'its tagline', mcpServers: 'its tools', toolScopes: 'how much of its tools', trust: 'its trust', visibility: 'who can ask it',
+      jobDescription: 'its job', tagline: 'its tagline', slackTag: 'its Slack tag', mcpServers: 'its tools', toolScopes: 'how much of its tools', trust: 'its trust', visibility: 'who can ask it',
       budgetUSDPerMonth: 'its budget', cadence: 'when it runs', preferredFlowId: 'its usual flow', answersAtOnce: 'answers at once',
       skipCheckpoints: 'checkpoints', continueOpenPrs: 'the team\u2019s pull requests', anyoneMayStart: 'who may start its work', startAudience: 'who may start its work', approvers: 'who approves its work', prAuthors: 'whose pull requests', prCommentAuthors: 'whose review comments', alwaysAllow: 'what it may always do',
       heartbeatModel: 'its conversation model', heartbeatBackend: 'its conversation model', aboveModelCeiling: 'the model limit',
@@ -7736,6 +7790,7 @@ export class OrgService {
     const res = this.update(caller, found.worker.id, {
       jobDescription: c.jobDescription,
       ...(c.tagline !== undefined ? { tagline: c.tagline } : {}),
+      ...(c.slackTag !== undefined ? { slackTag: c.slackTag } : {}),
       mcpServers: c.mcpServers,
       toolScopes: Object.fromEntries([...new Set([...Object.keys(found.worker.toolScopes ?? {}), ...Object.keys(c.toolScopes ?? {})])].map((k) => [k, (c.toolScopes ?? {})[k] ?? null])),
       visibility: (c.visibility ?? 'private') as WorkerVisibility,
@@ -8441,7 +8496,10 @@ export class OrgService {
     if (!isAdmin(this.policy(), caller)) return { ok: false, error: 'Only admins can see the secrets.' };
     const repos = this.deps.repos;
     const neededBy = (name: string) => (repos ? repos.list().filter((r) => repos.tokenFor(r) === name).map((r) => `pushing to ${r.name}`) : []);
-    return { ok: true, store: this.deps.secrets.store, ...this.deps.secrets.status(neededBy) };
+    // Named fields only: the summary, never the store object.
+    const s = this.deps.secrets.store;
+    const store = { kind: s.kind, where: s.where, readOnly: s.readOnly, ...(s.warning ? { warning: s.warning } : {}) };
+    return { ok: true, store, ...this.deps.secrets.status(neededBy) };
   }
 
   async setSecret(caller: OrgCaller, name: string, value: string): Promise<Result> {
@@ -11173,4 +11231,45 @@ export function spendModelLabel(key: string): string {
     : /^(gpt-|ergo-|o\d|codex)/i.test(key) ? 'codex'
     : 'ollama';
   return friendlyModelLabel(backend, /^claude-/i.test(key) || backend !== 'claude' ? key : `claude-${key}`);
+}
+
+/// A trigger's event names its one item in full (the event, or the work it
+/// started and what that found), so it is planned in a session of its own,
+/// not the worker's desk conversation: resuming the desk made every event
+/// re-read all the events before it. One that came with a conversation of
+/// its own (a Slack thread) keeps it.
+export function standaloneAsk(via: AskRecord['via'] | undefined, conversation: string | undefined): boolean {
+  return via === 'trigger' && !conversation;
+}
+
+/// Where a run that stopped picks up again, keeping what came before:
+/// - a check that rejected the work (an eval's CHANGES REQUESTED): where its
+///   `on_fail: goto` sends work, else the step before it, with its findings;
+/// - a step that broke, or was stopped mid-way: that step again;
+/// - a step that finished well before someone stopped the run (an approving
+///   eval, then Stop at the pause before push): the step after it.
+/// Null when it finished, or waits on something other than a failure.
+export function restartPoint(run: Pick<FlowRun, 'attempts' | 'flowSnapshot' | 'state' | 'artifacts'>): { stepId: string; feedback?: { fromStepId: string; reason: string } } | null {
+  const steps = run.flowSnapshot.steps;
+  const pausedOn = run.state.kind === 'paused' && run.state.reason === 'failure' ? run.state.nextStepId : undefined;
+  const last = run.attempts[run.attempts.length - 1];
+  const failedId = pausedOn ?? (run.state.kind === 'aborted' ? last?.stepId : undefined);
+  if (!failedId) return null;
+  const at = steps.findIndex((s) => s.id === failedId);
+  const failed = steps[at];
+  if (!failed) return null;
+  const reason = `"${failed.id}" stopped this run before it finished. Fix what it found (its findings are below), changing nothing else.`;
+  const finished = last?.stepId === failed.id && last.outcome === 'success';
+  if (!finished) return { stepId: failed.id };
+  // It finished: a check that rejected the work sends it back; anything
+  // else went fine, and the run carries on after it.
+  const body = run.artifacts?.[failed.output]?.body;
+  const rejected = !!body && isGatingReviewStep(failed) && !isReviewApproved(body);
+  if (rejected) {
+    if (failed.onFail?.action === 'goto') return { stepId: failed.onFail.target, feedback: { fromStepId: failed.id, reason } };
+    if (at > 0) return { stepId: steps[at - 1].id, feedback: { fromStepId: failed.id, reason } };
+    return { stepId: failed.id };
+  }
+  if (pausedOn) return failed.onFail?.action === 'goto' ? { stepId: failed.onFail.target, feedback: { fromStepId: failed.id, reason } } : { stepId: failed.id };
+  return steps[at + 1] ? { stepId: steps[at + 1].id } : null;
 }

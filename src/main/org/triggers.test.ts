@@ -256,6 +256,10 @@ describe('watch triggers', () => {
     await h.svc.poll(capped.trigger.id);
     expect(h.asked).toHaveLength(1);
     expect(h.deliverables().filter((d) => d.status === 'skipped')[0].error).toMatch(/today's limit/);
+    // What the console shows is what the limit counts: the ones turned away aren't "handled".
+    const turnedAway = h.deliverables().filter((d) => d.source.triggerId === capped.trigger.id && d.status === 'skipped').length;
+    expect(turnedAway).toBeGreaterThan(0);
+    expect(h.svc.today(capped.trigger.id)).toEqual({ handled: 1, overLimit: turnedAway });
   });
 
   it('refuses a watch that checks too often, and skips events for a paused worker', async () => {

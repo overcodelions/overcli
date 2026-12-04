@@ -18,6 +18,7 @@ export interface OrgWorker {
   id: string;
   name: string;
   tagline: string;
+  slackTag?: string;
   enabled: boolean;
   trust: 'probation' | 'trusted' | 'autonomous';
   manager?: string;

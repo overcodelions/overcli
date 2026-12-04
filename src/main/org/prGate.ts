@@ -368,6 +368,19 @@ export class PrGate {
     this.deps.store.save({ ...state, pushers: pushers.slice(-MAX_OWNED) });
   }
 
+  /// The branches this worker's runs pushed, or whose pull requests the
+  /// server opened for it, by repo name: its own pull requests' branches.
+  branchesOf(workerId: string): Record<string, string[]> {
+    const state = this.deps.store.load();
+    const out: Record<string, string[]> = {};
+    for (const o of [...state.owned, ...(state.pushers ?? [])]) {
+      if (o.workerId !== workerId) continue;
+      const here = (out[o.repo] ??= []);
+      if (!here.includes(o.branch)) here.push(o.branch);
+    }
+    return out;
+  }
+
   /// Whose branch this is to a worker asking to edit its pull request:
   /// `mine` when the server opened its pull request for that worker, one of
   /// that worker's runs pushed onto it, or the run asking was started to

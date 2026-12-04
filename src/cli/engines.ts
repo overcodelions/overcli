@@ -865,6 +865,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
       runs: () => flowRuntime.listRuns(),
       ciWatches: () => ci.list(),
       fixAskedOn: (workerId, branch, repos) => ci.fixAskedOn(workerId, branch, repos),
+      pushedByWorker: (workerId, repo, branch) => prGate.whose(repo, branch, { workerId }) === 'mine',
       // Still there on origin, and not merged yet: worth building on.
       mayContinueOpenPrs: (workerId) => workerEngine.get(workerId)?.caps.continueOpenPrs === true,
       hasOpenPr: async (repo, branch) => !!(await findOpenPullRequest(repo, branch, { env: (n) => process.env[n] })),
@@ -964,12 +965,24 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   // a worker that looks after them is woken only when one needs it (prWatch.ts).
   const prWatch = new PrWatcher({
     store: jsonOrgStore<PrWatchState>('pr-watch.json', () => ({ repos: {} })),
-    watchers: () => workerEngine.roster().filter((w) => w.enabled && w.caps.continueOpenPrs).map((w) => ({ workerId: w.id, repos: reposAt(w.projectPath), authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift })),
+    // The team's pull requests (continueOpenPrs), and its own: the branches
+    // its runs pushed (keepOwnPrsMergeable, on unless turned off).
+    watchers: () =>
+      workerEngine
+        .roster()
+        .filter((w) => w.enabled && (w.caps.continueOpenPrs || w.caps.keepOwnPrsMergeable !== false))
+        .flatMap((w) => {
+          const ownBranches = w.caps.keepOwnPrsMergeable !== false ? prGate.branchesOf(w.id) : {};
+          if (!w.caps.continueOpenPrs && !Object.keys(ownBranches).length) return [];
+          return [{ workerId: w.id, repos: reposAt(w.projectPath), authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift, ownBranches, ...(w.caps.continueOpenPrs ? {} : { onlyOwn: true }) }];
+        }),
     // Planning what it was handed, or its runs still going: the rest wait.
     busy: (workerId) => !!workerEngine.planning(workerId) || flowRuntime.listRuns().some((r) => r.workerId === workerId && r.state.kind === 'running'),
     host: (repo) => prHostFor(repo, { env: (n) => process.env[n], git: gitCode }),
     ownPush: (repo, branch, head) => !!head && ci.list().some((w) => w.repo === repo.name && w.branch === branch && (w.sha.startsWith(head) || head.startsWith(w.sha))),
-    wake: (workerId, text, prs) => workerEngine.runErrand(workerId, text, undefined, { prLinks: prs }),
+    // Each wake names its pull requests in full: planned in a session of its
+    // own, not the desk's, or every wake re-reads every wake before it.
+    wake: (workerId, text, prs) => workerEngine.runErrand(workerId, text, undefined, { prLinks: prs, standalone: true }),
     log: (message) => log('info', 'org.prs', message),
   });
   prWatch.start();

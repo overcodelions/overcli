@@ -95,6 +95,9 @@ function makeHarness(
     pieceFlow?: WorkerEngineDeps['pieceFlow'];
     away?: WorkersAway;
     retired?: Array<{ worker: Worker; retiredAt: number }>;
+    /// Answer each planning turn yourself, in place of `setParkResult`'s one
+    /// fixed result (a model that holds sessions, say).
+    parkWith?: (args: Parameters<WorkerParker['parkProposal']>[0]) => Awaited<ReturnType<WorkerParker['parkProposal']>>;
   } = {},
 ) {
   let now = opts.startAt ?? local(2026, 3, 2, 8, 0);
@@ -140,7 +143,7 @@ function makeHarness(
       if (parkGate && (parkGateFor === null || (args.origin?.kind === 'worker' && args.origin.workerId === parkGateFor))) {
         await parkGate;
       }
-      return parkResult;
+      return opts.parkWith ? opts.parkWith(args) : parkResult;
     },
     async parkDirect(args) {
       direct.push(args);
@@ -1440,6 +1443,93 @@ describe('WorkerEngine errands', () => {
     expect(h.parked[1].resumeSessionId).toBe('sess-a');
     expect(h.parked[1].priorTurns).toBeUndefined();
     expect(h.parked[1].prompt).not.toContain('Find the most valuable maintenance work');
+  });
+
+  it('plans each trigger wake in a session of its own, so its input stays flat wake after wake', async () => {
+    // A model that holds sessions the way the CLI does: a resumed turn reads
+    // everything the session already holds, then the new prompt. Each turn
+    // also reads the pull request (tool output), which stays in the session.
+    const PR_READ_CHARS = 40_000;
+    const sessions = new Map<string, number>();
+    const inputTokens: number[] = [];
+    const tokens = (chars: number) => Math.ceil(chars / 4);
+    let n = 0;
+    let h!: ReturnType<typeof makeHarness>;
+    h = makeHarness({
+      seed: [seedWorker({ name: 'Greta' })],
+      parkWith: (args) => {
+        n += 1;
+        const held = args.resumeSessionId ? sessions.get(args.resumeSessionId) ?? 0 : 0;
+        const replay = (args.priorTurns ?? []).reduce((sum, t) => sum + t.prompt.length + t.reply.length, 0);
+        const input = held + args.prompt.length + replay;
+        inputTokens.push(tokens(input));
+        const sessionId = args.resumeSessionId ?? `sess-${n}`;
+        const reply = `<subject>Review the PR</subject> Reviewed it. <candidates>[]</candidates>`;
+        sessions.set(sessionId, input + PR_READ_CHARS + reply.length);
+        // Its batch, as the parker keeps it: what the desk would replay.
+        const id = `orch-${n}`;
+        h.orchestrations.set(id, workerBatch({ id, origin: args.origin, createdAt: h.now(), producer: { prompt: args.prompt, reply } }));
+        return { ok: true, orchestrationId: id, count: 0, queued: 0, excluded: 0, sessionId };
+      },
+    });
+    h.engine.start();
+
+    const wake = (i: number) =>
+      h.engine.runErrand('worker-1', `Pull request acme/api#${100 + i} has a new head commit abc${i}. Review it.`, undefined, {
+        prLinks: [{ repo: 'acme/api', url: `https://example.test/acme/api/pull/${100 + i}` }],
+        standalone: true,
+      });
+    for (let i = 0; i < 8; i++) {
+      h.setNow(local(2026, 3, 2, 9, i * 5));
+      const res = await wake(i);
+      expect(res.ok).toBe(true);
+    }
+
+    // None resumed anything or replayed anything: each is cold, from the job,
+    // the journal and its own event.
+    expect(h.parked.every((p) => p.resumeSessionId === undefined && p.priorTurns === undefined)).toBe(true);
+    expect(h.parked.every((p) => p.prompt.includes('Find the most valuable maintenance work'))).toBe(true);
+    // Flat within a small band (the journal grows a line per wake), never
+    // anywhere near the PR read the session would otherwise carry forward.
+    const first = inputTokens[0];
+    for (const t of inputTokens) expect(Math.abs(t - first)).toBeLessThan(first * 0.15);
+    expect(Math.max(...inputTokens) - Math.min(...inputTokens)).toBeLessThan(tokens(PR_READ_CHARS) / 4);
+    // And no wake was saved as the desk's conversation.
+    expect(h.engine.get('worker-1')!.deskSession).toBeUndefined();
+    expect(h.parked.every((p) => p.origin?.kind === 'worker' && (p.origin as { standalone?: boolean }).standalone === true)).toBe(true);
+
+    // Its manager then asks at the desk: a desk of its own, which doesn't
+    // replay the wakes as though the manager had said them.
+    await h.engine.runErrand('worker-1', 'How is the review queue looking?');
+    const desk = h.parked[h.parked.length - 1];
+    expect(desk.resumeSessionId).toBeUndefined();
+    expect(desk.priorTurns).toBeUndefined();
+    expect(desk.prompt).not.toContain('has a new head commit');
+    // And follows up in it, resumed.
+    await h.engine.runErrand('worker-1', 'And the oldest one?');
+    expect(h.parked[h.parked.length - 1]).toMatchObject({ conversationId: desk.conversationId, resumeSessionId: 'sess-9' });
+  });
+
+  it('without `standalone`, the same wakes grew every turn (the bug)', async () => {
+    const sessions = new Map<string, number>();
+    const inputTokens: number[] = [];
+    let n = 0;
+    const h = makeHarness({
+      seed: [seedWorker()],
+      parkWith: (args) => {
+        n += 1;
+        const held = args.resumeSessionId ? sessions.get(args.resumeSessionId) ?? 0 : 0;
+        const input = held + args.prompt.length;
+        inputTokens.push(input);
+        const sessionId = args.resumeSessionId ?? `sess-${n}`;
+        sessions.set(sessionId, input + 40_000);
+        return { ok: true, orchestrationId: `orch-${n}`, count: 0, queued: 0, excluded: 0, sessionId };
+      },
+    });
+    h.engine.start();
+    for (let i = 0; i < 4; i++) await h.engine.runErrand('worker-1', `Pull request acme/api#${i} has a new head commit.`);
+    // The desk thread: each wake resumes it and reads all the earlier ones.
+    for (let i = 1; i < inputTokens.length; i++) expect(inputTokens[i]).toBeGreaterThan(inputTokens[i - 1]);
   });
 
   it('restates the output contract on a warm turn, but not the worker', async () => {

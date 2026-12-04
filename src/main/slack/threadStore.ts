@@ -23,6 +23,8 @@ export interface SlackThread {
   exchangeId?: string;
   workerId: UUID;
   workerName: string;
+  /// Shown short beside its name on what's posted in the thread.
+  workerTagline?: string;
   managerSlackUserId: string;
   channel: string;
   /// The DM's own ts; replies carry it as `thread_ts`.

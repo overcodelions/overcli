@@ -62,6 +62,7 @@ function fakeTriggers(start: WorkerTrigger[] = []) {
         return { ok: true, followers: now.size };
       },
       deliverables: () => [],
+      today: () => ({ handled: 0, overLimit: 0 }),
     },
   };
 }
