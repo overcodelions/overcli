@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.7] - 2026-12-04
+
 ### Added
 - **A worker can keep its own pull requests mergeable (org server).** When the default branch moves and a pull request the worker opened stops merging, or its build goes red, the worker merges the default branch in, resolves the conflicts and fixes the build. It is off until switched on per worker (`keepOwnPrsMergeable`), so upgrading wakes nobody: its Setup tab → How much it does alone → Pull requests → tick **Keep its own pull requests mergeable**. Its manager or an admin can. That section, renamed from Team pull requests since it now holds both, is shown only for a worker that works in a repo or a workspace. Only repos the worker has a branch in are checked, and a teammate's pull request it pushed a fix onto doesn't count as its own. (#1482)
 - **Pick a stopped run up again (org server).** `rerun_run` and `POST /api/runs/:id/rerun` restart a run where it stopped, keeping its plan and the work before; a check that asked for changes sends its findings back. For its manager, an admin, or whoever asked for the work. (#1482)
@@ -1748,7 +1750,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.6...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.7...HEAD
+[0.28.7]: https://github.com/overcodelions/overcli/compare/v0.28.6...v0.28.7
 [0.28.6]: https://github.com/overcodelions/overcli/compare/v0.28.5...v0.28.6
 [0.28.5]: https://github.com/overcodelions/overcli/compare/v0.28.4...v0.28.5
 [0.28.4]: https://github.com/overcodelions/overcli/compare/v0.28.3...v0.28.4
