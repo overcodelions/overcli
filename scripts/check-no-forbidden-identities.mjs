@@ -45,7 +45,9 @@ if (process.argv.includes('--current')) {
     if (!revision) throw new Error('--revision requires a revision or range');
     args.splice(1, 0, revision);
   }
-  content = execFileSync('git', args, { encoding: 'utf8' });
+  // The whole history outgrows execFileSync's 1 MB default, which kills git
+  // with ENOBUFS before anything is scanned.
+  content = execFileSync('git', args, { encoding: 'utf8', maxBuffer: 1024 * 1024 * 1024 });
 }
 
 if (containsForbiddenEmail(content)) {
