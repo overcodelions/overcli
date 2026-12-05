@@ -4,6 +4,13 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **A correction from someone who isn't a worker's manager is no longer lost (org server).** When a person other than its manager tells a worker something meant to last ("don't call it that", a fact it had wrong), the worker uses it in that conversation, tells them it has asked its manager, and its manager gets a message with what was said and by whom. **Keep it** and **Don't keep it** buttons sit on that message and in the thread where it was said, one correction each, and anyone who may approve the worker's work (its manager or an admin) can press them, so a correction never waits on one person. Kept, it is a note every later conversation reads. `/worker <name> yes, keep doing this` and `/worker <name> no, just this once` answer everything waiting at once. Before, the worker could say "from here on" and keep nothing. Also `GET` and `POST /api/workers/:id/journal/suggested`. Up to ten wait per worker; an event that only names an item (a trigger, a pull request wake) suggests nothing.
+- **Workers learn from their conversations, not only from being told to remember (org server).** Once a week, as part of the tuning watch, a worker's conversations where someone came back to it are read for what it should have known: a name it was corrected on, something explained twice, how a person wanted the answer. At most three lines go to its manager with **Keep it** and **Don't keep it** buttons; kept, each is a note every later conversation reads. Nothing is kept by itself, a worker nobody came back to costs nothing, and a worker with its tuning watch off is left alone. A worker's Performance tab has **What it could remember**: what is waiting, with the same two buttons for its manager or any admin, **Look back now** (the last month), and a switch of its own, separate from the watch for trouble. `POST /api/workers/:id/journal/lookback` does the same from outside the console.
+
+### Fixed
+- **A worker's notes are never trimmed, and its history is its own.** The journal kept the newest 2,000 entries across all workers together, so a busy worker pushed out a quiet one's history, and a note older than that was deleted with the rest. The cap is now 2,000 per worker, and notes don't count against it: they go only when someone takes them back.
+
 ## [0.28.7] - 2026-12-04
 
 ### Added

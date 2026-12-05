@@ -54,6 +54,43 @@ const slash = (command: string, text: string, over: Record<string, unknown> = {}
   ...over,
 });
 
+describe('what someone else told a worker to keep doing', () => {
+  const LINE = 'Call it the classic dashboard, not the legacy dashboard.';
+  const click = (cmds: SlackCommands, action_id: string, value = 'w1|s1', user = PAT) =>
+    cmds.onAction({ user: { id: user, name: 'pat' }, team: { id: TEAM }, actions: [{ action_id, value }], channel: { id: 'D0PAT' }, message: { ts: '1.1' } });
+
+  it('is kept or dropped by its button, and the message says which', async () => {
+    const decided: Array<[string, string | undefined, boolean, string | undefined]> = [];
+    const { cmds, posts } = harness({
+      decideWorkerSuggestion: (c, worker, entryId, keep) => (decided.push([worker, entryId, keep, c.slackUserId]), { ok: true, notes: [LINE], worker: 'Ana' }),
+    });
+    await click(cmds, 'overcli_note_keep');
+    await click(cmds, 'overcli_note_drop', 'w1|s2');
+    expect(decided).toEqual([['w1', 's1', true, PAT], ['w1', 's2', false, PAT]]);
+    const updates = posts.filter((p) => p.url.endsWith('chat.update')).map((p) => p.body.text as string);
+    expect(updates[0]).toContain('Kept. Ana follows this from now on');
+    expect(updates[0]).toContain(LINE);
+    expect(updates[1]).toContain('Not kept');
+    // The buttons are gone with the answer.
+    expect(JSON.stringify(posts.filter((p) => p.url.endsWith('chat.update')).map((p) => p.body.blocks))).not.toContain('overcli_note_');
+  });
+
+  it('says so when it was answered already, and passes on a refusal', async () => {
+    const gone = harness({ decideWorkerSuggestion: () => ({ ok: false, error: 'Nothing is waiting by that id.' }) });
+    await click(gone.cmds, 'overcli_note_keep');
+    expect(gone.posts.find((p) => p.url.endsWith('chat.update'))!.body.text).toBe('That one was already answered.');
+    const refused = harness({ decideWorkerSuggestion: () => ({ ok: false, error: 'Only its manager can do that.' }) });
+    await click(refused.cmds, 'overcli_note_keep');
+    expect(refused.posts.some((p) => p.url.endsWith('chat.update'))).toBe(false);
+    expect(JSON.stringify(refused.posts.at(-1)!.body)).toContain('Only its manager can do that.');
+    // A value that names nothing does nothing.
+    const called: unknown[] = [];
+    const bad = harness({ decideWorkerSuggestion: () => (called.push(1), { ok: true, notes: [], worker: 'Ana' }) });
+    await click(bad.cmds, 'overcli_note_keep', 'no-separator');
+    expect(called).toEqual([]);
+  });
+});
+
 describe('/worker', () => {
   it('lists the workers the caller can see, ephemerally', async () => {
     const seen: string[] = [];

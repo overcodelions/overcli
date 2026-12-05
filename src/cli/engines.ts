@@ -909,14 +909,15 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   };
   // What the repo's own CI says about each pushed commit: a red build goes
   // back to the worker to fix on the same branch, a few rounds at most.
-  const tellManager = async (workerId: string, text: string): Promise<boolean> => {
+  const tellManager = async (workerId: string, text: string, blocks?: unknown[]): Promise<boolean> => {
     const bot = configuredSlackToken('bot');
     const to = org.managerSlackId(workerId);
     const w = workerEngine.get(workerId);
     if (!bot || !to || !w) return false;
     const im = await openIm(bot, to);
     if (!im.ok) return false;
-    const res = await postMessage(bot, { channel: im.data, text, username: w.name, ...(w.avatarUrl ? { iconUrl: w.avatarUrl } : {}) }).then((r) => (!r.ok && r.error === 'missing_scope' ? postMessage(bot, { channel: im.data, text }) : r));
+    const withBlocks = blocks?.length ? { blocks } : {};
+    const res = await postMessage(bot, { channel: im.data, text, ...withBlocks, username: w.name, ...(w.avatarUrl ? { iconUrl: w.avatarUrl } : {}) }).then((r) => (!r.ok && r.error === 'missing_scope' ? postMessage(bot, { channel: im.data, text, ...withBlocks }) : r));
     if (!res.ok) return false;
     // A reply in that DM goes to the worker, with the DM as its context.
     frontDoor.adopt(res.data.channel, res.data.ts, { id: w.id, name: w.name });

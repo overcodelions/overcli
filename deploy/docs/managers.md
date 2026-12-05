@@ -179,6 +179,15 @@ Every worker also reads your org's **handbook**, which an admin keeps on Setup �
 - **A flow other workers use** moves for them too, so the card says who. If one of them isn't yours, their manager or an admin moves it.
 - **"Here: … runs as …"** means that model's CLI isn't signed in on this server, so the step runs on one that is, at the same tier. Sign that CLI in (Admin page) to run it as written.
 
+### What it remembers
+
+A worker reads its **notes** before every answer, shift and run. That is its memory across conversations: a Slack thread remembers what was said in it, and nothing said there reaches another thread unless it became a note.
+
+- **You tell it.** Say "remember…", "from now on…", "always…", "never…" or "next time…" and it notes it and says back what it noted. "Forget that" takes the last one back. If it sounds standing but you didn't say so, it asks **Should I keep doing this from now on?**
+- **Someone else tells it.** When a person who can't approve its work corrects it in a way meant to last (what to call something, a fact it had wrong), it uses the correction in that conversation and does not keep it yet. It tells them it has asked its manager. **Keep it** and **Don't keep it** buttons appear in the thread where it was said, and on a message to you saying what was said and by whom. You or any admin can press them, one correction at a time, so it never waits on one person. Kept, it is a note like any other. Typing `/worker <name> yes, keep doing this` or `/worker <name> no, just this once` answers everything waiting at once. An admin who corrects it is taken at their word, as you are.
+- **It looks back.** Once a week, as part of tuning, the conversations where someone came back to it are read for what it should have known: a name it was corrected on, something explained to it twice, how a person wanted the answer. At most three lines come to you as messages with the same **Keep it** and **Don't keep it** buttons. Nothing is kept by itself, a week with no such conversation costs nothing, and turning off its tuning watch turns this off too.
+- **Notes stay until someone takes them back.** They are never trimmed with age. The rest of its journal (what it proposed, what was approved or turned down) keeps the newest 2,000 entries per worker.
+
 ## Setup
 
 The rest of the worker's **Setup** tab, step by step: **Basics**, **Where it works**, **Who it works with**, **When it works**, **How much it does alone**, and **Review**. Changes save as you make them.

@@ -13,6 +13,11 @@ import type { WorkerJournalEntry } from '../../shared/flows/worker';
 // so main-side callers and tests keep importing them from here.
 export type { WorkerJournalEntry, WorkerJournalKind } from '../../shared/flows/worker';
 
+/// How much of what happened is kept, PER WORKER. It was one cap on the
+/// whole shared file, so a busy worker pushed a quiet one's history out, and
+/// with it the rejections that stop it proposing the same thing again.
+/// Notes don't count against it and are never trimmed: they are what the
+/// worker was told to remember, and go only when someone takes them back.
 export const WORKER_JOURNAL_MAX_ENTRIES = 2000;
 export const WORKER_JOURNAL_DIGEST_LIMIT = 40;
 
@@ -92,7 +97,9 @@ export function workerRejectedTitles(workerId: string): string[] {
 }
 
 export function digestWorkerJournal(workerId: string): string {
-  const all = loadWorkerJournal(workerId);
+  // What someone other than its manager told it waits for the manager: it
+  // isn't memory until kept, so no turn reads it.
+  const all = loadWorkerJournal(workerId).filter((e) => e.kind !== 'suggested');
   const recent = all.slice(0, WORKER_JOURNAL_DIGEST_LIMIT);
   const olderNotes = all.slice(WORKER_JOURNAL_DIGEST_LIMIT).filter((e) => e.kind === 'note');
   const entries = [...recent, ...olderNotes].sort((a, b) => b.at - a.at);
@@ -182,12 +189,23 @@ function maybeCompact(loaded: WorkerJournalEntry[]): WorkerJournalEntry[] {
   if (size <= COMPACT_BYTES && loaded.length <= WORKER_JOURNAL_MAX_ENTRIES) return loaded;
   // Journal ids are unique by construction, so dedupe alone can never shrink
   // the file — the entry cap is what bounds it, matching SCHEDULE_HISTORY_LIMIT
-  // (src/shared/flows/schedule.ts:177).
+  // (src/shared/flows/schedule.ts:177). The cap is each worker's own, and a
+  // note is kept whatever its age.
   const byId = new Map<string, WorkerJournalEntry>();
   for (const entry of loaded) byId.set(entry.id, entry);
-  const compacted = Array.from(byId.values())
-    .sort((a, b) => a.at - b.at)
-    .slice(-WORKER_JOURNAL_MAX_ENTRIES);
+  const sorted = Array.from(byId.values()).sort((a, b) => a.at - b.at);
+  const counted = new Map<string, number>();
+  const keep = new Array<boolean>(sorted.length).fill(true);
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const entry = sorted[i];
+    if (entry.kind === 'note') continue;
+    const n = (counted.get(entry.workerId) ?? 0) + 1;
+    counted.set(entry.workerId, n);
+    if (n > WORKER_JOURNAL_MAX_ENTRIES) keep[i] = false;
+  }
+  const compacted = sorted.filter((_, i) => keep[i]);
+  // Nothing to drop: the file stays as it is, not rewritten on every load.
+  if (compacted.length === loaded.length) return loaded;
   rewrite(compacted);
   return compacted;
 }

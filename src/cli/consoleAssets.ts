@@ -21123,6 +21123,56 @@ export const CONSOLE_JS = String.raw`
     var watch = h('input', { type: 'checkbox', checked: true });
     var watchOff = h('p', { class: 'faint', hidden: true, style: 'margin:8px 0 0;font-size:12.5px', text: 'It’s off for the whole org. An admin can turn it on under Setup → Hiring.' });
     watch.onchange = function () { post('/update', { patch: { tuningWatch: watch.checked } }); };
+    // Looking back over its conversations: what it could remember, each for
+    // its manager or an admin to keep or drop, with its own switch.
+    var lookOn = h('input', { type: 'checkbox', checked: true });
+    var lookNow = h('button', { class: 'btn', text: 'Look back now' });
+    var lookOut = h('div', { 'aria-live': 'polite' });
+    var lookList = h('div', { class: 'stack', style: 'gap:0' });
+    var lookWhen = h('span', { class: 'faint', style: 'font-size:12.5px' });
+    var drawLook = function (lb) {
+      lb = lb || { on: true, can: false, waiting: [] };
+      lookOn.checked = lb.on !== false;
+      lookNow.hidden = !lb.can;
+      lookWhen.textContent = lb.at ? 'Last looked ' + when(lb.at) + '.' : '';
+      var waiting = lb.waiting || [];
+      lookList.replaceChildren.apply(lookList, waiting.length ? waiting.map(function (n) {
+        var decide = function (button, keeping) {
+          var restore = busy(button, keeping ? 'Keeping…' : 'Dropping…');
+          post('/journal/suggested', { entryId: n.id, keep: keeping }).then(function (r) {
+            restore();
+            if (r.ok === false) { lookOut.replaceChildren(msg(r)); return; }
+            lookOut.replaceChildren(msg(r, keeping ? 'Kept. It reads this from its next turn.' : 'Not kept.'));
+            load();
+          });
+        };
+        var keep = h('button', { class: 'btn small', text: 'Keep it', onclick: function () { decide(keep, true); } });
+        var drop = h('button', { class: 'btn small quiet', text: 'Don’t keep it', onclick: function () { decide(drop, false); } });
+        return h('div', { class: 'stack', style: 'gap:6px;padding:10px 0;border-top:1px solid rgba(127,127,127,.25)' },
+          h('span', { style: 'font-size:13.5px', text: n.note }),
+          h('div', { class: 'row', style: 'gap:8px;align-items:center' }, keep, drop, h('span', { class: 'faint', style: 'font-size:12.5px', text: when(n.at) })));
+      }) : [h('p', { class: 'muted', style: 'margin:0;font-size:13px', text: 'Nothing is waiting.' })]);
+    };
+    lookOn.onchange = function () {
+      lookOn.disabled = true;
+      post('/update', { patch: { lookBack: lookOn.checked } }).then(function (x) {
+        lookOn.disabled = false;
+        if (x.ok === false) { lookOn.checked = !lookOn.checked; lookOut.replaceChildren(msg(x)); return; }
+        lookOut.replaceChildren(msg(x, lookOn.checked ? 'On. It looks back once a week.' : 'Off. Its conversations aren’t read.'));
+      });
+    };
+    lookNow.onclick = function () {
+      var restore = busy(lookNow, 'Reading its conversations…');
+      post('/journal/lookback', {}).then(function (x) {
+        restore();
+        if (x.ok === false) { lookOut.replaceChildren(msg(x)); return; }
+        var found = (x.suggested || []).length;
+        lookOut.replaceChildren(msg(x, !x.read ? 'Nobody came back to it in a conversation in the last month, so there was nothing to read.'
+          : !found ? 'Read ' + x.read + ' ' + plural(x.read, 'conversation', 'conversations') + '. Nothing worth keeping.'
+          : 'Found ' + found + '. Keep or drop each below.'));
+        load();
+      });
+    };
 
     // Kept on the server, and the scoreboard then marks the change.
     var mark = function (s, st) {
@@ -21501,6 +21551,7 @@ export const CONSOLE_JS = String.raw`
         watch.checked = x.watching !== false;
         watch.disabled = x.orgWatching === false;
         watchOff.hidden = x.orgWatching !== false;
+        drawLook(x.lookBack);
         drawSide(); drawResults();
       });
     };
@@ -21543,7 +21594,11 @@ export const CONSOLE_JS = String.raw`
         card('tuwrong', 'What’s wrong?', null, [h('div', { class: 'stack', style: 'gap:10px' }, fromOrg, complaint, h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:center' }, go, h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Enter to review · Shift or ⌘+Enter for a new line' })))]),
         card('tusaid', 'What people said', null, [said], true),
         card('tupast', 'Reviews', null, [past], true),
-        card('tuwatch', 'Watch for trouble', null, [h('label', { class: 'row', style: 'gap:8px;flex-wrap:nowrap;align-items:flex-start;font-size:13.5px' }, watch, h('span', { text: 'When its runs keep hitting trouble, overgo reviews them, tries a fix on a past job and tells you in Slack. At most once a week, and only runs from after it started watching count. It never applies a change by itself.' })), watchOff])),
+        card('tuwatch', 'Watch for trouble', null, [h('label', { class: 'row', style: 'gap:8px;flex-wrap:nowrap;align-items:flex-start;font-size:13.5px' }, watch, h('span', { text: 'When its runs keep hitting trouble, overgo reviews them, tries a fix on a past job and tells you in Slack. At most once a week, and only runs from after it started watching count. It never applies a change by itself.' })), watchOff]),
+        card('tulook', 'What it could remember', null, [h('div', { class: 'stack', style: 'gap:10px' },
+          h('label', { class: 'row', style: 'gap:8px;flex-wrap:nowrap;align-items:flex-start;font-size:13.5px' }, lookOn, h('span', { text: 'Once a week, overgo reads the conversations where someone came back to it, for what it should have known: a name it was corrected on, something explained twice. What it finds waits here and goes to you in Slack. Nothing is kept unless you or an admin keeps it.' })),
+          h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:center' }, lookNow, lookWhen),
+          lookList, lookOut)])),
       h('div', { style: 'min-width:0' }, card('tufound', 'What its work shows', null, [results]))));
   }
 

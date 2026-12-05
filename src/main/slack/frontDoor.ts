@@ -14,6 +14,7 @@
 // Work outlives the request, and a restart, so what is being followed is kept
 // on disk.
 
+import { noteDecisionValue, suggestionBlocks } from './noteActions';
 import { GREETING, GREETING_REPLY, SELF_ASK, STATUS_ASK, selfReply, withoutHello } from './statusReply';
 import { askedAbout, type AboutCard } from './aboutCards';
 import type { Attachment } from '../../shared/types';
@@ -416,7 +417,7 @@ export interface FrontDoorState {
   outcomes?: Record<string, Partial<Record<DoorOutcome, number>>>;
 }
 
-type Answered = { ok: true; reply: string; proposed?: number; orchestrationId?: string; choices?: string[]; askId?: string } | { ok: false; error: string };
+type Answered = { ok: true; reply: string; proposed?: number; orchestrationId?: string; choices?: string[]; askId?: string; suggested?: Array<{ id: string; note: string }> } | { ok: false; error: string };
 /// `warning`: said in the thread as it starts, such as nearing a limit.
 type Started = { ok: true; done: Promise<Answered>; warning?: string } | { ok: false; error: string };
 
@@ -2038,6 +2039,7 @@ export class FrontDoor {
         }
         await this.notify(req.channel, root, worker.name, res.reply);
         await this.offer(req.channel, root, worker.name, res.choices);
+        await this.offerKeep(req.channel, root, worker.id, worker.name, res.suggested);
         if (res.proposed) {
           await say(`${worker.name} proposed ${res.proposed === 1 ? 'one piece of work' : `${res.proposed} pieces of work`} and is waiting for ${worker.manager ? `${worker.manager}'s` : 'its manager’s'} OK. I'll post the results here when it's done.`);
         }
@@ -2186,6 +2188,19 @@ export class FrontDoor {
       { type: 'actions', elements: picks.map((c, i) => ({ type: 'button', text: { type: 'plain_text', text: c.length > 75 ? `${c.slice(0, 74)}…` : c }, action_id: `${DOOR_CHOICE_ACTION}_${i}`, value: c.slice(0, 1900) })) },
       { type: 'context', elements: [{ type: 'mrkdwn', text: 'Or reply in this thread.' }] },
     ], threadTs);
+  }
+
+  /// What someone told a worker to do from now on, held until whoever may
+  /// approve its work says yes: the buttons go where it was said, so its
+  /// manager or an admin already in the thread answers there and it doesn't
+  /// wait on one person's DMs. Anyone else's press is refused. Not in a DM:
+  /// nobody there but the person who said it.
+  async offerKeep(channel: string, threadTs: string, workerId: string, workerName: string, suggested: Array<{ id: string; note: string }> | undefined): Promise<void> {
+    if (!suggested?.length || !this.deps.slack.postBlocks || channel.startsWith('D')) return;
+    for (const s of suggested.slice(0, 3)) {
+      const said = `*${escapeMrkdwn(workerName)}*\u2019s manager or an admin can keep this for every conversation:\n>${escapeMrkdwn(s.note)}`;
+      await this.deps.slack.postBlocks(channel, said, suggestionBlocks(said, noteDecisionValue(workerId, s.id)), threadTs);
+    }
   }
 
   /// Check the work being followed; post what's finished.
@@ -2477,6 +2492,7 @@ export class FrontDoor {
         }
         await this.notify(f.channel, f.threadTs, f.workerName, res.reply);
         await this.offer(f.channel, f.threadTs, f.workerName, res.choices);
+        if (f.workerId) await this.offerKeep(f.channel, f.threadTs, f.workerId, f.workerName, res.suggested);
         return;
       }
       this.deps.log(`Front door: ${f.workerName} could not finish up: ${res.error}`);

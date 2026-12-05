@@ -1102,6 +1102,39 @@ describe('one-tap answers in Slack', () => {
   });
 });
 
+describe('what someone told a worker to keep doing', () => {
+  const LINE = 'Call it the classic dashboard, not the legacy dashboard.';
+  const told = async (channel: string, dm: boolean) => {
+    const blocks: unknown[] = [];
+    const door = new FrontDoor({
+      caller: async (id) => ({ slackUserId: id, name: 'Sam', admin: false }),
+      workers: () => [VANTAGE],
+      ask: () => ({ ok: true, done: Promise.resolve({ ok: true as const, reply: 'Fair point.', suggested: [{ id: 's1', note: LINE }] }) }),
+      progress: () => null,
+      route: async () => null,
+      slack: { post: async () => true, thread: async () => [], download: async () => null, upload: async () => true, postBlocks: async (_c, _t, b) => (blocks.push(b), true), update: async () => true },
+      libraryUrl: () => null,
+      readFile: () => null,
+      store: { load: () => ({ threads: [], follows: [] }), save: () => {} },
+      log: () => {},
+    });
+    await door.onMessage({ channel, ts: '8.0', user: 'U0ACMESAM', text: 'Vantage, legacy is a harsh word for it', dm });
+    await tick();
+    return JSON.stringify(blocks);
+  };
+
+  it('can be kept or dropped where it was said, by whoever may approve its work', async () => {
+    const posted = await told('C0ACME', false);
+    expect(posted).toContain(LINE);
+    expect(posted).toContain(`"action_id":"overcli_note_keep","value":"${VANTAGE.id}|s1"`);
+    expect(posted).toContain(`"action_id":"overcli_note_drop","value":"${VANTAGE.id}|s1"`);
+  });
+
+  it('shows no buttons in a DM, where only the person who said it would see them', async () => {
+    expect(await told('D0ACME', true)).not.toContain('overcli_note_');
+  });
+});
+
 describe('a mention in a channel', () => {
   const TRACKER: FrontDoorWorker = { id: 'w-desk', name: 'Desk', tagline: 'Answers questions about our work', job: 'Answers questions.', tools: ['acme-tracker'] };
   const TALKER: FrontDoorWorker = { id: 'w-talk', name: 'Talk', tagline: 'Answers questions about our work', job: 'Answers questions.' };

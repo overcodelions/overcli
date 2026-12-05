@@ -1295,6 +1295,12 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     },
     { method: 'POST', path: /^\/api\/workers\/([^/]+)\/journal$/, handle: (c, b, [id]) => org.addWorkerNote(c, decodeURIComponent(id), str(b.note)) },
     { method: 'POST', path: /^\/api\/workers\/([^/]+)\/journal\/forget$/, handle: (c, b, [id]) => org.forgetWorkerNote(c, decodeURIComponent(id), str(b.entryId)) },
+    // Read its recent conversations for what it should have known; what it
+    // finds waits to be kept or dropped (journal/suggested).
+    { method: 'POST', path: /^\/api\/workers\/([^/]+)\/journal\/lookback$/, handle: (c, _b, [id]) => org.lookBackNow(c, decodeURIComponent(id)) },
+    // What other people told it to keep doing: its manager's to keep or drop.
+    { method: 'GET', path: /^\/api\/workers\/([^/]+)\/journal\/suggested$/, handle: (c, _b, [id]) => org.workerSuggestions(c, decodeURIComponent(id)) },
+    { method: 'POST', path: /^\/api\/workers\/([^/]+)\/journal\/suggested$/, handle: (c, b, [id]) => org.decideWorkerSuggestion(c, decodeURIComponent(id), str(b.entryId) || undefined, b.keep === true) },
     {
       method: 'GET',
       path: /^\/api\/workers\/([^/]+)\/shifts$/,
