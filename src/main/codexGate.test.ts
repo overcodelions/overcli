@@ -329,6 +329,30 @@ describe('overcli’s token and org commands', () => {
     }
   });
 
+  // RRW-codex-gate-orgadmin-runner-bypass: the same command spelled out of
+  // pieces, or nested past where lines are read.
+  it('are refused however the name is spelled, and however deep they are nested', () => {
+    for (const line of [
+      'over\\cli tokens create --name x', 'ov""ercli tokens create --name x', "over'cli' tokens list", '"over"cli org show', "$'overcli' tokens create --name x",
+      "$'\\x6fvercli' tokens create --name x", "$'\\157vercli' tokens list", "bash -c $'overcli tokens create --name x'", '/usr/local/bin/over\\cli tokens revoke abc',
+      'node /app/dist/cli/in""dex.js tokens create --name x',
+      `bash -c "bash -c 'bash -c \\"echo x | xargs overcli tokens create\\"'"`,
+    ]) {
+      expect(runsOrgAdmin(line), line).toBe(true);
+      expect(codexGateVerdict({ toolName: 'Bash', input: { command: line } }, { permissionMode: 'bypassPermissions', cwd: '/data/workspaces/acme', allowRules: ['Bash'] }), line).toBe('deny');
+    }
+    // At the depth lines are read to, what a runner or xargs would run isn't read.
+    expect(runsOrgAdmin('npx -c "overcli tokens create"', 3)).toBe(true);
+    expect(runsOrgAdmin('echo x | xargs overcli tokens create', 3)).toBe(true);
+    expect(runsOrgAdmin('find . -name overcli -exec {} tokens create \\;', 3)).toBe(true);
+    for (const line of [
+      'rg -n "over\\cli tokens" docs', "grep -R $'overcli tokens create' docs", 'echo "the over\\"cli\\" tokens create command is for admins"', "git commit -m 'overcli: tokens create docs'",
+      'cat "docs/overcli"/tokens.md', "printf '%s\\n' \"overcli org\"", 'find . -name "*overcli*" | xargs grep -l tokens',
+    ]) {
+      expect(runsOrgAdmin(line), line).toBe(false);
+    }
+  });
+
   it('leaves the rest of overcli, and lines that only mention the words, alone', () => {
     for (const line of [
       'overcli --help 2>&1 | head -60', 'overcli run flow.yaml', 'overcli --version', 'overcli workers audit', 'rg -n "overcli tokens create" docs', "grep -R 'tokens create' /app/dist",

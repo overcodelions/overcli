@@ -95,6 +95,20 @@ describe('/worker', () => {
     expect(posts.pop()!.body).toMatchObject({ response_type: 'ephemeral', text: expect.stringContaining('Posted') });
   });
 
+  // RRW-perf-list-here-section-clipped: 25 long lines pass one section's 2,900 characters.
+  it('posts a long list in as many sections as it takes, losing no one', async () => {
+    const { cmds, posts } = harness({
+      listWorkers: () =>
+        Array.from({ length: 25 }, (_, i) => ({ id: `w${i}`, name: `Worker${i}`, tagline: 'x'.repeat(120), manager: 'A manager with a long name', enabled: true, visibility: 'org', budgetUSDPerMonth: 20, spentThisMonthUSD: 0, waiting: 0 }) as never),
+    });
+    await cmds.onSlash(slash('/worker', 'list here', { channel_id: 'C0GENERAL' }));
+    const blocks = posts.find((p) => p.url.endsWith('chat.postMessage'))!.body.blocks as Array<{ type: string; text?: { text: string } }>;
+    const text = blocks.map((b) => b.text?.text ?? '').join('\n');
+    for (let i = 0; i < 25; i++) expect(text).toContain(`*Worker${i}*`);
+    expect(blocks.filter((b) => b.type === 'section').length).toBeGreaterThan(2);
+    for (const b of blocks) expect((b.text?.text ?? '').length).toBeLessThanOrEqual(2900);
+  });
+
   it('says why when `list here` has nothing to post or is not in the channel', async () => {
     const none = harness({ listWorkers: () => [] });
     await none.cmds.onSlash(slash('/worker', 'list here', { channel_id: 'C0GENERAL' }));

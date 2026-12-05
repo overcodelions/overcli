@@ -105,7 +105,7 @@ export interface WorkerCaps {
   continueOpenPrs?: boolean;
   /// Its own pull requests (on branches its runs pushed) are watched for
   /// conflicts and broken builds, and it's woken to fix them, in every repo it
-  /// works in. Absent: on; only `false` turns it off. Its manager's call: it
+  /// works in. Off unless `true`: nobody is woken for work they didn't choose. Its manager's call: it
   /// only ever touches branches it pushed itself.
   keepOwnPrsMergeable?: boolean;
   /// May hand a task to its manager's overcli desktop (the server's

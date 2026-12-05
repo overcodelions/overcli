@@ -120,7 +120,7 @@ Connect Claude Code, Claude Desktop or Codex to `<server>/mcp` with your key. Wh
 | What's waiting | `today`, `list_waiting`, `answer_question`, `decide_approval`, `list_proposals`, `decide_proposal` |
 | Results | `library`, `list_work`, `rate_work` |
 | Hiring | `list_roles`, `hire_role`, `draft_hire`, `confirm_hire`, `list_hires`, `cancel_hire`, `decide_hire`, `publish_worker` |
-| Managing | `update_worker`, `set_worker_paused`, `set_worker_trust`, `set_worker_schedule`, `run_worker_now`, `retire_worker`, `worker_spend` (read only: what a worker's spend this month is made of, for its manager or an admin) |
+| Managing | `update_worker`, `set_worker_paused`, `set_worker_trust`, `set_worker_schedule`, `run_worker_now`, `rerun_run` (pick a stopped run up where it stopped), `retire_worker`, `worker_spend` (read only: what a worker's spend this month is made of, for its manager or an admin) |
 | Triggers | `list_triggers`, `create_trigger`, `set_trigger_enabled` |
 | Teams | `list_teams`, `list_team_tasks`, `brief_team`, `decide_team_task` |
 | Code | `list_repos`, `connect_repo`, `create_workspace`, `let_worker_change_repo` (a repo or a workspace), `push_team_code` |
@@ -132,6 +132,7 @@ Connect Claude Code, Claude Desktop or Codex to `<server>/mcp` with your key. Wh
 |---|---|
 | `@overgo <request>` or a DM | Whoever fits takes it; answers in the thread |
 | `/worker`, `/worker <name> ask <text>`, `/worker waiting` | List, ask, what's waiting on you |
+| `/worker list here` | Posts the workers anyone in the org can ask into the channel, for everyone in it to see. Paused workers and ones shared with only some people are left out |
 | `/worker <name> edit` | A form to change its job, trust, schedule, budget, who can ask it |
 | `/worker <name> learn` | Its onboarding: it goes through its tools, read only |
 | `/worker <name> tools`, `/worker <name> tools add <tool>: why` | Its tools; give it one, or ask an admin for one |

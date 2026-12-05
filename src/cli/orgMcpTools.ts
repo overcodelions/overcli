@@ -452,7 +452,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         'Admins only: anyoneMayStart (it starts work for anyone who may ask it), startAudience (it starts work for these), approvers (who else approves its work), ' +
         'continueOpenPrs (it looks after the team\'s open pull requests), prAuthors (whose pull requests; [] for everyone\'s), ' +
         'prCommentAuthors (whose review comments it answers; [] for none), skipCheckpoints (runs skip its flows\' checkpoints). ' +
-        'keepOwnPrsMergeable: its own pull requests are watched and it fixes their conflicts and broken builds (on by default). ' +
+        'keepOwnPrsMergeable: its own pull requests are watched and it fixes their conflicts and broken builds (off unless turned on). ' +
         'canDelegate: it may hand work to colleagues (shown in the Slack thread it was asked in). delegatesTo: exactly which colleagues, by name; null or [] for anyone working in the same place. ' +
         'Adding a colleague someone else manages needs their manager or an admin, since it spends that colleague\'s budget. ' +
         'People are named by Slack member id: look them up with find_people first. Confirm the change with the person.',
@@ -558,8 +558,9 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       description:
         'Pick a worker\'s run that stopped up again where it stopped, keeping its plan and the work before that step: ' +
         'a check that asked for changes sends its findings back to the step before it. Far cheaper than asking for the work again, ' +
-        'which starts a new run and pays for the plan a second time. Leave step out to pick up where it failed, or name one of its flow\'s steps. ' +
-        'Its manager, an admin, or whoever asked for the work.',
+        'which starts a new run and pays for the plan a second time. Leave step out to pick up where it stopped. ' +
+        'Its manager, an admin, or whoever asked for the work; naming one of its flow\'s steps is for its manager or an admin. ' +
+        'Not for a run waiting on an approval or an answer, or one that finished. A step that needs approval waits for it again (waiting in the result).',
       inputSchema: { runId: z.string(), step: z.string().optional() },
     },
     async ({ runId, step }) => out(org.rerunRun(caller, runId, step)),

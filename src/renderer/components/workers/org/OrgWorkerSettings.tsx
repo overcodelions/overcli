@@ -25,7 +25,7 @@ export interface SettingsWorker extends OrgWorker {
   approvers?: Audience;
   anyoneMayStart?: boolean;
   continueOpenPrs?: boolean;
-  keepOwnPrsMergeable?: false;
+  keepOwnPrsMergeable?: true;
   desktopHandOff?: boolean;
   skipCheckpoints?: boolean;
   prAuthors?: string[];
@@ -142,7 +142,7 @@ function formOf(d: SettingsDetail): Form {
     homeChannels: w.slackHomeChannels ?? [],
     desktopHandOff: !!w.desktopHandOff,
     continueOpenPrs: !!w.continueOpenPrs,
-    keepOwnPrsMergeable: w.keepOwnPrsMergeable !== false,
+    keepOwnPrsMergeable: w.keepOwnPrsMergeable === true,
     prAuthors: (w.prAuthors ?? []).join(', '),
     prCommentAuthors: (w.prCommentAuthors ?? []).join(', '),
     skipCheckpoints: !!w.skipCheckpoints,
@@ -476,7 +476,7 @@ export function OrgWorkerSettings({ server, detail, onChanged, top = 0 }: { serv
               checked={f.keepOwnPrsMergeable}
               onChange={(v) => set('keepOwnPrsMergeable', v)}
               label="Keep its pull requests mergeable"
-              help={`When the default branch moves and a pull request ${w.name} opened stops merging, it merges the default branch in and resolves the conflicts, in every repo it works in. Only branches it pushed.`}
+              help={`When the default branch moves and a pull request ${w.name} opened stops merging or its build breaks, it merges the default branch in, resolves the conflicts and fixes the build, in every repo it works in. Only branches it pushed.`}
             />
             {!admin && <div className="mt-4 text-[11px] text-ink-faint">Admins change the rest.</div>}
             <fieldset disabled={!admin} className="contents">

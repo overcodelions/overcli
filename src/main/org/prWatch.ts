@@ -9,9 +9,9 @@
 // with everything that came in meanwhile, the AI reviewers' comments too.
 // Whose pull requests it touches at all can be narrowed (WorkerCaps.prAuthors).
 //
-// A worker that doesn't look after the team's still has its own: the pull
-// requests on branches its runs pushed (WorkerCaps.keepOwnPrsMergeable, on
-// unless turned off). The default branch moving under one of those wakes it
+// A worker that doesn't look after the team's can still keep its own: the pull
+// requests on branches its runs pushed (WorkerCaps.keepOwnPrsMergeable, off
+// unless its manager turns it on). The default branch moving under one of those wakes it
 // the same way, to merge it in and resolve the conflicts, in every repo it
 // works in, so a pull request it opened doesn't sit unmergeable until a
 // person notices.
@@ -210,6 +210,8 @@ export interface PrWatchDeps {
   host(repo: ConnectedRepo): PrHost | null;
   /// A commit the server pushed itself: its build is the CI watcher's business.
   ownPush(repo: ConnectedRepo, branch: string, head: string): boolean;
+  /// A repo's open pull requests, each time a check lists them.
+  listed?(repo: string, open: OpenPr[]): void;
   /// Resolves false or `{ ok: false }` when the worker wasn't actually handed
   /// it (it refused, say on budget): then nothing counts as told.
   /// `prs`: the pull requests in `text`, by the host's own links, for its thread.
@@ -453,7 +455,10 @@ export class PrWatcher {
           return { fixes: each.some((x) => x.fixes), comments: each.some((x) => x.comments) };
         };
         let why: string | undefined;
-        const got = await changesIn(repo, host, state.repos[repo.name], this.deps.ownPush, this.deps.now?.() ?? Date.now(), wants).catch((err: unknown) => {
+        // The list of open pull requests, as this check read it, for `listed`.
+        const seen: { open?: OpenPr[] | null } = {};
+        const read: PrHost = this.deps.listed ? Object.create(host, { open: { value: async () => (seen.open = await host.open()) } }) : host;
+        const got = await changesIn(repo, read, state.repos[repo.name], this.deps.ownPush, this.deps.now?.() ?? Date.now(), wants).catch((err: unknown) => {
           why = refusalWords(repo, err);
           return null;
         });
@@ -462,6 +467,7 @@ export class PrWatcher {
           this.cantCheck.set(repo.name, why);
         } else if (got && this.cantCheck.delete(repo.name)) this.deps.log(`${repo.name}'s pull requests can be checked again.`);
         if (!got) continue;
+        if (seen.open) this.deps.listed?.(repo.name, seen.open);
         state.repos[repo.name] = got.now;
         changed.push(...got.changes);
       }

@@ -2890,7 +2890,8 @@ export function registerIpc(): void {
     flowRuntime ? flowRuntime.resumeRun(args) : ({ ok: false, error: 'Flow runtime not initialized.' } as const),
   );
   ipcMain.handle('flows:rerunFromStep', (_e, args) =>
-    flowRuntime ? flowRuntime.rerunFromStep(args) : ({ ok: false, error: 'Flow runtime not initialized.' } as const),
+    // The person at the app, re-running a step of a run on their own machine.
+    flowRuntime ? flowRuntime.rerunFromStep({ runId: args.runId, stepId: args.stepId, atDesk: true }) : ({ ok: false, error: 'Flow runtime not initialized.' } as const),
   );
   ipcMain.handle('flows:adoptWorkspaceMembers', (_e, { runId }) =>
     flowRuntime

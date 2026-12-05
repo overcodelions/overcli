@@ -284,8 +284,8 @@ export interface WorkerSummary {
   continueOpenPrs?: boolean;
   /// May hand tasks to its manager's desktop (WorkerCaps.desktopHandOff).
   desktopHandOff?: boolean;
-  /// False when its own pull requests aren't kept mergeable (WorkerCaps.keepOwnPrsMergeable). Absent: on.
-  keepOwnPrsMergeable?: false;
+  /// True when its own pull requests are kept mergeable (WorkerCaps.keepOwnPrsMergeable). Absent: off.
+  keepOwnPrsMergeable?: true;
   /// Takes work from anyone who may ask it (WorkerCaps.anyoneMayStart).
   anyoneMayStart?: boolean;
   /// Or from these (WorkerCaps.startAudience); and who else approves (approvers).
@@ -983,7 +983,7 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     resumeRun(args: { runId: UUID; forRun?: boolean; override?: boolean; sendBack?: { reason: string } }): { ok: true } | { ok: false; error: string };
     /// Pick a run up again at one of its steps, keeping everything before it
     /// (FlowRuntimeImpl.rerunFromStep). Absent: runs can't be picked up here.
-    rerunFromStep?(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string } }): { ok: true } | { ok: false; error: string };
+    rerunFromStep?(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string } }): { ok: true; paused?: string } | { ok: false; error: string };
     /// A message to a finished run's last step, answered in its conversation
     /// (`FlowRuntimeImpl.chatWithRun`). Absent: follow-ups go to the worker.
     chatWithRun?(args: { runId: UUID; text: string; attachments?: Attachment[] }): Promise<{ ok: true; reply: string } | { ok: false; error: string }>;
@@ -1786,7 +1786,7 @@ export class OrgService {
           ...(w.caps.skipCheckpoints ? { skipCheckpoints: true } : {}),
           ...(w.caps.continueOpenPrs ? { continueOpenPrs: true } : {}),
           ...(w.caps.desktopHandOff ? { desktopHandOff: true } : {}),
-          ...(w.caps.keepOwnPrsMergeable === false ? { keepOwnPrsMergeable: false as const } : {}),
+          ...(w.caps.keepOwnPrsMergeable === true ? { keepOwnPrsMergeable: true as const } : {}),
           ...(w.caps.anyoneMayStart ? { anyoneMayStart: true } : {}),
           ...(w.caps.startAudience ? { startAudience: structuredClone(w.caps.startAudience) as Audience } : {}),
           ...(w.caps.approvers ? { approvers: structuredClone(w.caps.approvers) as Audience } : {}),
@@ -3330,21 +3330,42 @@ export class OrgService {
   /// the work before it, instead of starting a new run that pays for all of
   /// it again. `stepId` names the step; left out, `restartPoint` decides.
   /// Who may: as for stopping it.
-  rerunRun(caller: OrgCaller, runId: UUID, stepId?: string): Result<{ step: string }> {
+  rerunRun(caller: OrgCaller, runId: UUID, stepId?: string): Result<{ step: string; waiting?: string }> {
     if (!this.deps.runs.rerunFromStep) return { ok: false, error: 'Runs can’t be picked up again from here.' };
     const run = this.deps.runs.getRun(runId);
     if (!run?.workerId) return { ok: false, error: 'No worker run by that id.' };
     if (!this.mayMoveRun(caller, run)) return { ok: false, error: 'Only its manager, an admin, or whoever asked for it can pick it up again.' };
     if (run.trial) return { ok: false, error: 'That is a test run. Try the change again instead.' };
     if (run.state.kind === 'running') return { ok: false, error: 'It is still running.' };
+    if (run.state.kind === 'done') return { ok: false, error: 'It finished, so there is nothing to pick up. Ask for the work again instead.' };
+    // Waiting on an approval, an answer or a carry-on is not stopped: that
+    // wait is answered where it stands, by whoever may answer it.
+    if (run.state.kind === 'paused' && run.state.reason !== 'failure') {
+      return { ok: false, error: 'It is waiting, not stopped: it is approved, answered or carried on where it waits. Stop it first to pick it up from somewhere else.' };
+    }
+    const policy = this.policy();
+    const manages = isAdmin(policy, caller) || canManage(policy, this.deps.workers.roster(), run.workerId, caller);
+    const w = this.deps.workers.get(run.workerId);
+    // As asking it would be: a paused worker takes no work, and someone
+    // using a worker that isn't theirs stays within their month's limit.
+    if (w && !w.enabled) return { ok: false, error: `${w.name} is paused.` };
+    const use = w && !manages ? this.useOfWorker(w, caller) : null;
+    if (use?.state === 'stop') {
+      this.record(caller, `Stopped a pick-up of ${w!.name}'s run at ${caller.name}'s limit: ${use.text} this month.`);
+      return { ok: false, error: `You've used ${use.text} on ${w!.name} this month, so it can't take more from you until next month. ${managerFor(this.deps.workers.roster(), w!.id)?.name ?? 'Its manager'} or an admin can help.` };
+    }
+    const natural = restartPoint(run);
     const named = stepId?.trim();
-    const point = named ? { stepId: named } : restartPoint(run);
-    if (!point) return { ok: false, error: 'It didn’t stop on a step that failed. Name the step to pick it up from.' };
+    // Where it starts again decides what it skips, so choosing that is for
+    // its manager or an admin. Whoever asked picks it up where it stopped.
+    if (named && !manages && named !== natural?.stepId) return { ok: false, error: 'Only its manager or an admin can name the step. Leave the step out to pick it up where it stopped.' };
+    const point = named && named !== natural?.stepId ? { stepId: named } : natural;
+    if (!point) return { ok: false, error: manages ? 'It didn’t stop on a step that failed. Name the step to pick it up from.' : 'It didn’t stop on a step that failed, so its manager or an admin picks where it starts again.' };
     if (!run.flowSnapshot.steps.some((s) => s.id === point.stepId)) return { ok: false, error: `Its flow has no step "${point.stepId}".` };
     const res = this.deps.runs.rerunFromStep({ runId, stepId: point.stepId, ...(point.feedback ? { feedback: point.feedback } : {}) });
     if (!res.ok) return res;
-    this.record(caller, `Picked up ${this.deps.workers.get(run.workerId)?.name ?? 'a worker'}'s run ${this.runRef(run)} again from "${point.stepId}".`);
-    return { ok: true, step: point.stepId };
+    this.record(caller, `Picked up ${w?.name ?? 'a worker'}'s run ${this.runRef(run)} again from "${point.stepId}"${res.paused ? ', which waits for its approval first' : ''}.`);
+    return { ok: true, step: point.stepId, ...(res.paused ? { waiting: res.paused } : {}) };
   }
 
   /// Tell a run something while it runs ("use the 2024 contract"): it reads
@@ -3393,15 +3414,16 @@ export class OrgService {
   }
 
   /// A trigger as people see it: never its webhook secret or the ids it has seen.
-  private showTrigger(t: WorkerTrigger, s: TriggerService, seeNames = false): TriggerView {
+  private showTrigger(t: WorkerTrigger, s: TriggerService, seeNames = false, all: Deliverable[] = s.deliverables()): TriggerView {
     const { webhook, seen, states, followers, ...rest } = t;
     const following = Object.fromEntries(
       Object.entries(followers ?? {})
         .filter(([, ids]) => ids.length)
         .map(([item, ids]) => [item, { count: ids.length, ...(seeNames ? { names: this.namesFor(ids) } : {}) }]),
     );
-    const mine = s.deliverables().filter((d) => d.source.triggerId === t.id);
-    const today = s.today(t.id);
+    // Read once, and today's counts taken from the same list.
+    const mine = all.filter((d) => d.source.triggerId === t.id);
+    const today = s.today(t.id, mine);
     return {
       ...rest,
       ...(webhook ? { webhook: { ...(webhook.idPath ? { idPath: webhook.idPath } : {}) } } : {}),
@@ -3423,7 +3445,8 @@ export class OrgService {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     const canEdit = canManage(this.policy(), this.deps.workers.roster(), w.id, caller);
-    return { ok: true, triggers: s.list(w.id).map((t) => this.showTrigger(t, s, canEdit || isAdmin(this.policy(), caller))), canEdit };
+    const all = s.deliverables();
+    return { ok: true, triggers: s.list(w.id).map((t) => this.showTrigger(t, s, canEdit || isAdmin(this.policy(), caller), all)), canEdit };
   }
 
   createTrigger(
@@ -4155,6 +4178,7 @@ export class OrgService {
           .filter((t) => teamsSeen.has(t.teamId) && (t.status === 'done' || t.status === 'review') && !t.answered && t.kind !== 'learn')
           .flatMap((t) => {
             const origins = this.fileOrigins(t);
+            const withheld = keptTask(t.teamId, t);
             return (t.pack?.files ?? [])
               .filter((name) => !keptNames.has(`${t.id}/${name}`))
               .map((name): LibraryItem => {
@@ -4173,6 +4197,7 @@ export class OrgService {
                   links: [],
                   deliveredTo: [],
                   source: { kind: 'team' as const, teamId: t.teamId, teamName: t.teamName, taskId: t.id, file: name },
+                  ...(withheld.length ? { withheld } : {}),
                 };
               });
           });
@@ -4220,7 +4245,8 @@ export class OrgService {
     const item = this.library(caller, { limit: 500, documents: id.startsWith('document:') }).find((x) => x.id === id);
     if (!item) return { ok: false, error: 'Nothing in the Library by that id that you can see.' };
     // Listed without its text: opening it reads no more.
-    if (item.withheld) return { ok: true, item };
+    // A document is its file: opening it is refused below, with the reason.
+    if (item.withheld && item.kind !== 'document') return { ok: true, item };
     if (item.kind === 'document' && item.source.kind === 'team' && item.source.file) {
       const file = this.teamTaskFile(caller, item.source.taskId, item.source.file);
       return file.ok ? { ok: true, item: { ...item, body: file.body } } : file;
@@ -4495,11 +4521,11 @@ export class OrgService {
       else delete caps.desktopHandOff;
       next.caps = caps;
     }
-    if (patch.keepOwnPrsMergeable !== undefined && patch.keepOwnPrsMergeable !== (w.caps.keepOwnPrsMergeable !== false)) {
+    if (patch.keepOwnPrsMergeable !== undefined && patch.keepOwnPrsMergeable !== (w.caps.keepOwnPrsMergeable === true)) {
       // Only the branches its own runs pushed: the manager decides.
       const caps = { ...next.caps };
-      if (patch.keepOwnPrsMergeable) delete caps.keepOwnPrsMergeable;
-      else caps.keepOwnPrsMergeable = false;
+      if (patch.keepOwnPrsMergeable) caps.keepOwnPrsMergeable = true;
+      else delete caps.keepOwnPrsMergeable;
       next.caps = caps;
     }
     if (patch.continueOpenPrs !== undefined && patch.continueOpenPrs !== (w.caps.continueOpenPrs === true)) {
@@ -5824,7 +5850,8 @@ export class OrgService {
         steps: r.flowSnapshot.steps.length,
         ...(r.costUSD ? { costUSD: r.costUSD } : {}),
         ...(past?.error ? { error: past.error } : {}),
-        ...(OrgService.runPause(r) ? { pause: OrgService.runPause(r) } : {}),
+        // A failed step's error can quote what it was reading.
+        ...(OrgService.runPause(r) ? { pause: hiddenRepos.length ? { ...OrgService.runPause(r)!, error: undefined } : OrgService.runPause(r) } : {}),
       },
       // The thread carries the answers, which can quote the repo's code.
       thread: hiddenRepos.length ? null : this.threadsFor(caller, w, false).find((t) => t.runs.some((x) => x.runId === r.id) || (t.followUps ?? []).some((f) => f.runs.some((x) => x.runId === r.id))) ?? null,
@@ -6125,10 +6152,9 @@ export class OrgService {
   /// The repos a run's worker reads that `caller` may not see. Their code can
   /// be in the run's steps, files, activity and answers, so those are kept
   /// from them; its manager and the admins see everything.
-  private reposHiddenInRun(caller: OrgCaller, workerId: string): string[] {
-    const roster = this.deps.workers.roster();
+  private reposHiddenInRun(caller: OrgCaller, workerId: string, loaded?: Parameters<OrgService['repoNamesOf']>[1], roster: readonly Worker[] = this.deps.workers.roster()): string[] {
     const w = roster.find((x) => x.id === workerId);
-    return w && !canManage(this.policy(), roster, w.id, caller) ? reposHiddenFrom(this.policy(), caller, this.repoNamesOf(w)) : [];
+    return w && !canManage(this.policy(), roster, w.id, caller) ? reposHiddenFrom(this.policy(), caller, this.repoNamesOf(w, loaded)) : [];
   }
 
   /// Of `workers`, the ones with a repo `caller` may not see, and the repos.
@@ -6162,7 +6188,11 @@ export class OrgService {
     if (team && this.mayBrief(caller, team)) return [];
     const ids = new Set<string>((team?.members ?? []).map((m) => m.workerId));
     for (const s of task?.stages ?? []) for (const a of s.assignments ?? []) ids.add(a.workerId);
-    return [...new Set([...ids].flatMap((id) => this.reposHiddenInRun(caller, id)))];
+    // The repos and the roster are read once for the team, not per member.
+    const repos = this.deps.repos;
+    const loaded = repos ? { workspaces: repos.workspaces(), list: repos.list() } : undefined;
+    const roster = this.deps.workers.roster();
+    return [...new Set([...ids].flatMap((id) => this.reposHiddenInRun(caller, id, loaded, roster)))];
   }
 
   /// Why a team's files aren't handed over, or null when they may be.
@@ -9478,7 +9508,10 @@ export class OrgService {
     // audience: one member's manager can't hand out another's code.
     const widens =
       (patch.whoCanBrief !== undefined && who !== 'managers' && who !== (team.whoCanBrief ?? 'managers')) ||
-      (patch.audience != null && JSON.stringify(patch.audience) !== JSON.stringify(team.audience ?? null));
+      (patch.audience != null && JSON.stringify(patch.audience) !== JSON.stringify(team.audience ?? null)) ||
+      // Taking the audience off a team the org or the managers' teams may
+      // brief leaves it open to all of them.
+      (patch.audience === null && !!team.audience && who !== 'managers');
     if (widens) {
       const roster = this.deps.workers.roster();
       const nobody: OrgCaller = { name: '', admin: false };
@@ -9675,12 +9708,12 @@ export class OrgService {
     return by.name === caller.name || isAdmin(this.policy(), caller);
   }
 
-  private summarizeTask(task: TeamTask, caller: OrgCaller, roster: readonly Worker[]): TeamTaskSummary {
+  private summarizeTask(task: TeamTask, caller: OrgCaller, roster: readonly Worker[], teams: readonly Team[] = this.deps.teams?.list().teams ?? []): TeamTaskSummary {
     const names = new Map(roster.map((w) => [w.id, w.name]));
     // What the team wrote can quote what its members read: someone the org
     // keeps one of those repos from sees the task, its stages, who is on
     // them and what it cost, not its plan, questions, pack or comments.
-    const hidden = this.reposHiddenInTeam(caller, this.deps.teams?.list().teams.find((t) => t.id === task.teamId), task);
+    const hidden = this.reposHiddenInTeam(caller, teams.find((t) => t.id === task.teamId), task);
     const kept = hidden.length > 0;
     const waitingOnYou =
       this.askedForTask(task, caller) &&
@@ -10025,11 +10058,16 @@ export class OrgService {
 
   /// Everything in a task's shared folder, newest first — who wrote each,
   /// in which stage, and where it has been kept — and where it can go.
-  async teamTaskFiles(caller: OrgCaller, taskId: UUID): Promise<Result<{ files: TeamTaskFileRow[]; destinations: FileDestination[] }>> {
+  async teamTaskFiles(caller: OrgCaller, taskId: UUID): Promise<Result<{ files: TeamTaskFileRow[]; destinations: FileDestination[]; withheld?: string[] }>> {
     if (!this.deps.teams) return { ok: false, error: 'Teams are not running on this server.' };
     const found = this.visibleTask(caller, taskId);
     if (!found) return { ok: false, error: 'No team task with that id.' };
     const { task } = found;
+    // What the files are called, who wrote each and in which stage say what
+    // the work was in: kept, like a run's file names, from someone who may
+    // not give the team tasks and is outside a repo's audience.
+    const hidden = this.reposHiddenInTeam(caller, found.team, task);
+    if (hidden.length) return { ok: true, files: [], destinations: [], withheld: hidden };
     const origins = this.fileOrigins(task);
     const kept = new Set(this.keptFiles().filter((k) => k.taskId === task.id).map((k) => k.name));
     // A file saved to someone's own Drive is theirs to see listed: the link
@@ -10356,10 +10394,11 @@ export class OrgService {
     if (!this.deps.teams) return [];
     const roster = this.deps.workers.roster();
     const visible = new Set(this.teams(caller).map((t) => t.id));
-    return this.deps.teams
-      .list()
-      .tasks.filter((t) => visible.has(t.teamId))
-      .map((t) => this.summarizeTask(t, caller, roster))
+    // One read of the teams for the whole list.
+    const all = this.deps.teams.list();
+    return all.tasks
+      .filter((t) => visible.has(t.teamId))
+      .map((t) => this.summarizeTask(t, caller, roster, all.teams))
       .sort((a, b) => b.updatedAt - a.updatedAt)
       .slice(0, 40);
   }

@@ -244,6 +244,8 @@ describe('picking a stopped run up again', () => {
     f.steps.push({ id: 'eval', participantId: 'primary', role: 'custom', inputs: ['triage.md'], tools: [], output: 'eval.md' } as never);
     return {
       ...paused,
+      // Its manager let it act outside on its own: nothing to approve here.
+      allowExternalActions: true,
       flowSnapshot: f,
       state: { kind: 'aborted' } as never,
       artifacts: {
@@ -268,6 +270,39 @@ describe('picking a stopped run up again', () => {
     expect(h.rt.rerunFromStep({ runId: RUN_ID, stepId: 'triage' }).ok).toBe(true);
     await flush();
     expect(h.sends[0].prompt).not.toContain('Rejected by step');
+  });
+
+  // RRW-rerun-skips-approval-boundary: picking a run up is not approving it.
+  it('waits for approval again before a step that acts outside, instead of running it', async () => {
+    for (const state of [{ kind: 'aborted' }, { kind: 'paused', nextStepId: 'triage', reason: 'failure' }]) {
+      const h = harness({ ...(stopped() as object), allowExternalActions: false, state } as never);
+      expect(pauseReasonBeforeStep(h.rt.getRun(RUN_ID)!, flow().steps[0])).toBe('externalAction');
+      expect(h.rt.rerunFromStep({ runId: RUN_ID, stepId: 'triage' })).toEqual({ ok: true, paused: 'externalAction' });
+      await flush();
+      expect(h.sends).toHaveLength(0);
+      const after = h.rt.getRun(RUN_ID)!;
+      expect(after.state).toEqual({ kind: 'paused', nextStepId: 'triage', reason: 'externalAction' });
+      expect(after.pausedSteps?.at(-1)).toMatchObject({ stepId: 'triage', reason: 'externalAction' });
+      // Approved by whoever may: then it runs, with nothing skipped.
+      expect(h.rt.resumeRun({ runId: RUN_ID }).ok).toBe(true);
+      await flush();
+      expect(h.sends).toHaveLength(1);
+    }
+  });
+
+  it('keeps the findings for the step while it waits', async () => {
+    const h = harness({ ...(stopped() as object), allowExternalActions: false } as never);
+    expect(h.rt.rerunFromStep({ runId: RUN_ID, stepId: 'triage', feedback: { fromStepId: 'eval', reason: '"eval" stopped this run.' } })).toMatchObject({ ok: true, paused: 'externalAction' });
+    expect(h.rt.resumeRun({ runId: RUN_ID }).ok).toBe(true);
+    await flush();
+    expect(h.sends[0].prompt).toContain('Rejected by step "eval"');
+  });
+
+  it('lets the person at the desktop app re-run their own step straight away, as before', async () => {
+    const h = harness({ ...(stopped() as object), allowExternalActions: false } as never);
+    expect(h.rt.rerunFromStep({ runId: RUN_ID, stepId: 'triage', atDesk: true })).toEqual({ ok: true });
+    await flush();
+    expect(h.sends).toHaveLength(1);
   });
 
   it('refuses when its working folder is gone', () => {
