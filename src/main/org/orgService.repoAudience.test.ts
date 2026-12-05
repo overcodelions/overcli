@@ -328,6 +328,15 @@ describe('what a worker wrote, on every route that serves it', () => {
     for (const who of [sam, pat]) expect(got(h.svc.runSteps(who, 'run-2')).withheld).toBeUndefined();
     expect(text(got(h.svc.runDetail(pat, 'run-2')))).toContain('refund.ts');
     expect(text(got(h.svc.runSteps(pat, 'run-2')))).toContain('refund.ts');
+    // RRW-docs-audience-step-errors: paused on a failed step, the pause names
+    // the step and not the error it stopped on.
+    const stuck = { ...failed, id: 'run-3', number: 3, state: { kind: 'paused', nextStepId: 'answer', reason: 'failure' } } as unknown as FlowRun;
+    const p = harness(policy, { runs: [run, stuck], journal });
+    const theirs = got(p.svc.runDetail(lee, 'run-3'));
+    expect(theirs.run.pause).toMatchObject({ reason: 'failure', step: 'answer' });
+    expect(theirs.run.pause?.error).toBeUndefined();
+    expect(text(theirs)).not.toContain('refund');
+    expect(got(p.svc.runDetail(pat, 'run-3')).run.pause?.error).toContain('refund.ts:12');
   });
 
   it('shows the worker’s page without what it wrote', () => {
@@ -464,6 +473,9 @@ describe('what a worker wrote, on every route that serves it', () => {
     expect(h.svc.keepTeamFiles(lee, 'task-1', ['report.md'])).toMatchObject(kept);
     expect(h.svc.teamKnowledge(lee, 'team-1')).toMatchObject(kept);
     expect(h.svc.libraryItem(lee, 'document:task-1:report.md')).toMatchObject(kept);
+    // RRW-docs-withheld-field-overclaim: a document's row says so too.
+    expect(items.find((x) => x.id === 'document:task-1:report.md')).toMatchObject({ withheld: ['billing'] });
+    expect(h.svc.library(pat, { documents: true }).find((x) => x.id === 'document:task-1:report.md')?.withheld).toBeUndefined();
     // On the repo, managing a member, or an admin: everything, as before.
     for (const who of [sam, pat, boss]) {
       const theirs = got(h.svc.teamPage(who, 'Payments crew'));
@@ -493,6 +505,13 @@ describe('what a worker wrote, on every route that serves it', () => {
     expect(h.svc.updateTeamSettings(lee, 'team-1', { whoCanBrief: 'managers' })).toMatchObject({ ok: true });
     expect(h.svc.updateTeamSettings(pat, 'team-1', { whoCanBrief: 'org' })).toMatchObject({ ok: true });
     expect(h.svc.updateTeamSettings(boss, 'team-1', { audience: { people: [LEE] } })).toMatchObject({ ok: true });
+    // Taking the audience off a team anyone may brief opens it to them all.
+    const fenced = harness(policy, { runs: [run, failed], journal, deps: depsFor({ ...mixed, whoCanBrief: 'org', audience: { people: [LEE] } }), workers: [reader, helper] });
+    expect(fenced.svc.updateTeamSettings(lee, 'team-1', { audience: null })).toMatchObject(refused);
+    expect(fenced.svc.updateTeamSettings(pat, 'team-1', { audience: null })).toMatchObject({ ok: true });
+    // Off a team only its managers brief, it opens nothing.
+    const shut = harness(policy, { runs: [run, failed], journal, deps: depsFor({ ...mixed, audience: { people: [LEE] } }), workers: [reader, helper] });
+    expect(shut.svc.updateTeamSettings(lee, 'team-1', { audience: null })).toMatchObject({ ok: true });
     // No audience on the repo: any member's manager, as before.
     const open = harness({}, { runs: [run, failed], journal, deps: depsFor(mixed), workers: [reader, helper] });
     expect(open.svc.updateTeamSettings(lee, 'team-1', { whoCanBrief: 'org' })).toMatchObject({ ok: true });

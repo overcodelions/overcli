@@ -58,7 +58,7 @@ The worker's **Setup** tab is what it may use and how much it does without askin
 - **+ Give it a tool:** pick an installed tool, or **Something not listed…**, and say what it's for. A tool your org clears for any hire is given at once. Anything else goes to the admins, and waits under the list as "waiting on an admin" until one decides; you hear in Slack. From Slack: `/worker Ada tools` lists its tools, and `/worker Ada tools add zendesk: to read tickets` gives or asks.
 - **How much it does alone:** the trust ladder above.
 - **Work from others** (Who it works with): a line saying who it starts work for straight away and who approves the rest, beside **Who can ask it**. See [Work from others](#work-from-others).
-- **Team pull requests** (How much it does alone, admins): whether it pushes fixes onto pull requests other people opened, and whose. See [The team's pull requests](#the-teams-pull-requests).
+- **Pull requests** (How much it does alone; shown for a worker that works in a repo or a workspace): whether it keeps its own pull requests mergeable (its manager), and whether it pushes fixes onto pull requests other people opened, and whose (admins). See [The team's pull requests](#the-teams-pull-requests).
 - **Always allowed** (How much it does alone): the steps you said it may always run, from **Always allow** on an approval. **Take off** and it asks again.
 - **Checkpoints** (How much it does alone): some flows stop before a step so someone looks first ("Continue to push?"). An admin can switch on **Run straight through its flows' checkpoints**. Anything that acts outside the server still asks, unless its trust says otherwise.
 
@@ -112,9 +112,26 @@ A team's code works the same way: when a team task in a repo or workspace is don
 
 **The ticket it was for hears about it.** When a pull request is opened for a ticket (the first ticket key in the work's title), the worker comments the link on the ticket and moves it on to review, or to the status your admin set under **Setup → Repos → Then move the ticket to**. A status the ticket can't reach in one step is reached in as few as it takes. Fields the move requires, such as a root cause or the date a bug came in, are filled from what the run found and from the worker's job description, so write in the job how it should fill them. A field nothing supports is left empty, and the ticket stays where it is with a line saying which field.
 
+### Its own pull requests
+
+A worker can look after the pull requests it opened. It is off until its manager or an admin switches it on: its **Setup** tab, under **How much it does alone** → **Pull requests**, tick **Keep its own pull requests mergeable**. With it on, when the default branch moves and one of them **no longer merges**, or its **build goes red**, the worker is woken to merge the default branch in, resolve the conflicts and fix the build, as a new commit on that pull request. It is found the same way as below: the server checks every five minutes with no model, waits for the pull request to settle, and wakes the worker at most three times a day per pull request.
+
+- **Which pull requests.** Ones the server opened for the worker, and branches its runs pushed that carry the server's branch prefix (a held pull request someone opened by hand counts). A teammate's pull request it once pushed a fix onto is not its own. Only repos it has such a branch in are checked.
+- **Review comments** on its own pull requests are left to people, unless it also looks after the team's (below) and the author is in its comments list.
+- **With one worker looking after everyone's** (below): a pull request is handed to one worker per check, never two, so its owner and the team's fixer don't both start on the same conflict.
+- **Left off,** conflicts and broken builds on its pull requests are left to people, or to a worker that looks after the team's.
+
+### Picking a stopped run up again
+
+A run that stopped on a failed step, was stopped by someone, or was sent back by a check can be picked up where it stopped, keeping its plan and the work before that step (`rerun_run`, or `POST /api/runs/:id/rerun`). It costs far less than asking for the work again.
+
+- **Who.** Its manager, an admin, or whoever asked for the work. Whoever asked picks it up where it stopped; choosing a different step is for its manager or an admin.
+- **Approvals still stand.** A step that needs its manager's approval (a push, a message, a ticket update) waits for it again, whoever picked the run up and whatever was approved before. A run that is waiting on an approval or an answer isn't picked up: it is approved or answered where it waits.
+- **Not for** a run that finished, a test run, or a worker that is paused. Someone using a worker that isn't theirs stays within their monthly limit.
+
 ### The team's pull requests
 
-A worker can look after pull requests other people opened: fix a build that went red, resolve a conflict with the main branch, and fix small review comments, each as a new commit on that same pull request. An admin switches this on per worker, on its **Setup** tab, under **How much it does alone** → **Team pull requests**: **Push fixes to the team's open pull requests**. Without it, a worker only adds to pull requests it opened itself. The **PR Fixer** starter role is made for this, and hiring from it switches it on.
+A worker can look after pull requests other people opened: fix a build that went red, resolve a conflict with the main branch, and fix small review comments, each as a new commit on that same pull request. An admin switches this on per worker, on its **Setup** tab, under **How much it does alone** → **Pull requests**: **Push fixes to the team's open pull requests**. Without it, a worker only adds to pull requests it opened itself. The **PR Fixer** starter role is made for this, and hiring from it switches it on.
 
 **Whose pull requests.** Two lists beside the switch, names as Bitbucket or GitHub shows them, comma separated:
 

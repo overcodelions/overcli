@@ -71,6 +71,32 @@ describe('open pull request limits', () => {
     expect(state().owned.map((o) => o.branch)).toEqual(['agent/open']);
   });
 
+  // RRW-perf-prwatch-default-polls-whole-workspace: who pushed what is
+  // forgotten too, a month after its pull request is gone.
+  it('forgets who pushed a branch once its pull request is long gone, not while it may still be opened', () => {
+    const { g, state } = gate({ perWorker: 5 }, { web: [pr('agent/open')] });
+    const MONTH = 30 * 24 * 60 * 60_000;
+    state().pushers = [
+      { repo: 'web', branch: 'agent/old-merged', workerId: 'w1', at: 1_000_000_000 - MONTH - 1 },
+      { repo: 'web', branch: 'agent/open', workerId: 'w1', at: 1_000_000_000 - MONTH - 1 },
+      { repo: 'web', branch: 'agent/held-last-week', workerId: 'w1', at: 1_000_000_000 - 7 * 24 * 60 * 60_000 },
+      { repo: 'api', branch: 'agent/not-listed', workerId: 'w1', at: 1 },
+    ];
+    // The watcher lists a repo's open pull requests every few minutes.
+    g.sawOpen('web', [pr('agent/open')]);
+    expect(state().pushers!.map((p) => p.branch)).toEqual(['agent/open', 'agent/held-last-week', 'agent/not-listed']);
+    expect(g.whose(web, 'agent/held-last-week', { workerId: 'w1' })).toBe('mine');
+  });
+
+  // RRW-own-prs-includes-team-branches: a fix pushed onto a teammate's
+  // pull request doesn't make that pull request the worker's own.
+  it('does not count a teammate’s branch it pushed a fix onto as its own', () => {
+    const { g } = gate({}, {}, [{ repo: 'web', branch: 'feature/opened-for-it', workerId: 'w1', at: 1 }]);
+    g.recordPush(web, 'agent/WEB-7-mine', 'w1');
+    g.recordPush(web, 'feature/dana-checkout', 'w1');
+    expect(g.branchesOf('w1')).toEqual({ web: ['feature/opened-for-it', 'agent/WEB-7-mine'] });
+  });
+
   it('holds nothing back when the host can\'t be asked', async () => {
     const { g, logs } = gate({ perRepo: 1 }, { web: null });
     expect(await g.held(web, 'w1')).toBeNull();

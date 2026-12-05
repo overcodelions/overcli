@@ -2179,11 +2179,11 @@ export class FlowRuntimeImpl {
   /// `feedback`: the step whose findings stopped the run (an eval's
   /// CHANGES REQUESTED), handed to the step re-run as a send-back would,
   /// so it fixes what was found instead of redoing its work blind.
-  rerunFromStep(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string } }): { ok: true } | { ok: false; error: string } {
+  rerunFromStep(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string }; atDesk?: boolean }): { ok: true; paused?: string } | { ok: false; error: string } {
     return this.withWorkspaceAdoption(args.runId, () => this.rerunFromStepInner(args));
   }
 
-  private rerunFromStepInner(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string } }): { ok: true } | { ok: false; error: string } {
+  private rerunFromStepInner(args: { runId: UUID; stepId: string; feedback?: { fromStepId: string; reason: string }; atDesk?: boolean }): { ok: true; paused?: string } | { ok: false; error: string } {
     const run = this.runs.get(args.runId);
     if (!run) return { ok: false, error: `Run ${args.runId} not found.` };
     // Its files were cleaned up after it ended: nothing left to pick up.
@@ -2241,6 +2241,21 @@ export class FlowRuntimeImpl {
         attempt: 1,
         maxRetries: 1,
       });
+    }
+
+    // A worker's run picked up again stops where a first run would: before
+    // a step that acts outside (a push, a message), one that reads as risky,
+    // or one its flow pauses at. Whoever picks it up isn't always who may
+    // approve that step, and an approval given once was for that attempt. So
+    // it waits again, as `enterStep` has it wait. Only the person at the
+    // desktop app re-running a step of their own (`atDesk`) goes straight in.
+    const pauseReason = run.workerId && !args.atDesk ? pauseReasonBeforeStep(run, step) : null;
+    if (pauseReason) {
+      run.state = { kind: 'paused', nextStepId: step.id, reason: pauseReason };
+      notePause(run, step.id, pauseReason);
+      this.emitRunUpdate(run);
+      this.checkpoint(run);
+      return { ok: true, paused: pauseReason };
     }
 
     // Mirror `advanceToStep`: flip to running and kick the step. Deliberately

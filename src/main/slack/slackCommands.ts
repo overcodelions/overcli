@@ -476,7 +476,7 @@ export class SlackCommands {
         text,
         blocks: [
           section(`*${text}*`),
-          section(shown.map(publicWorkerLine).join('\n') + (more > 0 ? `\n…and ${more} more` : '')),
+          ...sections([...shown.map(publicWorkerLine), ...(more > 0 ? [`…and ${more} more`] : [])]),
           context(`Ask one: mention @overgo with what you need and it picks the worker, or \`/worker <name> <what you need>\`. \`/worker <name> about\` says more about one. Shared by ${escapeMrkdwn(caller.name)}.`),
         ],
       },
@@ -2388,6 +2388,18 @@ const HELP = [
 
 function section(text: string) {
   return { type: 'section', text: { type: 'mrkdwn', text: clip(text, 2900) } };
+}
+
+/// Lines in as many sections as they take: one section holds 2,900
+/// characters, and a list clipped there loses its last names without a word.
+function sections(lines: string[], max = 2900) {
+  const out: string[] = [];
+  for (const line of lines) {
+    const last = out[out.length - 1];
+    if (last !== undefined && last.length + 1 + line.length <= max) out[out.length - 1] = `${last}\n${line}`;
+    else out.push(line);
+  }
+  return out.map(section);
 }
 
 function context(text: string) {

@@ -591,13 +591,41 @@ function pastPackageRunners(words: string[]): string[] {
 /// long, and the reading is done in the server's own process.
 const ORG_ADMIN_LINE_CAP = 100_000;
 
+/// A line as the shell would read its words where it spells them out of
+/// pieces: `$'…'` with its escapes decoded, a backslash before an ordinary
+/// character dropped (`over\cli`), and quotes inside a word joined to it
+/// (`over"cli"`, `ov''ercli`). Whole quoted words are left as they are, so a
+/// search for the words still reads as a search.
+function plainSpelling(line: string): string {
+  const PATHISH = '[\\w/.-]';
+  return line
+    .replace(/\$'((?:\\.|[^'\\])*)'/g, (_m, body: string) => {
+      const text = body
+        .replace(/\\x([0-9a-fA-F]{1,2})|\\u([0-9a-fA-F]{1,4})|\\([0-7]{1,3})/g, (_e, hex?: string, uni?: string, oct?: string) => String.fromCharCode(parseInt(hex ?? uni ?? oct!, hex || uni ? 16 : 8)))
+        .replace(/\\(.)/g, '$1')
+        .replace(/'/g, '');
+      return `'${text}'`;
+    })
+    .replace(/\\([A-Za-z0-9_/.-])/g, '$1')
+    .replace(new RegExp(`(?<=${PATHISH})(["'])(${PATHISH}*)\\1`, 'g'), '$2')
+    .replace(new RegExp(`(["'])(${PATHISH}+)\\1(?=${PATHISH})`, 'g'), '$2');
+}
+
 export function runsOrgAdmin(line: string, depth = 0): boolean {
+  if (readsAsOrgAdmin(line, depth)) return true;
+  // The same command spelled out of pieces.
+  if (!/[\\'"]/.test(line)) return false;
+  const plain = plainSpelling(line);
+  return plain !== line && readsAsOrgAdmin(plain, depth);
+}
+
+function readsAsOrgAdmin(line: string, depth: number): boolean {
   if (!/overcli|cli\/index\./.test(line)) return false;
   // Deeper than real commands nest, or longer than one is, and it names
   // overcli: refused.
   if (depth > NESTING_CAP || line.length > ORG_ADMIN_LINE_CAP) return true;
   return pipeline(line).some(({ c }) => {
-    if (substitutions(c).some((x) => runsOrgAdmin(x, depth + 1))) return true;
+    if (substitutions(c).some((x) => readsAsOrgAdmin(x, depth + 1))) return true;
     return wordsRunOrgAdmin(parseCommand(c).w, depth);
   });
 }
@@ -606,6 +634,9 @@ function wordsRunOrgAdmin(words: string[], depth: number): boolean {
   // A runner handed a line to run (`npx -c "overcli tokens create"`, `npm
   // exec --call "…"`): the string is read as the line it is.
   const runner = words.findIndex((x) => RUNNERS.has(path.basename(x)) || PACKAGE_RUNS.has(path.basename(x)));
+  // Nested as deep as lines are read, and handed one more line to run: it
+  // names overcli (or it wouldn't be here) and isn't read further. Refused.
+  if (runner >= 0 && depth >= NESTING_CAP && words.slice(runner + 1).some((x) => /^(?:-c|--call)(?:=|$)/.test(x))) return true;
   if (runner >= 0 && depth < NESTING_CAP) {
     for (let i = runner + 1; i < words.length; i++) {
       const call = /^(?:-c|--call)(?:=([\s\S]*))?$/.exec(words[i]);
@@ -632,8 +663,9 @@ function wordsRunOrgAdmin(words: string[], depth: number): boolean {
     const { command } = shellProgram(args);
     return command !== undefined && runsOrgAdmin(command, depth + 1);
   }
-  if (prog === 'xargs') return depth < NESTING_CAP && wordsRunOrgAdmin(xargsCommand(args).command, depth + 1);
-  if (prog === 'find') return depth < NESTING_CAP && findCommands(args).some((c) => wordsRunOrgAdmin(c, depth + 1));
+  // Past the depth lines are read to, what these would run isn't read: refused.
+  if (prog === 'xargs') return depth >= NESTING_CAP || wordsRunOrgAdmin(xargsCommand(args).command, depth + 1);
+  if (prog === 'find') return depth >= NESTING_CAP ? /-exec|-ok/.test(args.join(' ')) : findCommands(args).some((c) => wordsRunOrgAdmin(c, depth + 1));
   // overcli by name or by its entry file, run directly or by an interpreter.
   let rest: string[] | null = null;
   if (prog === 'overcli' || OVERCLI_ENTRY.test(w[0])) rest = args;

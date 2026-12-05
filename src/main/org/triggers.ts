@@ -816,11 +816,12 @@ export class TriggerService {
   /// Today's events for a trigger, counted the way the limit counts them:
   /// `handled` is what's measured against maxPerDay, `overLimit` is what the
   /// limit turned away. The console shows these, so it can't drift from it.
-  today(triggerId: string): { handled: number; overLimit: number } {
+  /// `from`: deliverables already read, to count from instead of reading again.
+  today(triggerId: string, from: readonly Deliverable[] = this.deps.deliverables.list()): { handled: number; overLimit: number } {
     const start = this.startOfDay();
     let handled = 0;
     let overLimit = 0;
-    for (const d of this.deps.deliverables.list()) {
+    for (const d of from) {
       if (d.source.triggerId !== triggerId || d.at < start) continue;
       if (isOverLimit(d)) overLimit++;
       else handled++;

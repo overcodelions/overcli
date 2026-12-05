@@ -94,8 +94,9 @@ matched quoted, through `$HOME` or `~`, through braces and globs, and relative
 to a folder the line moves to (`cd`, `-C`). A line whose paths are too much
 to work through is refused: the words, their brace expansions and the
 folders the line changes to are all counted against one budget. A brace
-that isn't expanded (more than 256 words, a range with a number past 2^53,
-a word longer than a path can be) is read as names under what stands before
+that isn't expanded (more than 256 words, more than 64 braces in one word,
+a range with a number past 2^53, a word longer than a path can be) is read
+as names under what stands before
 it (`out/{1..300}/logs` is something under `out/`), and as any path at all
 when one of its alternatives could be a path or a `..` follows it. It's a guard,
 not a wall: a path a command builds as it runs isn't seen. Running workers

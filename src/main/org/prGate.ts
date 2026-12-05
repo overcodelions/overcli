@@ -268,6 +268,8 @@ const MAX_OWNED = 2000;
 /// How long a pull request the server just opened is counted without the
 /// host's list: a list can lag the create by a moment.
 const JUST_OPENED_MS = 10 * 60_000;
+/// How long a pushed branch with no open pull request is remembered as its worker's.
+const PUSHER_KEEP_MS = 30 * 24 * 60 * 60_000;
 
 export interface PrGateDeps {
   limits(): PrLimits;
@@ -370,10 +372,14 @@ export class PrGate {
 
   /// The branches this worker's runs pushed, or whose pull requests the
   /// server opened for it, by repo name: its own pull requests' branches.
+  /// A push onto someone else's branch (a fix added to a teammate's pull
+  /// request) doesn't make it the worker's: a pushed branch counts when it
+  /// carries the server's branch prefix.
   branchesOf(workerId: string): Record<string, string[]> {
     const state = this.deps.store.load();
+    const prefix = this.deps.branchPrefix();
     const out: Record<string, string[]> = {};
-    for (const o of [...state.owned, ...(state.pushers ?? [])]) {
+    for (const o of [...state.owned, ...(state.pushers ?? []).filter((p) => !!prefix && p.branch.startsWith(prefix))]) {
       if (o.workerId !== workerId) continue;
       const here = (out[o.repo] ??= []);
       if (!here.includes(o.branch)) here.push(o.branch);
@@ -410,15 +416,28 @@ export class PrGate {
     if (state.raised?.includes(prUrl)) this.deps.store.save({ ...state, raised: state.raised.filter((u) => u !== prUrl) });
   }
 
+  /// A repo's open pull requests, as someone else just listed them (the pull
+  /// request watcher, every few minutes): what closed is forgotten here too,
+  /// not only when a limit is being counted.
+  sawOpen(repo: string, open: OpenPr[]): void {
+    this.forgetClosed(new Map([[repo, open]]));
+  }
+
   /// Ones no longer open in a repo just listed are merged or closed: forgotten,
   /// unless just opened (a host's list can lag the create by a moment).
   private forgetClosed(openIn: Map<string, OpenPr[] | null>): void {
     const now = this.deps.now?.() ?? Date.now();
     const state = this.deps.store.load();
-    const owned = state.owned.filter((o) => {
+    const stillOpen = (o: { repo: string; branch: string; at: number }) => {
       const open = openIn.get(o.repo);
       return !open || now - o.at < JUST_OPENED_MS || open.some((p) => p.branch === o.branch);
-    });
-    if (owned.length !== state.owned.length) this.deps.store.save({ ...state, owned });
+    };
+    const owned = state.owned.filter(stillOpen);
+    // Who pushed a branch is forgotten too, so a worker's own branches don't
+    // grow to every one it ever pushed. Later than a pull request is: a
+    // pushed branch may have none yet (a held one, or a link someone opens
+    // by hand), and its worker must still be able to take it up again.
+    const pushers = state.pushers?.filter((p) => now - p.at < PUSHER_KEEP_MS || stillOpen(p));
+    if (owned.length !== state.owned.length || (pushers?.length ?? 0) !== (state.pushers?.length ?? 0)) this.deps.store.save({ ...state, owned, ...(pushers ? { pushers } : {}) });
   }
 }

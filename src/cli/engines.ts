@@ -966,16 +966,22 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   const prWatch = new PrWatcher({
     store: jsonOrgStore<PrWatchState>('pr-watch.json', () => ({ repos: {} })),
     // The team's pull requests (continueOpenPrs), and its own: the branches
-    // its runs pushed (keepOwnPrsMergeable, on unless turned off).
+    // its runs pushed (keepOwnPrsMergeable, off unless its manager turns it on).
     watchers: () =>
       workerEngine
         .roster()
-        .filter((w) => w.enabled && (w.caps.continueOpenPrs || w.caps.keepOwnPrsMergeable !== false))
+        .filter((w) => w.enabled && (w.caps.continueOpenPrs || w.caps.keepOwnPrsMergeable === true))
         .flatMap((w) => {
-          const ownBranches = w.caps.keepOwnPrsMergeable !== false ? prGate.branchesOf(w.id) : {};
+          const ownBranches = w.caps.keepOwnPrsMergeable === true ? prGate.branchesOf(w.id) : {};
           if (!w.caps.continueOpenPrs && !Object.keys(ownBranches).length) return [];
-          return [{ workerId: w.id, repos: reposAt(w.projectPath), authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift, ownBranches, ...(w.caps.continueOpenPrs ? {} : { onlyOwn: true }) }];
+          // One that only keeps its own: just the repos it has a branch in,
+          // not every repo of its workspace, each polled every few minutes.
+          const repos = w.caps.continueOpenPrs ? reposAt(w.projectPath) : reposAt(w.projectPath).filter((r) => ownBranches[r.name]?.length);
+          if (!repos.length) return [];
+          return [{ workerId: w.id, repos, authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift, ownBranches, ...(w.caps.continueOpenPrs ? {} : { onlyOwn: true }) }];
         }),
+    // What merged or closed stops being anyone's branch to keep.
+    listed: (repo, open) => prGate.sawOpen(repo, open),
     // Planning what it was handed, or its runs still going: the rest wait.
     busy: (workerId) => !!workerEngine.planning(workerId) || flowRuntime.listRuns().some((r) => r.workerId === workerId && r.state.kind === 'running'),
     host: (repo) => prHostFor(repo, { env: (n) => process.env[n], git: gitCode }),

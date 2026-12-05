@@ -8341,14 +8341,14 @@ export const CONSOLE_JS = String.raw`
             if (x.ok === false) { skip.checked = !skip.checked; skipOut.appendChild(msg(x)); } else { w.skipCheckpoints = skip.checked; skipOut.appendChild(msg(x, 'Saved. It applies from its next run.')); }
           });
         };
-        // Its own pull requests: kept mergeable unless its manager turns it off.
-        var own = w.youManage || state.me.admin ? h('input', { type: 'checkbox', checked: w.keepOwnPrsMergeable !== false }) : null;
+        // Its own pull requests: kept mergeable when its manager turns that on.
+        var own = w.youManage || state.me.admin ? h('input', { type: 'checkbox', checked: w.keepOwnPrsMergeable === true }) : null;
         var ownOut = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
         if (own) own.onchange = function () {
           own.disabled = true;
           api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { keepOwnPrsMergeable: own.checked } }).then(function (x) {
             own.disabled = false; ownOut.textContent = '';
-            if (x.ok === false) { own.checked = !own.checked; ownOut.appendChild(msg(x)); } else { if (own.checked) delete w.keepOwnPrsMergeable; else w.keepOwnPrsMergeable = false; ownOut.appendChild(msg(x, 'Saved. The next check uses it.')); }
+            if (x.ok === false) { own.checked = !own.checked; ownOut.appendChild(msg(x)); } else { if (own.checked) w.keepOwnPrsMergeable = true; else delete w.keepOwnPrsMergeable; ownOut.appendChild(msg(x, 'Saved. The next check uses it.')); }
           });
         };
         var prs = state.me.admin ? h('input', { type: 'checkbox', checked: !!w.continueOpenPrs }) : null;
@@ -8357,9 +8357,19 @@ export const CONSOLE_JS = String.raw`
           prs.disabled = true;
           api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { continueOpenPrs: prs.checked } }).then(function (x) {
             prs.disabled = false; prsOut.textContent = '';
-            if (x.ok === false) { prs.checked = !prs.checked; prsOut.appendChild(msg(x)); } else { w.continueOpenPrs = prs.checked; prsOut.appendChild(msg(x, 'Saved. It applies from its next run.')); }
+            if (x.ok === false) { prs.checked = !prs.checked; prsOut.appendChild(msg(x)); } else { w.continueOpenPrs = prs.checked; prsOut.appendChild(msg(x, 'Saved. It applies from its next run.')); drawPrLists(); }
           });
         };
+        // Whose pull requests, and whose review comments: shown while it looks
+        // after the team's, and drawn again when that is switched on or off.
+        var prLists = h('div', { class: 'stack', style: 'gap:0' });
+        var drawPrLists = function () {
+          prLists.textContent = '';
+          if (!w.continueOpenPrs) return;
+          prLists.appendChild(prPeople(w, 'prAuthors', 'Only pull requests by', 'Everyone’s', 'Whose pull requests it fixes broken builds and conflicts on, as Bitbucket or GitHub names them, comma separated. Empty: everyone’s.'));
+          prLists.appendChild(prPeople(w, 'prCommentAuthors', 'Also fix review comments on pull requests by', 'Nobody’s', 'Whose pull requests it also fixes valid, quick review comments on, AI reviewers’ included. Empty: none; it leaves review comments to people.'));
+        };
+        drawPrLists();
         // Handing work on: colleagues it may ask to take what it finds. In Slack
         // the thread it was asked in sees the ask and their answer. The same
         // setting as the desktop's Org tab; the server says who may change it.
@@ -8532,13 +8542,17 @@ export const CONSOLE_JS = String.raw`
           // Its manager changes this beside who may ask it; anyone else reads it here.
           others: section('Work from others', 'When someone other than its manager asks.',
             h('div', { class: 'row', style: 'gap:12px;flex-wrap:wrap' }, h('span', { style: 'font-size:13px', text: othersLine }))),
-          teamPrs: section('Team pull requests', 'Whether it may add its fixes to pull requests other people opened, when its work names one. Only a branch with an open pull request; never forced, and a conflict it leaves unresolved is never pushed.',
-            [own ? h('div', { class: 'row', style: 'gap:10px' }, h('label', { class: 'toggle' }, own, h('span', { text: 'Keep its own pull requests mergeable (it merges the default branch in and resolves conflicts, in every repo it works in)' })), ownOut)
-              : h('p', { class: 'faint', style: 'font-size:13px', text: w.keepOwnPrsMergeable === false ? 'It leaves conflicts on its own pull requests to people. Its manager can change that.' : 'It keeps its own pull requests mergeable, resolving conflicts when the default branch moves.' }),
+          // Its own and the team's. Only for a worker pointed at a repo or a
+          // workspace: one that works nowhere in particular has no pull requests.
+          teamPrs: !(w.place && (w.place.kind === 'repo' || w.place.kind === 'workspace'))
+            ? section('Pull requests', 'Looking after pull requests: its own, and the team’s.',
+              h('p', { class: 'faint', style: 'font-size:13px;margin:0', text: 'It doesn’t work in a repo or a workspace, so it has no pull requests to look after. Point it at one under Where it works.' }))
+            : section('Pull requests', 'Whether it looks after pull requests: the ones it opened, and the ones other people opened. It only adds commits to a branch with an open pull request; never forced, and a conflict it leaves unresolved is never pushed.',
+            [own ? h('div', { class: 'row', style: 'gap:10px' }, h('label', { class: 'toggle' }, own, h('span', { text: 'Keep its own pull requests mergeable (it merges the default branch in, resolves conflicts and fixes broken builds, in every repo it works in)' })), ownOut)
+              : h('p', { class: 'faint', style: 'font-size:13px', text: w.keepOwnPrsMergeable === true ? 'It keeps its own pull requests mergeable, resolving conflicts when the default branch moves and fixing builds that break.' : 'It leaves conflicts and broken builds on its own pull requests to people. Its manager can change that.' }),
             prs ? h('div', { class: 'row', style: 'gap:10px' }, h('label', { class: 'toggle' }, prs, h('span', { text: 'Push fixes to the team’s open pull requests' })), prsOut)
               : h('p', { class: 'faint', style: 'font-size:13px', text: w.continueOpenPrs ? 'It pushes fixes to the team’s open pull requests. An admin set this.' : 'It only adds to pull requests it opened. Only an admin can change that.' }),
-            w.continueOpenPrs ? prPeople(w, 'prAuthors', 'Only pull requests by', 'Everyone’s', 'Whose pull requests it fixes broken builds and conflicts on, as Bitbucket or GitHub names them, comma separated. Empty: everyone’s.') : null,
-            w.continueOpenPrs ? prPeople(w, 'prCommentAuthors', 'Also fix review comments on pull requests by', 'Nobody’s', 'Whose pull requests it also fixes valid, quick review comments on, AI reviewers’ included. Empty: none; it leaves review comments to people.') : null]),
+            prLists]),
           always: section('Always allowed', 'Steps you said it may always run without asking, from “Always allow” on an approval. Take one off and it asks again.',
             (w.alwaysAllow || []).length ? h('div', { class: 'stack', style: 'gap:6px' }, w.alwaysAllow.map(function (k) {
               return h('div', { class: 'row', style: 'gap:10px' }, h('code', { style: 'font-size:12.5px', text: k.replace('/', ' → ') }),

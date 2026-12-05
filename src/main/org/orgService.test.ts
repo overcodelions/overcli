@@ -1892,6 +1892,121 @@ describe('telling a running run something, and stopping it', () => {
   });
 });
 
+// RRW-rerun-skips-approval-boundary, RRW-rerun-skips-spend-limits, RRW-rerun-untested.
+describe('picking a stopped run up again', () => {
+  const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+  const kim: OrgCaller = { slackUserId: 'U0ACMEKIM', name: 'Kim', admin: false };
+  const admin: OrgCaller = { slackUserId: BOSS, name: 'Bo', admin: true };
+  const step = (id: string, extra: Record<string, unknown> = {}) => ({ id, participantId: 'p', role: 'custom', inputs: [], tools: [], output: `${id}.md`, ...extra });
+  const tried = (...ids: string[]) => ids.map((stepId) => ({ stepId, outcome: 'success', startedAt: 0, conversationId: 'c' }));
+  // A ticket run whose eval approved, stopped before its push: by a Stop, or
+  // by its manager saying no to the push.
+  const stopped = (over: Record<string, unknown> = {}) =>
+    ({
+      id: 'r1', workerId: 'open', flowId: 'ticket', createdAt: 1000, userPrompt: 'Fix the sort', parentOrchestrationId: 'o',
+      flowSnapshot: { name: 'Ticket', steps: [step('plan'), step('build'), step('eval', { verdictGate: true }), step('push')] },
+      attempts: tried('plan', 'build', 'eval'), artifacts: {}, state: { kind: 'aborted' }, ...over,
+    }) as unknown as FlowRun;
+  // Pat asked for the work; Sam manages the worker.
+  const setUp = async (runs: FlowRun[], opts: { paused?: string; roster?: Worker[]; policy?: Partial<OrgPolicy>; cost?: number } = {}) => {
+    const h = harness({ roster: opts.roster ?? roster, runs, launches: 1, policy: opts.policy });
+    const deps = (h.svc as unknown as { deps: { runs: Record<string, unknown>; workers: Record<string, unknown> } }).deps;
+    const reruns: Array<{ runId: string; stepId: string; feedback?: unknown }> = [];
+    deps.runs.rerunFromStep = (a: { runId: string; stepId: string }) => {
+      reruns.push(a);
+      return { ok: true, ...(opts.paused ? { paused: opts.paused } : {}) };
+    };
+    if (opts.cost !== undefined) deps.workers.runCostsThisMonth = () => [{ id: 'r1', workerId: 'open', costUSD: opts.cost, parentOrchestrationId: 'o' }];
+    const started = h.svc.startAsk(pat, 'Open', 'fix the sort');
+    if (!started.ok) throw new Error(started.error);
+    await started.done;
+    return { ...h, reruns };
+  };
+
+  it('is for its manager, an admin or whoever asked, and no one else', async () => {
+    for (const who of [pat, sam, admin]) {
+      const h = await setUp([stopped()]);
+      expect(h.svc.rerunRun(who, 'r1' as never)).toEqual({ ok: true, step: 'push' });
+      expect(h.reruns).toEqual([{ runId: 'r1', stepId: 'push' }]);
+    }
+    const h = await setUp([stopped()]);
+    expect(h.svc.rerunRun(kim, 'r1' as never)).toMatchObject({ ok: false, error: expect.stringContaining('whoever asked for it') });
+    expect(h.svc.rerunRun(sam, 'nope' as never)).toMatchObject({ ok: false });
+    expect(h.reruns).toEqual([]);
+  });
+
+  it('never runs a push that waits for its manager’s approval', async () => {
+    const waiting = await setUp([stopped({ state: { kind: 'paused', nextStepId: 'push', reason: 'externalAction' } })]);
+    for (const who of [pat, sam, admin]) {
+      expect(waiting.svc.rerunRun(who, 'r1' as never), who.name).toMatchObject({ ok: false, error: expect.stringContaining('waiting, not stopped') });
+      expect(waiting.svc.rerunRun(who, 'r1' as never, 'push'), who.name).toMatchObject({ ok: false, error: expect.stringContaining('waiting, not stopped') });
+    }
+    expect(waiting.reruns).toEqual([]);
+  });
+
+  it('leaves a run waiting on an answer, a risky step, a look or a carry-on to who it waits on', async () => {
+    for (const reason of ['needsInput', 'riskyStep', 'preStep', 'interrupted']) {
+      const h = await setUp([stopped({ state: { kind: 'paused', nextStepId: 'build', reason } })]);
+      expect(h.svc.rerunRun(sam, 'r1' as never), reason).toMatchObject({ ok: false, error: expect.stringContaining('waiting, not stopped') });
+      expect(h.reruns).toEqual([]);
+    }
+  });
+
+  it('picks a push its manager said no to back up waiting for approval, and says so', async () => {
+    // The runtime pauses it before the push again (runtime.roleTools.test.ts).
+    const h = await setUp([stopped()], { paused: 'externalAction' });
+    expect(h.svc.rerunRun(pat, 'r1' as never)).toEqual({ ok: true, step: 'push', waiting: 'externalAction' });
+    expect(h.reruns).toEqual([{ runId: 'r1', stepId: 'push' }]);
+  });
+
+  it('refuses a run that finished, is running, or is a test run', async () => {
+    const done = await setUp([stopped({ state: { kind: 'done', success: true } })]);
+    expect(done.svc.rerunRun(sam, 'r1' as never, 'push')).toMatchObject({ ok: false, error: expect.stringContaining('finished') });
+    const going = await setUp([stopped({ state: { kind: 'running', currentStepId: 'build' } })]);
+    expect(going.svc.rerunRun(sam, 'r1' as never)).toMatchObject({ ok: false, error: expect.stringContaining('still running') });
+    const trial = await setUp([stopped({ trial: true })]);
+    expect(trial.svc.rerunRun(sam, 'r1' as never)).toMatchObject({ ok: false, error: expect.stringContaining('test run') });
+    expect([...done.reruns, ...going.reruns, ...trial.reruns]).toEqual([]);
+  });
+
+  it('lets only its manager or an admin name the step', async () => {
+    const h = await setUp([stopped()]);
+    expect(h.svc.rerunRun(pat, 'r1' as never, 'build')).toMatchObject({ ok: false, error: expect.stringContaining('Only its manager or an admin can name the step') });
+    expect(h.reruns).toEqual([]);
+    // Naming the step it would pick up at anyway is not choosing one.
+    expect(h.svc.rerunRun(pat, 'r1' as never, ' push ')).toEqual({ ok: true, step: 'push' });
+    expect(h.svc.rerunRun(sam, 'r1' as never, 'build')).toEqual({ ok: true, step: 'build' });
+    expect(h.svc.rerunRun(admin, 'r1' as never, 'plan')).toEqual({ ok: true, step: 'plan' });
+    expect(h.svc.rerunRun(sam, 'r1' as never, 'deploy')).toMatchObject({ ok: false, error: expect.stringContaining('no step "deploy"') });
+    expect(h.reruns.map((r) => r.stepId)).toEqual(['push', 'build', 'plan']);
+  });
+
+  it('picks a failed step up where it failed, for whoever asked too', async () => {
+    const h = await setUp([stopped({ state: { kind: 'paused', nextStepId: 'build', reason: 'failure' }, attempts: [...tried('plan'), { stepId: 'build', outcome: 'error', startedAt: 0, conversationId: 'c' }] })]);
+    expect(h.svc.rerunRun(pat, 'r1' as never)).toEqual({ ok: true, step: 'build' });
+  });
+
+  it('says so when there is nowhere it stopped', async () => {
+    const h = await setUp([stopped({ attempts: [] })]);
+    expect(h.svc.rerunRun(pat, 'r1' as never)).toMatchObject({ ok: false, error: expect.stringContaining('its manager or an admin picks') });
+    expect(h.svc.rerunRun(sam, 'r1' as never)).toMatchObject({ ok: false, error: expect.stringContaining('Name the step') });
+  });
+
+  it('takes no work for a paused worker, and holds whoever asked to their month’s limit', async () => {
+    const off = await setUp([stopped()], { roster: [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })] });
+    off.svc.setPaused(sam, 'Open', true);
+    expect(off.svc.rerunRun(sam, 'r1' as never)).toMatchObject({ ok: false, error: 'Open is paused.' });
+    expect(off.reruns).toEqual([]);
+    const spent = await setUp([stopped()], { policy: { otherPeopleLimitUSD: 20 }, cost: 20 });
+    expect(spent.svc.rerunRun(pat, 'r1' as never)).toMatchObject({ ok: false, error: expect.stringContaining('$20.00 of your $20 limit') });
+    expect(spent.reruns).toEqual([]);
+    // Its manager spends its own budget, as with an ask.
+    expect(spent.svc.rerunRun(sam, 'r1' as never)).toEqual({ ok: true, step: 'push' });
+    const under = await setUp([stopped()], { policy: { otherPeopleLimitUSD: 20 }, cost: 5 });
+    expect(under.svc.rerunRun(pat, 'r1' as never)).toEqual({ ok: true, step: 'push' });
+  });
+});
+
 describe('spendModelLabel', () => {
   it('names models as the pickers do, and a backend’s default by the backend', () => {
     expect(spendModelLabel('ergo-1.0')).toBe('Amazon Ergo 1.0 (Codex, Bedrock)');
