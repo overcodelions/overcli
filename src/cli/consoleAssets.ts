@@ -15208,6 +15208,109 @@ export const CONSOLE_JS = String.raw`
       h('section', { class: 'panel pad stack' }, h('div', { class: 'row' }, h('span', { style: 'flex:1 1 260px' }, q), from, to, download), list)]);
   }
 
+  // ---- org history -------------------------------------------------------
+  // Every change to the org as a commit: who, what, the difference, the org
+  // as it was then as a file, and its rules or handbook put back.
+
+  function viewOrgHistory() {
+    var PAGE = 50, offset = 0;
+    var list = h('div', { 'aria-live': 'polite' }, thinking('Loading…'));
+    var status = h('p', { class: 'faint', style: 'font-size:13px;margin:0' });
+    var out = h('div', { 'aria-live': 'polite' });
+    var range = h('span', { class: 'faint', style: 'font-size:12.5px' });
+    var prev = h('button', { class: 'btn small', text: 'Newer' });
+    var next = h('button', { class: 'btn small', text: 'Older' });
+    var detail = function (e, slot) {
+      fill(slot, thinking('Loading what changed…'));
+      api('GET', '/api/admin/history/' + e.hash).then(function (x) {
+        if (x.ok === false) { fill(slot, msg(x)); return; }
+        var result = h('div', { 'aria-live': 'polite' });
+        var download = h('button', { class: 'btn small', text: 'Download the org as it was' });
+        download.onclick = function () {
+          var restore = busy(download, 'Preparing…');
+          api('GET', '/api/admin/history/' + e.hash + '/export').then(function (r) {
+            restore();
+            if (r.ok === false) { fill(result, msg(r)); return; }
+            var a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(r.bundle, null, 2)], { type: 'application/json' })), download: r.filename });
+            document.body.appendChild(a); a.click(); a.remove();
+            fill(result, msg(r, 'Downloaded ' + r.filename + '. It is an org file: Setup → Move org on any server brings it in. No keys or journals are in it.'));
+          });
+        };
+        var put = function (part, label, were) {
+          var b = h('button', { class: 'btn small quiet', text: 'Put ' + label + ' back…' });
+          b.onclick = function () {
+            var restore = busy(b, 'Checking…');
+            api('POST', '/api/admin/history/' + e.hash + '/restore', { part: part, dryRun: true }).then(function (d) {
+              restore();
+              if (d.ok === false) { fill(result, msg(d)); return; }
+              if (!d.changes.length) { fill(result, msg(d, 'Already the same as then. Nothing to put back.')); return; }
+              if (!window.confirm('Put ' + label + ' back to how ' + were + ' on ' + new Date(e.at).toLocaleString() + '? This changes: ' + d.changes.join(', ') + '. How it is today stays in the history.')) return;
+              var again = busy(b, 'Putting back…');
+              api('POST', '/api/admin/history/' + e.hash + '/restore', { part: part }).then(function (r) {
+                again();
+                fill(result, msg(r, 'Done. Changed: ' + (r.changes || []).join(', ') + '.'));
+              });
+            });
+          };
+          return b;
+        };
+        fill(slot, h('div', { class: 'stack', style: 'gap:10px' },
+          h('ul', { style: 'margin:0;padding-left:18px;font-size:12.5px' }, x.entry.files.map(function (f) { return h('li', { class: 'faint', text: f.path + ' · ' + f.change }); })),
+          h('div', { class: 'code' }, h('pre', { style: 'max-height:420px;overflow:auto;font-size:12px', text: x.diff || 'No text changed.' })),
+          x.cut ? h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'The difference is long: this is the start of it.' }) : null,
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, download, put('rules', 'the rules', 'they were'), put('handbook', 'the handbook', 'it was')),
+          h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'A worker goes back from its own History tab.' }),
+          result));
+      });
+    };
+    var draw = function (x) {
+      status.textContent = x.keeping === false ? 'History is off on this server: git couldn’t be run. The server’s log says why.'
+        : x.backup && x.backup.set ? 'Each change is committed on this server and pushed to its backup remote.' + (x.backup.at ? (x.backup.ok ? ' Last pushed ' : ' The last push failed, ') + ago(x.backup.at) + '.' : '')
+        : 'Each change is committed to a git repository on this server (org-history, beside its data). Add a remote named backup there and every change is pushed to it too.';
+      if (!x.entries.length) { fill(list, h('p', { class: 'muted', text: 'Nothing kept yet. The first version is saved a moment after the server starts.' })); }
+      else fill(list, x.entries.map(function (e) {
+        var slot = h('div');
+        var shown = false;
+        var toggle = h('button', { class: 'linkish', style: 'font-size:13px', text: plural(e.files.length, 'file', 'files') + ' · show' });
+        toggle.onclick = function () {
+          shown = !shown;
+          toggle.textContent = plural(e.files.length, 'file', 'files') + (shown ? ' · hide' : ' · show');
+          if (shown) detail(e, slot); else fill(slot, null);
+        };
+        return h('div', { class: 'stack', style: 'gap:6px;padding:10px 0;border-top:1px solid rgba(127,127,127,.25)' },
+          h('div', { class: 'row', style: 'gap:10px;align-items:baseline;flex-wrap:wrap' },
+            h('span', { class: 'faint', style: 'font-size:12.5px', text: new Date(e.at).toLocaleString() }),
+            h('span', { style: 'flex:1 1 320px' }, h('b', { style: 'font-weight:600', text: e.by + ' ' }), e.what.charAt(0).toLowerCase() + e.what.slice(1)),
+            toggle),
+          e.more.length ? h('ul', { style: 'margin:0;padding-left:18px;font-size:12.5px' }, e.more.map(function (m) { return h('li', { class: 'faint', text: m }); })) : null,
+          slot);
+      }));
+      range.textContent = x.total ? (offset + 1) + '–' + (offset + x.entries.length) + ' of ' + x.total : '';
+      prev.disabled = offset === 0;
+      next.disabled = offset + x.entries.length >= x.total;
+    };
+    var load = function () {
+      api('GET', '/api/admin/history?limit=' + PAGE + '&offset=' + offset).then(function (x) {
+        if (x.ok === false) { fill(list, msg(x)); status.textContent = ''; return; }
+        draw(x);
+      });
+    };
+    prev.onclick = function () { offset = Math.max(0, offset - PAGE); load(); };
+    next.onclick = function () { offset += PAGE; load(); };
+    var save = h('button', { class: 'btn', text: 'Save a version now' });
+    save.onclick = function () {
+      var restore = busy(save, 'Saving…');
+      api('POST', '/api/admin/history/save', {}).then(function (r) {
+        restore();
+        fill(out, msg(r, r.saved ? 'Saved.' : 'Nothing has changed since the last version.'));
+        if (r.ok !== false) { offset = 0; load(); }
+      });
+    };
+    load();
+    return Promise.resolve([head('History', 'Every change to the org, and the org as it was then.'),
+      h('section', { class: 'panel pad stack' }, status, h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, save, h('span', { style: 'flex:1' }), prev, next, range), out, list)]);
+  }
+
   // ---- library -----------------------------------------------------------
 
   var SOURCE = { watch: 'Watch', webhook: 'Webhook', slack: 'Slack', ask: 'Asked' };
@@ -18510,7 +18613,8 @@ export const CONSOLE_JS = String.raw`
       ['teams', 'Groups', 'Groups of people. A worker set to "my team may ask it" is open to everyone who shares a team with its manager.'],
       ['signin', 'Sign-in', 'Let people sign in with the company account (Okta, Entra ID, Google — anything that speaks OpenID Connect).'],
       ['records', 'Records', 'How long the decision log, finished runs and each run’s step-by-step activity are kept. Older ones are deleted each night. Left blank, records stay forever and run activity a week.'],
-      ['move', 'Move org', 'Take every worker, team and process to another server in one file, or bring them in from one. No keys go.']] },
+      ['move', 'Move org', 'Take every worker, team and process to another server in one file, or bring them in from one. No keys go.'],
+      ['history', 'History', 'Every change to the org’s workers, teams, processes and setup: who made it, what it changed, and the org as it was then.']] },
     { group: 'Workers', pages: [
       ['hiring', 'Hiring', 'Who may hire, what their workers may cost before a hire needs approval, and who approves.'],
       ['roles', 'Role catalog', 'Approved jobs on the Hire page. Hiring one skips the interview, and its tools need no approver.'],
@@ -18617,7 +18721,7 @@ export const CONSOLE_JS = String.raw`
     var headNode = head(page[1], page[2],
       h('a', { class: 'btn small', href: '/docs/admins#' + learn, target: '_blank', rel: 'noopener', text: 'Learn more ↗' }), null);
     setChrome([['Setup', function () { go('setup', { setupTab: 'ready' }); }]].concat(group ? [[group]] : [], [[page[1]]]));
-    var body = tab === 'people' ? viewPeople() : tab === 'move' ? viewMoveOrg() : tab === 'tuning' ? viewOrgTuning() : tab === 'capacity' ? viewCapacity() : tab === 'offers' ? viewOffers() : tab === 'tools' ? viewTools() : tab === 'repos' ? viewRepos() : tab === 'databases' ? viewDatabases() : tab === 'apis' ? viewApis() : tab === 'systems' ? viewSystems() : tab === 'secrets' ? viewSecrets() : tab === 'toolchains' ? viewToolchains() : tab === 'handbook' ? viewHandbook() : SETUP_RULES[tab] ? viewRules(tab) : readiness();
+    var body = tab === 'people' ? viewPeople() : tab === 'move' ? viewMoveOrg() : tab === 'history' ? viewOrgHistory() : tab === 'tuning' ? viewOrgTuning() : tab === 'capacity' ? viewCapacity() : tab === 'offers' ? viewOffers() : tab === 'tools' ? viewTools() : tab === 'repos' ? viewRepos() : tab === 'databases' ? viewDatabases() : tab === 'apis' ? viewApis() : tab === 'systems' ? viewSystems() : tab === 'secrets' ? viewSecrets() : tab === 'toolchains' ? viewToolchains() : tab === 'handbook' ? viewHandbook() : SETUP_RULES[tab] ? viewRules(tab) : readiness();
     return body.then(function (nodes) {
       // People keeps its own heading, which carries Invite people.
       return [h('div', { class: 'setup' }, rail, h('div', { class: 'setup-body' }, narrow, tab === 'people' ? null : headNode, tab === 'ready' || tab === 'people' ? nodes : nodes.slice(1)))];

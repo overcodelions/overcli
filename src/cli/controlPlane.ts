@@ -25,6 +25,7 @@ import { PROCESS_LIBRARY, libraryProcess, suggestTeamFor } from '../shared/org/p
 import { personInput, stagesInput } from '../main/org/processInput';
 import { parseOrgBundle } from '../main/org/orgBundle';
 import { exportOrgBundle, importOrgBundle } from '../main/org/orgMigrate';
+import type { OrgHistory } from '../main/org/orgHistory';
 import { processFromYaml, processToYaml, type ProcessYamlNames } from '../shared/org/processYaml';
 import { teamFromYaml } from '../shared/org/teamYaml';
 import { processScheduleText, type ItemAction, type ProcessService } from '../main/org/processes';
@@ -115,6 +116,9 @@ export interface ControlPlaneDeps {
   slackConversations?: SlackConversations;
   /// Work moving between teams and people. Absent: no Processes page.
   processes?: ProcessService;
+  /// Every change to the org kept as a commit (orgHistory.ts). Absent: the
+  /// History page says it isn't kept on this server.
+  history?: OrgHistory;
   /// Read a picture of a process into a draft (processDraft.ts). Absent:
   /// "From an image" says it isn't set up here.
   draftProcess?: (input: ProcessImageInput) => Promise<ProcessDraftResult>;
@@ -1183,6 +1187,25 @@ function migrateRoutes(org: OrgService, processes?: ProcessService, access?: Acc
   ];
 }
 
+/// The org's history, for admins: each change as a commit, what it changed,
+/// the org as it was then as an org file, and its rules or handbook put back.
+function historyRoutes(history?: OrgHistory): Array<{ method: string; path: RegExp; handle: Handler }> {
+  const off = { ok: false as const, error: 'The org\u2019s history isn\u2019t kept on this server.' };
+  const num = (v: string | null) => (v && /^\d{1,6}$/.test(v) ? Number(v) : undefined);
+  return [
+    {
+      method: 'GET',
+      path: /^\/api\/admin\/history$/,
+      handle: (c, _b, _p, url) => (history ? history.list(c, { limit: num(url.searchParams.get('limit')), offset: num(url.searchParams.get('offset')), worker: url.searchParams.get('worker') ?? undefined }) : off),
+    },
+    // Commit the org as it is now, without waiting for the next change.
+    { method: 'POST', path: /^\/api\/admin\/history\/save$/, handle: (c) => (!history ? off : !isAdmin(loadOrgPolicy().policy, c) ? { ok: false, error: 'Only admins can do that.' } : { ok: true, saved: !!history.save() }) },
+    { method: 'GET', path: /^\/api\/admin\/history\/([0-9a-f]{7,40})$/, handle: (c, _b, [hash]) => (history ? history.show(c, hash) : off) },
+    { method: 'GET', path: /^\/api\/admin\/history\/([0-9a-f]{7,40})\/export$/, handle: (c, _b, [hash]) => (history ? history.exportAt(c, hash) : off) },
+    { method: 'POST', path: /^\/api\/admin\/history\/([0-9a-f]{7,40})\/restore$/, handle: (c, b, [hash]) => (history ? history.restore(c, hash, typeof b.part === 'string' ? b.part : '', b.dryRun === true) : off) },
+  ];
+}
+
 /// The top bar's finder. Its own routes so it can reach processes, which a
 /// control plane may not have.
 function searchRoutes(org: OrgService, processes?: ProcessService): Array<{ method: string; path: RegExp; handle: Handler }> {
@@ -2009,6 +2032,7 @@ export function createControlPlane(deps: ControlPlaneDeps): http.Server {
     ...(deps.processes ? processRoutes(deps.processes, deps.triggers, deps.org, deps.draftProcess, deps.slackPeople) : []),
     ...searchRoutes(deps.org, deps.processes),
     ...migrateRoutes(deps.org, deps.processes, deps.access),
+    ...historyRoutes(deps.history),
     ...slackRoutes(deps.slackConversations),
     ...modelTestRoutes(deps.testModelIds), ...metricsRoutes(deps.metrics, deps.metricsText, deps.capacity, deps.capacityStartOver), ...(deps.testSystems ? testSystemRoutes(deps.testSystems) : []),
   ];

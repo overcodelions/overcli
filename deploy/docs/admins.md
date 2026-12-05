@@ -22,6 +22,20 @@ People publish their setup from the overcli app: **Settings → Your org → Pub
 
 **Keys sent from a desktop.** Someone can choose to send a tool's keys with their setup. The server only accepts them from an admin, and only over https or from the same machine. The tool is installed straight away, so the values are stored only where the model CLI reads them. The activity log records which keys arrived, by name, never their values. A key sent this way acts as the person who sent it, for every worker that uses that tool. Fine for a test server; for a real deployment, prefer org-owned credentials.
 
+## History: every change, kept
+
+Every change to the org is committed to a git repository on the server, in `org-history` beside its data: each worker (its job, tools, trust, manager, schedule, triggers, what it knows and its notes), each team and process, and the setup (rules, handbook, tools, repos, workspaces, databases and APIs). A commit follows a few seconds after a line goes in the decision log, with who made the change and what the log says, and only when something in the org's setup is different. A check every ten minutes commits anything that changed without a line in the log.
+
+**Setup → History** lists the changes, newest first. Open one for the files it touched and the difference, line by line. From any of them:
+
+- **Download the org as it was** gives an org file of that moment. **Setup → Move org** on any server brings it in, so it is also the way back after losing a server.
+- **Put the rules back** and **Put the handbook back** say what would change, ask, and then change it through the same checks as changing them by hand. Who the server is (its name, address, sign-in and admins) is never in the history, so putting rules back can't lock anyone out.
+- A worker goes back from its own **History** tab, which keeps its last 50 versions.
+
+What is never in it: a secret value, a token, a webhook address, or a worker's journal of the work it did. It holds what an org file holds.
+
+**A copy somewhere else.** The repository is a second copy on the same disk, which protects against a mistake and not against losing the disk. On the server, add a remote named `backup` to it (`git -C <data dir>/org-history remote add backup <address>`), with whatever key that remote needs in the repository's own config, and each commit is pushed there. The page says when the last push went through or failed. To turn history off, start the server with `OVERCLI_ORG_HISTORY=off`. It needs `git` on the server; without it the page says history is off and everything else runs as before.
+
 ## Setup → Move org
 
 Takes the whole org to another server, or brings one in. Admins only, on both servers.

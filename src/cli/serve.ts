@@ -26,7 +26,9 @@ import { purgeAgentSessions } from '../main/sessionPurge';
 import { forgetWorkLogRuns } from '../main/work/workLog';
 import { deleteWorkerJournalEntries, loadWorkerJournal } from '../main/flows/workerJournal';
 import { deleteWorkerFile, listWorkerFiles } from '../main/flows/workerFiles';
-import type { OrgCaller } from '../shared/org/policy';
+import { isAdmin, type OrgCaller } from '../shared/org/policy';
+import { OrgHistory, OrgHistoryRepo } from '../main/org/orgHistory';
+import { RULE_LABEL, exportOrgBundle } from '../main/org/orgMigrate';
 import { createControlPlane, listenControlPlane } from './controlPlane';
 import { createMetricsServer, type MetricsStatus } from './metricsServer';
 import { ServerMetrics } from '../main/org/metrics';
@@ -310,6 +312,34 @@ export function startDaemon(
     );
   }
 
+  // The org's history: each change to its workers, teams, processes and
+  // setup, committed to a git repository beside the live files. Off with
+  // $OVERCLI_ORG_HISTORY=off.
+  const historian: OrgCaller = { name: 'overgo', admin: true };
+  const orgHistory =
+    process.env.OVERCLI_ORG_HISTORY === 'off'
+      ? null
+      : new OrgHistory({
+          repo: new OrgHistoryRepo(path.join(host().dataDir(), 'org-history')),
+          snapshot: () => {
+            const res = exportOrgBundle(engines.org, engines.processes, historian, 'server', engines.access, { forHistory: true });
+            return res.ok ? res.bundle : null;
+          },
+          isAdmin: (c) => isAdmin(loadOrgPolicy().policy, c),
+          setRules: engines.access ? (c, patch) => engines.access!.setRules(c, patch) : undefined,
+          setHandbook: (c, text) => engines.org.setHandbook(c, text),
+          ruleLabel: (k) => RULE_LABEL[k] ?? k,
+          now: () => Date.now(),
+          log: deps.out,
+        });
+  if (orgHistory) engines.org.setOnRecorded((e) => orgHistory.note(e));
+  // The org as it is at start, then a look every ten minutes for anything
+  // changed that nothing recorded.
+  const historyStart = orgHistory ? setTimeout(() => orgHistory.save(true), 20_000) : null;
+  historyStart?.unref?.();
+  const historySweep = orgHistory ? setInterval(() => orgHistory.save(), 10 * 60_000) : null;
+  historySweep?.unref?.();
+
   // The org control plane: MCP at /mcp, the console at /. $OVERCLI_CONTROL
   // is the container-friendly spelling of --control.
   let control: http.Server | null = null;
@@ -317,7 +347,7 @@ export function startDaemon(
   if (controlAt && 'error' in controlAt) {
     deps.out(`control: not started — $OVERCLI_CONTROL: ${controlAt.error}`);
   } else if (controlAt) {
-    const server = createControlPlane({ org: engines.org, access: engines.access, sso: engines.sso, connections: engines.connections, triggers: engines.triggers, processes: engines.processes, testSystems: engines.testSystems, slackConversations: engines.slackConversations,
+    const server = createControlPlane({ history: orgHistory ?? undefined, org: engines.org, access: engines.access, sso: engines.sso, connections: engines.connections, triggers: engines.triggers, processes: engines.processes, testSystems: engines.testSystems, slackConversations: engines.slackConversations,
       draftProcess: (input) => draftProcessFromImage(drafterDepsFor(engines.runner), input), slackPeople: slackDirectory(), log: deps.out,
       metrics: () => metricsStatus,
       metricsText: () => metrics.render(),
@@ -447,6 +477,8 @@ export function startDaemon(
     clearInterval(handBack);
     clearInterval(relearn);
     clearInterval(tuningWatch);
+    if (historyStart) clearTimeout(historyStart);
+    if (historySweep) clearInterval(historySweep);
     housekeeping.stop();
     secrets?.stop();
     engines.triggers.stop();

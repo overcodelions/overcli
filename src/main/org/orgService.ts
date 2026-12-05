@@ -5389,6 +5389,15 @@ export class OrgService {
       ...(caller.via ? { via: caller.via } : {}),
     };
     this.deps.audit?.append(entry);
+    this.onRecorded?.(entry);
+  }
+
+  private onRecorded?: (entry: AuditEntry) => void;
+
+  /// Told of every line that goes in the decision log: what keeps the org's
+  /// history (orgHistory.ts) commits after each.
+  setOnRecorded(fn: (entry: AuditEntry) => void): void {
+    this.onRecorded = fn;
   }
 
   /// The decision log, newest first: the latest few for the Admin page, or a
@@ -8858,7 +8867,9 @@ export class OrgService {
   /// server: each worker with what it has learned and its journal, and its
   /// trust, manager and reporting line. Processes are added by whoever holds
   /// them (`orgMigrate.ts`). No secret value is in it.
-  exportOrg(caller: OrgCaller): Result<{ bundle: Omit<OrgBundle, 'processes'>; left: string[] }> {
+  /// `forHistory` (orgHistory.ts): without journals, which record work and
+  /// not setup, and with no line in the decision log for having looked.
+  exportOrg(caller: OrgCaller, opts: { forHistory?: boolean } = {}): Result<{ bundle: Omit<OrgBundle, 'processes'>; left: string[] }> {
     if (!isAdmin(this.policy(), caller)) return { ok: false, error: 'Only an admin can export the whole org.' };
     if (!this.deps.shareWorker) return { ok: false, error: 'Workers can’t be exported from this server.' };
     const policy = this.policy();
@@ -8869,7 +8880,7 @@ export class OrgService {
     let bytes = 0;
     const workers: OrgBundleWorker[] = [];
     for (const w of roster) {
-      const file = this.portableFile(w, { learned: true, journal: true, whole: true });
+      const file = this.portableFile(w, { learned: true, journal: !opts.forHistory, whole: true });
       if (file.yaml.length > ORG_BUNDLE_LIMITS.workerFile) return { ok: false, error: `${w.name}’s worker file is too large to move (${Math.ceil(file.yaml.length / 1_000_000)} MB; ${ORG_BUNDLE_LIMITS.workerFile / 1_000_000} MB at most). Trim what it knows, then export again.` };
       bytes += Buffer.byteLength(file.yaml, 'utf8');
       if (bytes > ORG_EXPORT_MAX_BYTES) return { ok: false, error: `The org is too large for one file (over ${ORG_EXPORT_MAX_BYTES / 1_000_000} MB, mostly workers’ journals and what they know). Retire workers you don’t need, or trim what they know, then export again.` };
@@ -8897,7 +8908,7 @@ export class OrgService {
         members: t.members.map((m) => ({ sourceId: m.workerId, role: m.role })),
       }));
     if (teams.length > ORG_BUNDLE_LIMITS.teams) return { ok: false, error: `This org has ${teams.length} teams; one org file holds ${ORG_BUNDLE_LIMITS.teams} at most. Disband the ones you don’t need, then export again.` };
-    this.record(caller, `Exported the org: ${workers.length} workers and ${teams.length} teams.`);
+    if (!opts.forHistory) this.record(caller, `Exported the org: ${workers.length} workers and ${teams.length} teams.`);
     return {
       ok: true,
       bundle: {
