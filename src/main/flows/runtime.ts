@@ -4457,7 +4457,7 @@ export class FlowRuntimeImpl {
     const key = `${run.id}:${stepId}`;
     this.pointerRejections.delete(key);
     const inline = extractOutput(text, outputName);
-    if (inline !== null) return inline;
+    if (inline !== null) return this.htmlOnDiskOverNarration(run, inline, outputName, stepId) ?? inline;
     // `url` artifacts never come from disk (see `stepAllowsFileRef`), so a
     // `file=` attribute on one is noise around a typed value, not a pointer.
     if (detectArtifactKind(outputName) === 'url') return extractOutputLooseBody(text, outputName);
@@ -4491,6 +4491,32 @@ export class FlowRuntimeImpl {
       this.pointerRejections.set(key, { path: ref, reason: read.reason });
       return this.recoverTypedBody(text, outputName);
     }
+    return read.body;
+  }
+
+  /// An HTML step told to "confirm the path and counts" when it's done will
+  /// sometimes wrap that confirmation in the inline block instead of using
+  /// the pointer form — and the inline form always wins, so the run ends up
+  /// holding a markdown summary named `report.html` while the real page sits
+  /// on disk untouched by the viewer. When the inline body carries no HTML at
+  /// all and the step wrote a file by the output's own name, that file is
+  /// the deliverable. Same freshness rules as a pointer, so this can never
+  /// pass off a file the run didn't produce.
+  private htmlOnDiskOverNarration(
+    run: FlowRun,
+    inline: string,
+    outputName: string,
+    stepId: string,
+  ): string | null {
+    if (!/\.html?$/i.test(outputName) || looksLikeHtml(inline)) return null;
+    const abs = resolveArtifactFilePath(outputName, run.projectPath);
+    if (!abs) return null;
+    let read = readArtifactFile(abs, this.lastAttemptStartedAt(run, stepId));
+    if (!read.ok && read.reason === 'stale' && this.runOwnsPath(run, abs, run.createdAt)) {
+      read = readArtifactFile(abs, 0);
+    }
+    if (!read.ok || !looksLikeHtml(read.body)) return null;
+    log('info', 'flows.outputFile', `inline "${outputName}" was prose, not HTML; using the file the step wrote: ${abs}`);
     return read.body;
   }
 
@@ -6363,6 +6389,16 @@ export function resolveArtifactFilePath(rawPath: string, runRoot: string): strin
   const abs = isAbsolute(cleaned) ? resolve(cleaned) : resolve(root, cleaned);
   if (abs !== root && !abs.startsWith(root + sep)) return null;
   return abs;
+}
+
+/// Whether a body is an HTML document or fragment rather than prose about
+/// one. Deliberately loose: any real element tag counts, so a fragment the
+/// model typed inline is never second-guessed — only a body with no markup
+/// at all (a markdown confirmation) is.
+export function looksLikeHtml(body: string): boolean {
+  return /<!doctype\s+html|<\/?(html|head|body|div|section|main|article|table|p|ul|ol|h[1-6]|span|style)\b[^>]*>/i.test(
+    body,
+  );
 }
 
 /// Read a pointer artifact's body. Returns null for anything that isn't a

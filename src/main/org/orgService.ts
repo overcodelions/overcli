@@ -82,7 +82,7 @@ import { teamToYaml, teamWorkerFiles, type TeamWorkerFile } from '../../shared/o
 import { ORG_BUNDLE_FORMAT, ORG_BUNDLE_LIMITS, ORG_BUNDLE_VERSION, bareRepoUrl, type OrgBundle, type OrgBundleSetup, type OrgBundleTeam, type OrgBundleWorker, type OrgImportReport } from './orgBundle';
 import { OVERDB_TOOL, parseOverdbConnection } from '../../shared/overdbConnection';
 import { overapiToolName, parseApiPush } from '../../shared/overapiProject';
-import type { Attachment, Backend, UUID } from '../../shared/types';
+import type { Attachment, Backend, ModelUsage, UUID } from '../../shared/types';
 import type { DraftedHire, HireDraftResult } from './hireDraft';
 import type { ToolInput, ToolSummary, ToolTemplate } from './tools';
 import { TOOL_NAME, parseTemplates } from './tools';
@@ -1630,8 +1630,11 @@ export const ORG_EXPORT_MAX_BYTES = 56_000_000;
 export interface RunReport {
   worker: string;
   flow: string;
-  run: { id: UUID; title: string; state: string; pausedFor?: string; startedAt: number; endedAt?: number; costUSD?: number };
-  steps: Array<{ step: string; status: string; minutes?: number; tries?: number; error?: string }>;
+  /// `costByModel`: the run's cost split by the model it went on.
+  run: { id: UUID; title: string; state: string; pausedFor?: string; startedAt: number; endedAt?: number; costUSD?: number; costByModel?: Record<string, number> };
+  /// `tokens`: what each step sent and got back, summed over its tries.
+  /// `cacheRead` far above `input` is prompt caching at work.
+  steps: Array<{ step: string; status: string; minutes?: number; tries?: number; error?: string; tokens?: StepTokens }>;
   artifacts: Array<{ name: string; text: string; clipped?: true; chars?: number }>;
   /// What the run answered: the file its worker's page shows as the result
   /// (an analysis's answer.md), so a client off the console can read it.
@@ -1643,6 +1646,27 @@ export interface RunReport {
   withheld?: string;
   /// A run that added to a pushed branch, and what it was told about it.
   continued?: { branch: string; toldOfConflicts: boolean; toldDefaultBranchMerged: boolean; toldWhyBuildFailed: boolean };
+}
+
+export interface StepTokens {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+/// A step's token use over all its tries, or undefined when no try
+/// reported any (a backend that doesn't, or a run from before usage was kept).
+export function stepTokens(tries: ReadonlyArray<{ usage?: ModelUsage }>): StepTokens | undefined {
+  const used = tries.filter((t) => t.usage);
+  if (!used.length) return undefined;
+  const sum = (pick: (u: ModelUsage) => number) => used.reduce((n, t) => n + (pick(t.usage!) || 0), 0);
+  return {
+    input: sum((u) => u.inputTokens),
+    output: sum((u) => u.outputTokens),
+    cacheRead: sum((u) => u.cacheReadInputTokens),
+    cacheWrite: sum((u) => u.cacheCreationInputTokens),
+  };
 }
 
 export interface RunListItem {
@@ -6094,12 +6118,14 @@ export class OrgService {
       const tries = r.attempts.filter((a) => a.stepId === s.id);
       const last = tries[tries.length - 1];
       const from = tries[0]?.startedAt;
+      const tokens = stepTokens(tries);
       return {
         step: s.id,
         status: last?.outcome ?? (r.state.kind === 'running' && r.state.currentStepId === s.id ? 'running' : tries.length ? 'started' : 'not started'),
         ...(from ? { minutes: Math.max(0, Math.round(((last?.endedAt ?? this.now()) - from) / 60_000)) } : {}),
         ...(tries.length > 1 ? { tries: tries.length } : {}),
         ...(last?.errorMessage && !hidden.length ? { error: clean(last.errorMessage).slice(0, 800) } : {}),
+        ...(tokens ? { tokens } : {}),
       };
     });
     const artifacts: RunReport['artifacts'] = [];
@@ -6123,6 +6149,7 @@ export class OrgService {
         startedAt: r.createdAt,
         ...(ended ? { endedAt: OrgService.runEndedAt(r) } : {}),
         ...(r.costUSD ? { costUSD: r.costUSD } : {}),
+        ...(r.costByModel && Object.keys(r.costByModel).length ? { costByModel: r.costByModel } : {}),
       },
       steps,
       artifacts,

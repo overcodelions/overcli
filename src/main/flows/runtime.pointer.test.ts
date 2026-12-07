@@ -292,6 +292,26 @@ describe('a pointer at a file the attempt did not rewrite', () => {
     expect(r.state).toEqual({ kind: 'running', currentStepId: 'design-polish' });
   });
 
+  it('takes the written page over a markdown confirmation typed into the inline block', async () => {
+    // The step wrote the page this attempt, then wrapped its "report written"
+    // summary in the block instead of pointing at the file.
+    writeFileSync(report, '<!doctype html><html><body>37 issues</body></html>');
+    await finishWith(
+      h,
+      '<output name="throughput_report.html">\n**HTML report written:** `throughput_report.html`\n- **Issues:** 37\n</output>',
+    );
+
+    expect(r.artifacts['throughput_report.html']?.body).toBe(
+      '<!doctype html><html><body>37 issues</body></html>',
+    );
+  });
+
+  it('keeps an inline body that is itself HTML', async () => {
+    await finishWith(h, '<output name="throughput_report.html"><div>typed inline</div></output>');
+
+    expect(r.artifacts['throughput_report.html']?.body).toBe('<div>typed inline</div>');
+  });
+
   it('is refused when the file was already in the repo, and says why', async () => {
     // Committed at the baseline: git can see the run did not produce it.
     execFileSync('git', ['add', '.'], { cwd: dir });
