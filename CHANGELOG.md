@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.8] - 2026-12-07
+
 ### Added
 - **Ask a worker by name in a channel, without mentioning the app (org server).** `@Triage fix the login page` in a channel the app is in goes to Triage, as if the app had been mentioned. Only for a worker the person may ask, and only when something is asked of it: a bare `@Triage`, thanks, or talk about it ("@Triage is down again") gets no reply, and neither does `@` anyone who isn't a worker.
 - **A correction from someone who isn't a worker's manager is no longer lost (org server).** When a person other than its manager tells a worker something meant to last ("don't call it that", a fact it had wrong), the worker uses it in that conversation, tells them that keeping it is up to its manager, and its manager gets a message with what was said and by whom. **Keep it** and **Don't keep it** buttons sit on that message and in the thread where it was said, one correction each, and anyone who may approve the worker's work (its manager or an admin) can press them, so a correction never waits on one person. Kept, it is a note every later conversation reads. `/worker <name> yes, keep doing this` and `/worker <name> no, just this once` list everything waiting, and said again keep or drop all of it. Before, the worker could say "from here on" and keep nothing. Also `GET` and `POST /api/workers/:id/journal/suggested`. Up to ten wait per worker; an event that only names an item (a trigger, a pull request wake) suggests nothing.
@@ -1759,7 +1761,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.7...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.8...HEAD
+[0.28.8]: https://github.com/overcodelions/overcli/compare/v0.28.7...v0.28.8
 [0.28.7]: https://github.com/overcodelions/overcli/compare/v0.28.6...v0.28.7
 [0.28.6]: https://github.com/overcodelions/overcli/compare/v0.28.5...v0.28.6
 [0.28.5]: https://github.com/overcodelions/overcli/compare/v0.28.4...v0.28.5
