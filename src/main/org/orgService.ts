@@ -3413,7 +3413,9 @@ export class OrgService {
     const w = this.deps.workers.get(run.workerId);
     // As asking it would be: a paused worker takes no work, and someone
     // using a worker that isn't theirs stays within their month's limit.
-    if (w && !w.enabled) return { ok: false, error: `${w.name} is paused.` };
+    // Let go since: there is nobody to pause or to hold to a limit, so it isn't picked up.
+    if (!w) return { ok: false, error: 'That worker is no longer here, so its run can’t be picked up.' };
+    if (!w.enabled) return { ok: false, error: `${w.name} is paused.` };
     const use = w && !manages ? this.useOfWorker(w, caller) : null;
     if (use?.state === 'stop') {
       this.record(caller, `Stopped a pick-up of ${w!.name}'s run at ${caller.name}'s limit: ${use.text} this month.`);
@@ -6989,7 +6991,7 @@ export class OrgService {
 
   /// The Tuning tab: what's happened since its last review, what people said,
   /// its reviews, and the past jobs a change could be tried on.
-  workerTuning(caller: OrgCaller, idOrName: string): Result<{ watching: boolean; orgWatching: boolean; lookBack: { on: boolean; can: boolean; at?: number; waiting: Array<{ id: string; note: string; at: number }> }; score: TuningScore; signals: { notUseful: number; refused: number; runs: number; longestIdle: number; longestMinutes: number }; said: Array<{ text: string; who: string; at: number }>; reviews: WorkerReview[]; runs: Array<{ id: string; number: number; title: string; flowId: string; outcome: string; at: number }> }> {
+  workerTuning(caller: OrgCaller, idOrName: string): Result<{ watching: boolean; orgWatching: boolean; lookBack: { on: boolean; orgOff?: boolean; can: boolean; at?: number; waiting: Array<{ id: string; note: string; at: number }> }; score: TuningScore; signals: { notUseful: number; refused: number; runs: number; longestIdle: number; longestMinutes: number }; said: Array<{ text: string; who: string; at: number }>; reviews: WorkerReview[]; runs: Array<{ id: string; number: number; title: string; flowId: string; outcome: string; at: number }> }> {
     const found = this.managed(caller, idOrName);
     if (!found.ok) return found;
     const w = found.worker;
@@ -7006,7 +7008,7 @@ export class OrgService {
       watching: !w.caps.tuningWatchOff,
       orgWatching: this.policy().tuningWatch,
       // Looking back over its conversations, and what waits to be kept.
-      lookBack: { on: !w.caps.lookBackOff, can: !!this.deps.lookBack && !!this.deps.workers.suggest, ...(this.deps.lookBacks?.get()[w.id] ? { at: this.deps.lookBacks.get()[w.id] } : {}), waiting: this.deps.workers.suggestions?.(w.id) ?? [] },
+      lookBack: { on: !w.caps.lookBackOff, ...(this.policy().tuningWatch ? {} : { orgOff: true }), can: !!this.deps.lookBack && !!this.deps.workers.suggest, ...(this.deps.lookBacks?.get()[w.id] ? { at: this.deps.lookBacks.get()[w.id] } : {}), waiting: this.deps.workers.suggestions?.(w.id) ?? [] },
       score,
       signals: { notUseful: said.length, refused: seen.reduce((n, x) => n + x.refused, 0), runs: seen.filter((x) => x.refused > 0).length, longestIdle: longest?.waitedMinutes ?? 0, longestMinutes: longest?.minutes ?? 0 },
       said: [...said, ...this.notUseful(w.id, 0).filter((x) => x.at <= since)].filter((x) => x.text !== 'Marked not useful.').slice(0, 8),
@@ -7128,6 +7130,8 @@ export class OrgService {
   // ---- WATCHING FOR TROUBLE ----------------------------------------------
 
   private tuningBusy = false;
+  /// Workers whose conversations are being looked back over right now.
+  private readonly lookingBack = new Set<string>();
 
   /// Slack is wired up after this service: how it reaches a worker's manager.
   setTellManager(tell: NonNullable<OrgServiceDeps['tellManager']>): void {
@@ -7170,7 +7174,10 @@ export class OrgService {
       }
       for (const w of workers) if (await this.lookIntoTrouble(w, startedAt ?? 0)) break;
       // One worker a sweep, like a review: each is a model turn.
-      for (const w of on) if (!w.caps.lookBackOff && (await this.lookBackDue(w, startedAt ?? 0))) break;
+      // Every ask is read once a sweep at most, and only if a worker is due.
+      let asks: AskRecord[] | null = null;
+      const allAsks = () => (asks ??= this.allAsks());
+      for (const w of on) if (!w.caps.lookBackOff && (await this.lookBackDue(w, startedAt ?? 0, allAsks))) break;
     } finally {
       this.tuningBusy = false;
     }
@@ -7210,10 +7217,14 @@ export class OrgService {
   // was corrected on, or had explained twice, goes to whoever may approve
   // its work as a note to keep or drop. Nothing is kept by itself.
 
-  private async lookBackOver(w: Worker, since: number): Promise<Result<{ suggested: Array<{ id: string; note: string }>; read: number }>> {
+  private async lookBackOver(w: Worker, since: number, asks: () => AskRecord[] = () => this.allAsks()): Promise<Result<{ suggested: Array<{ id: string; note: string }>; read: number }>> {
     if (!this.deps.lookBack || !this.deps.workers.suggest) return { ok: false, error: 'Looking back over a worker\u2019s conversations isn\u2019t set up on this server.' };
-    const conversations = conversationsToRead(this.allAsks().filter((a) => a.workerId === w.id), since);
+    // One at a time for a worker: each is a model turn.
+    if (this.lookingBack.has(w.id)) return { ok: false, error: `${w.name}’s conversations are already being looked back over. Give it a minute.` };
+    const conversations = conversationsToRead(asks().filter((a) => a.workerId === w.id), since);
     if (!conversations.length) return { ok: true, suggested: [], read: 0 };
+    this.lookingBack.add(w.id);
+    try {
     const knows = [
       ...this.deps.workers.journalFor(w.id).filter((e) => e.kind === 'note' && e.note).map((e) => e.note!),
       ...(this.deps.workers.suggestions?.(w.id) ?? []).map((x) => x.note),
@@ -7229,18 +7240,21 @@ export class OrgService {
       void Promise.resolve(this.deps.tellManager?.(w.id, said, suggestionBlocks(said, noteDecisionValue(w.id, h.id)))).catch(() => undefined);
     }
     return { ok: true, suggested: held, read: conversations.length };
+    } finally {
+      this.lookingBack.delete(w.id);
+    }
   }
 
   /// Once a week, and only when someone has come back to it in a conversation
   /// since. True if it spent a model turn.
-  private async lookBackDue(w: Worker, startedAt: number): Promise<boolean> {
+  private async lookBackDue(w: Worker, startedAt: number, asks: () => AskRecord[]): Promise<boolean> {
     if (!this.deps.lookBack || !this.deps.workers.suggest) return false;
     const last = this.deps.lookBacks?.get()[w.id] ?? startedAt;
     if (this.now() - last < LOOK_BACK_EVERY_MS) return false;
-    if (!conversationsToRead(this.allAsks().filter((a) => a.workerId === w.id), last).length) return false;
+    if (!conversationsToRead(asks().filter((a) => a.workerId === w.id), last).length) return false;
     // Marked first: a look back that fails waits a week, not a sweep.
     this.deps.lookBacks?.set({ ...this.deps.lookBacks.get(), [w.id]: this.now() });
-    await this.lookBackOver(w, last);
+    await this.lookBackOver(w, last, asks);
     return true;
   }
 

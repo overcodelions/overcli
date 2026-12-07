@@ -13,7 +13,7 @@
 // An admin can give it an address to back up to (Setup → History): each
 // commit is pushed there as well, and a push that failed is tried again.
 
-import { execFileSync } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -98,41 +98,84 @@ export function bundleFromFiles(files: Record<string, string>, at: number): { ok
 
 // ---- THE REPOSITORY --------------------------------------------------------
 
-export type GitRun = (dir: string, args: string[], opts?: { timeoutMs?: number; author?: string; date?: string; env?: Record<string, string> }) => string;
+type GitOpts = { timeoutMs?: number; author?: string; date?: string; env?: Record<string, string>; input?: string };
+export type GitRun = (dir: string, args: string[], opts?: GitOpts) => string;
+/// The same, off the server's main thread: for a push, which waits on a network.
+export type GitRunAsync = (dir: string, args: string[], opts?: GitOpts) => Promise<string>;
 
 /// git as the server itself, with nobody's config but the repository's own:
 /// no hooks, no signing, no prompts.
-export const runGit: GitRun = (dir, args, opts = {}) => {
+const gitArgs = (args: string[]) => ['-c', `core.hooksPath=${os.devNull}`, '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', '-c', 'core.quotepath=false', ...args];
+const gitEnv = (opts: GitOpts): NodeJS.ProcessEnv => {
   const { GIT_DIR: _d, GIT_WORK_TREE: _w, GIT_INDEX_FILE: _i, ...env } = process.env;
   const who = opts.author ?? 'overgo';
-  return execFileSync('git', ['-c', `core.hooksPath=${os.devNull}`, '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', '-c', 'core.quotepath=false', ...args], {
+  return {
+    ...env,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_GLOBAL: os.devNull,
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_AUTHOR_NAME: who,
+    GIT_AUTHOR_EMAIL: 'overgo@localhost',
+    GIT_COMMITTER_NAME: 'overgo',
+    GIT_COMMITTER_EMAIL: 'overgo@localhost',
+    ...(opts.date ? { GIT_AUTHOR_DATE: opts.date, GIT_COMMITTER_DATE: opts.date } : {}),
+    ...(opts.env ?? {}),
+  };
+};
+const GIT_BUFFER = 64 * 1024 * 1024;
+
+export const runGit: GitRun = (dir, args, opts = {}) =>
+  execFileSync('git', gitArgs(args), {
     cwd: dir,
     encoding: 'utf8',
-    maxBuffer: 64 * 1024 * 1024,
+    maxBuffer: GIT_BUFFER,
     timeout: opts.timeoutMs ?? 30_000,
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...env,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: os.devNull,
-      GIT_TERMINAL_PROMPT: '0',
-      GIT_AUTHOR_NAME: who,
-      GIT_AUTHOR_EMAIL: 'overgo@localhost',
-      GIT_COMMITTER_NAME: 'overgo',
-      GIT_COMMITTER_EMAIL: 'overgo@localhost',
-      ...(opts.date ? { GIT_AUTHOR_DATE: opts.date, GIT_COMMITTER_DATE: opts.date } : {}),
-      ...(opts.env ?? {}),
-    },
+    stdio: [opts.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
+    ...(opts.input === undefined ? {} : { input: opts.input }),
+    env: gitEnv(opts),
   });
-};
+
+export const runGitAsync: GitRunAsync = (dir, args, opts = {}) =>
+  new Promise((resolve, reject) => {
+    const child = execFile('git', gitArgs(args), { cwd: dir, encoding: 'utf8', maxBuffer: GIT_BUFFER, timeout: opts.timeoutMs ?? 30_000, env: gitEnv(opts) }, (err, stdout, stderr) => {
+      if (!err) return resolve(stdout);
+      (err as { stderr?: string }).stderr = stderr;
+      reject(err);
+    });
+    child.stdin?.end(opts.input ?? '');
+  });
+
+/// A lock this old was left by a git that died: every git run here that
+/// takes it is over within its 30 seconds.
+const STALE_LOCK_MS = 60_000;
+const firstLine = (err: unknown) => String(err instanceof Error ? err.message : err).split('\n')[0].slice(0, 200);
 
 const CHANGE: Record<string, HistoryEntry['files'][number]['change']> = { A: 'added', M: 'changed', D: 'removed', R: 'renamed' };
 
 export class OrgHistoryRepo {
+  private readonly gitAsync: GitRunAsync;
+  /// Where the backup is, once read: undefined is "not read yet".
+  private url: string | null | undefined;
+
   constructor(
     readonly dir: string,
     private readonly git: GitRun = runGit,
-  ) {}
+    gitAsync?: GitRunAsync,
+  ) {
+    // A git handed in (a test's) runs the push too, unless it brings its own.
+    this.gitAsync = gitAsync ?? (git === runGit ? runGitAsync : async (d, a, o) => git(d, a, o));
+  }
+
+  /// Take away a lock a git that died left behind, or nothing here can be
+  /// committed again until someone deletes it by hand.
+  private clearStaleLock(): void {
+    const lock = path.join(this.dir, '.git', 'index.lock');
+    try {
+      if (Date.now() - fs.statSync(lock).mtimeMs > STALE_LOCK_MS) fs.rmSync(lock, { force: true });
+    } catch {
+      // no lock
+    }
+  }
 
   private has(): boolean {
     return fs.existsSync(path.join(this.dir, '.git'));
@@ -172,6 +215,7 @@ export class OrgHistoryRepo {
       fs.mkdirSync(path.dirname(file), { recursive: true });
       fs.writeFileSync(file, text, { encoding: 'utf8', mode: 0o600 });
     }
+    this.clearStaleLock();
     this.git(this.dir, ['add', '-A']);
     if (!this.git(this.dir, ['status', '--porcelain']).trim()) return null;
     const line = (s: string) => s.replace(/\s+/g, ' ').trim();
@@ -240,14 +284,39 @@ export class OrgHistoryRepo {
     }
   }
 
+  /// When a commit was made. Null: there is no such commit.
+  at(hash: string): number | null {
+    if (!HASH.test(hash) || !this.has()) return null;
+    try {
+      const at = Number(this.git(this.dir, ['log', '-1', '--format=%at', hash]).trim());
+      return Number.isFinite(at) && at > 0 ? at * 1000 : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /// Every file of a commit, read by one git and not one for each file.
   filesAt(hash: string): Record<string, string> | null {
     if (!HASH.test(hash) || !this.has()) return null;
     try {
-      const names = this.git(this.dir, ['ls-tree', '-r', '--name-only', '-z', hash]).split('\0').filter(Boolean);
+      const names = this.git(this.dir, ['ls-tree', '-r', '--name-only', '-z', hash]).split('\0').filter((n) => n && !n.includes('\n'));
+      if (!names.length) return {};
+      // `<id> blob <bytes>\n<the file>\n` for each name asked for, in order.
+      const all = Buffer.from(this.git(this.dir, ['cat-file', '--batch'], { input: names.map((n) => `${hash}:${n}\n`).join('') }), 'utf8');
       const out: Record<string, string> = {};
+      let pos = 0;
       for (const n of names) {
-        const text = this.fileAt(hash, n);
-        if (text !== null) out[n] = text;
+        const nl = all.indexOf(0x0a, pos);
+        if (nl < 0) break;
+        const head = all.subarray(pos, nl).toString('utf8').split(' ');
+        if (head[head.length - 1] === 'missing') {
+          pos = nl + 1;
+          continue;
+        }
+        const size = Number(head[2]);
+        if (!Number.isFinite(size)) break;
+        out[n] = all.subarray(nl + 1, nl + 1 + size).toString('utf8');
+        pos = nl + 1 + size + 1;
       }
       return out;
     } catch {
@@ -264,12 +333,14 @@ export class OrgHistoryRepo {
 
   /// Where a copy of every commit is pushed: the remote named `backup`.
   backupUrl(): string | null {
+    if (this.url !== undefined) return this.url;
     if (!this.has()) return null;
     try {
-      return this.git(this.dir, ['remote', 'get-url', 'backup']).trim() || null;
+      this.url = this.git(this.dir, ['remote', 'get-url', 'backup']).trim() || null;
     } catch {
-      return null;
+      this.url = null;
     }
+    return this.url;
   }
 
   hasBackup(): boolean {
@@ -295,6 +366,7 @@ export class OrgHistoryRepo {
   setBackup(url: string): void {
     this.ensure();
     if (this.backupUrl() !== null) this.git(this.dir, ['remote', 'remove', 'backup']);
+    this.url = undefined;
     this.git(this.dir, ['remote', 'add', '--', 'backup', url]);
     this.dropOldSignIn();
   }
@@ -302,6 +374,7 @@ export class OrgHistoryRepo {
   removeBackup(): void {
     if (!this.has()) return;
     if (this.backupUrl() !== null) this.git(this.dir, ['remote', 'remove', 'backup']);
+    this.url = undefined;
     this.dropOldSignIn();
   }
 
@@ -309,7 +382,8 @@ export class OrgHistoryRepo {
   /// never git's own words, which can carry an address.
   /// `login` is handed to git for this one push, in its environment: never
   /// on its command line, in its config or on disk.
-  push(login?: { username: string; token: string }): { ok: boolean; why?: string } {
+  /// It waits on a network, so it never runs on the server's main thread.
+  async push(login?: { username: string; token: string }): Promise<{ ok: boolean; why?: string }> {
     const url = this.backupUrl();
     if (!url) return { ok: false, why: 'No backup address is set.' };
     // An https address reaches https and nothing else, wherever it redirects.
@@ -317,7 +391,7 @@ export class OrgHistoryRepo {
     try {
       // No helper but ours, which answers from the two variables below.
       const helper = login ? ['-c', 'credential.helper=', '-c', 'credential.helper=!f() { echo "username=${OVERGO_BACKUP_USER}"; echo "password=${OVERGO_BACKUP_TOKEN}"; }; f'] : [];
-      this.git(this.dir, [...only, ...helper, 'push', '-q', 'backup', 'HEAD:refs/heads/main'], { timeoutMs: 60_000, ...(login ? { env: { OVERGO_BACKUP_USER: login.username, OVERGO_BACKUP_TOKEN: login.token } } : {}) });
+      await this.gitAsync(this.dir, [...only, ...helper, 'push', '-q', 'backup', 'HEAD:refs/heads/main'], { timeoutMs: 60_000, ...(login ? { env: { OVERGO_BACKUP_USER: login.username, OVERGO_BACKUP_TOKEN: login.token } } : {}) });
       return { ok: true };
     } catch (err) {
       return { ok: false, why: pushFailure(String((err as { stderr?: unknown }).stderr ?? '') + String(err instanceof Error ? err.message : err)) };
@@ -370,13 +444,27 @@ const NOT_ADMIN = 'Only admins can read the org’s history.';
 const UNLOGGED = 'Changed without a line in the decision log.';
 const WHILE_AWAY = 'Changed since the server last ran.';
 
+/// A push that keeps failing is tried less and less often, up to this long
+/// apart: a backup host that is down is not asked every ten minutes for ever.
+const PUSH_RETRY_MS = 10 * 60_000;
+const PUSH_RETRY_MAX_MS = 6 * 3_600_000;
+
+type Pushed = { ok: boolean; why?: string };
+
 export class OrgHistory {
   private pending: Array<{ by: string; what: string }> = [];
   private armed = false;
   private busy = false;
+  /// No git on this server: off until it is restarted with one.
   private broken = false;
+  /// Why the last save didn't go through. It is tried again.
+  private failing: string | null = null;
   private backup: { at: number; ok: boolean; why?: string } | null = null;
   private login: BackupLogin | null = null;
+  private pushing: Promise<Pushed> | null = null;
+  private pushAgain = false;
+  private pushFails = 0;
+  private nextPushAt = 0;
 
   constructor(private readonly deps: OrgHistoryDeps) {}
 
@@ -393,8 +481,6 @@ export class OrgHistory {
     }, HISTORY_SETTLE_MS);
   }
 
-  /// Commit the org as it is now, if it differs from the last commit. Also
-  /// run on a timer, so a change nothing recorded is still kept.
   /// The backup's sign-in out of the secrets store, once at start.
   async start(): Promise<void> {
     try {
@@ -404,14 +490,24 @@ export class OrgHistory {
     }
   }
 
-  save(atStart = false): { hash: string } | null {
+  /// Commit the org as it is now, if it differs from the last commit. Also
+  /// run on a timer, so a change nothing recorded is still kept. The push to
+  /// the backup follows on its own: nothing here waits for it.
+  save(atStart = false, opts: { push?: boolean } = {}): { hash: string } | null {
     if (this.busy || this.broken) return null;
     this.busy = true;
     const said = this.pending;
     this.pending = [];
+    // What was said about a change that couldn't be saved is said with the save that works.
+    const putBack = () => {
+      this.pending = [...said, ...this.pending].slice(-200);
+    };
     try {
       const bundle = this.deps.snapshot();
-      if (!bundle) return null;
+      if (!bundle) {
+        putBack();
+        return null;
+      }
       const people = [...new Set(said.map((s) => s.by))];
       const lines = said.map((s) => (people.length > 1 ? `${s.by}: ${s.what}` : s.what));
       const made = this.deps.repo.commit(historyFiles(bundle), {
@@ -421,20 +517,55 @@ export class OrgHistory {
         more: lines.slice(1),
         at: this.deps.now(),
       });
+      this.failing = null;
       // After a commit, and again at each look while the last push failed.
-      if ((made || !this.backup?.ok) && this.deps.repo.hasBackup()) this.pushBackup();
+      if (opts.push !== false && (made || !this.backup?.ok) && this.deps.repo.hasBackup()) void this.pushBackup(false);
       return made;
     } catch (err) {
-      // Usually no git on the server. Said once; the org runs on without it.
-      this.broken = true;
-      this.deps.log?.(`Org history is off: ${String(err instanceof Error ? err.message : err).split('\n')[0].slice(0, 200)}`);
+      putBack();
+      const why = firstLine(err);
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT' || /\bENOENT\b/.test(why)) {
+        // No git on the server. Said once; the org runs on without it.
+        this.broken = true;
+        this.deps.log?.(`Org history is off: ${why}`);
+      } else {
+        // Anything else passes (a lock, a slow disk): the next change or look tries again.
+        if (this.failing !== why) this.deps.log?.(`Org history: a save didn’t go through and will be tried again: ${why}`);
+        this.failing = why;
+      }
       return null;
     } finally {
       this.busy = false;
     }
   }
 
-  private pushBackup(): { ok: boolean; why?: string } {
+  /// Push to the backup, one push at a time. `force` is a person asking:
+  /// it doesn't wait out a run of failures, and it pushes what is there now
+  /// even when a push is already on its way.
+  private pushBackup(force: boolean): Promise<Pushed> {
+    if (this.pushing) {
+      // What was committed since that push began goes in one more after it.
+      this.pushAgain = true;
+      return this.pushing;
+    }
+    if (!force && this.deps.now() < this.nextPushAt) return Promise.resolve(this.backup ?? { ok: false });
+    this.pushing = this.pushUntilCurrent().finally(() => {
+      this.pushing = null;
+    });
+    return this.pushing;
+  }
+
+  private async pushUntilCurrent(): Promise<Pushed> {
+    let res: Pushed;
+    do {
+      this.pushAgain = false;
+      res = await this.pushOnce();
+    } while (this.pushAgain && res.ok);
+    this.pushAgain = false;
+    return res;
+  }
+
+  private async pushOnce(): Promise<Pushed> {
     // Its sign-in goes to the host it was saved for and no other.
     let host = '';
     try {
@@ -442,74 +573,104 @@ export class OrgHistory {
     } catch {
       // not an address with a host
     }
-    const res = this.deps.repo.push(this.login && this.login.host === host ? { username: this.login.username, token: this.login.token } : undefined);
-    this.backup = { at: this.deps.now(), ...res };
+    let res: Pushed;
+    try {
+      res = await this.deps.repo.push(this.login && this.login.host === host ? { username: this.login.username, token: this.login.token } : undefined);
+    } catch {
+      res = { ok: false, why: 'The push didn’t go through.' };
+    }
+    const was = this.backup;
+    const now = this.deps.now();
+    this.backup = { at: now, ...res };
+    if (res.ok) {
+      if (was && !was.ok) this.deps.log?.('Org history: the backup is being pushed to again.');
+      this.pushFails = 0;
+      this.nextPushAt = 0;
+    } else {
+      this.pushFails++;
+      // The first retry is the next look; after that, twice as long each time.
+      this.nextPushAt = this.pushFails < 2 ? 0 : now + Math.min(PUSH_RETRY_MAX_MS, PUSH_RETRY_MS * 2 ** (this.pushFails - 1));
+      // Our own words for it, never git's: said when it changes, not at every try.
+      if (!was || was.ok || was.why !== res.why) this.deps.log?.(`Org history: the push to its backup failed. ${res.why ?? ''}`.trim());
+    }
     return res;
   }
 
-  list(caller: OrgCaller, q: { limit?: number; offset?: number; worker?: string } = {}): Result<{ entries: HistoryEntry[]; total: number; keeping: boolean; backup: { set: boolean; url?: string; at?: number; ok?: boolean; why?: string } }> {
+  /// Resolves once no push is on its way.
+  async idle(): Promise<void> {
+    while (this.pushing) await this.pushing.catch(() => undefined);
+  }
+
+  list(caller: OrgCaller, q: { limit?: number; offset?: number; worker?: string } = {}): Result<{ entries: HistoryEntry[]; total: number; keeping: boolean; failing?: boolean; backup: { set: boolean; url?: string; at?: number; ok?: boolean; why?: string } }> {
     if (!this.deps.isAdmin(caller)) return { ok: false, error: NOT_ADMIN };
     const { entries, total } = this.deps.repo.log(q);
     const url = this.deps.repo.backupUrl();
-    return { ok: true, entries, total, keeping: !this.broken, backup: { set: !!url, ...(url ? { url } : {}), ...(url && this.backup ? this.backup : {}) } };
+    return { ok: true, entries, total, keeping: !this.broken, ...(this.failing ? { failing: true } : {}), backup: { set: !!url, ...(url ? { url } : {}), ...(url && this.backup ? this.backup : {}) } };
   }
 
   /// Keep a copy of every commit in a repository somewhere else: its https
   /// address and, for a private one, a token that can write to it. Pushed at
   /// once, so a wrong address or token is known now and not at the next change.
   async setBackup(caller: OrgCaller, input: { url?: unknown; username?: unknown; token?: unknown }): Promise<Result<{ pushed: boolean; why?: string }>> {
-    if (!this.deps.isAdmin(caller)) return { ok: false, error: 'Only admins can set where the org\u2019s history is backed up.' };
+    if (!this.deps.isAdmin(caller)) return { ok: false, error: 'Only admins can set where the org’s history is backed up.' };
     if (this.broken) return { ok: false, error: 'History is off on this server, so there is nothing to back up.' };
     const raw = typeof input.url === 'string' ? input.url.trim() : '';
     let u: URL;
     try {
       u = new URL(raw);
     } catch {
-      return { ok: false, error: 'That isn\u2019t an address. It looks like https://host/owner/repository.git.' };
+      return { ok: false, error: 'That isn’t an address. It looks like https://host/owner/repository.git.' };
     }
     // https only: other transports can run a program or read the server's files.
-    if (u.protocol !== 'https:' || !u.hostname || /\s/.test(raw)) return { ok: false, error: 'Use the repository\u2019s https address.' };
+    if (u.protocol !== 'https:' || !u.hostname || /\s/.test(raw)) return { ok: false, error: 'Use the repository’s https address.' };
     if (u.username || u.password) return { ok: false, error: 'Leave the name and token out of the address, and put the token in its own box.' };
     const token = typeof input.token === 'string' ? input.token.trim() : '';
     const username = (typeof input.username === 'string' ? input.username.trim() : '') || 'git';
-    if (token.length > 4000 || username.length > 200 || /[\r\n]/.test(token + username)) return { ok: false, error: 'That token or name can\u2019t be used.' };
+    if (token.length > 4000 || username.length > 200 || /[\r\n]/.test(token + username)) return { ok: false, error: 'That token or name can’t be used.' };
     // The token first: an address saved without the sign-in it needs would
     // only fail every push.
     if (token) {
       const login = { host: u.host, username, token };
-      if (!this.deps.login || !(await this.deps.login.set(login))) return { ok: false, error: 'The token couldn\u2019t be kept in this server\u2019s secrets store, so nothing was saved. If its secrets are managed outside overgo, they can\u2019t be changed from here.' };
+      if (!this.deps.login || !(await this.deps.login.set(login))) return { ok: false, error: 'The token couldn’t be kept in this server’s secrets store, so nothing was saved. If its secrets are managed outside overgo, they can’t be changed from here.' };
       this.login = login;
     }
     try {
       this.deps.repo.setBackup(u.toString());
-    } catch {
-      return { ok: false, error: 'The address couldn\u2019t be saved. The server\u2019s log says why.' };
+    } catch (err) {
+      this.deps.log?.(`Org history: the backup address couldn’t be saved: ${firstLine(err)}`);
+      return { ok: false, error: 'The address couldn’t be saved. The server’s log says why.' };
     }
-    this.deps.record?.(caller, `Set where the org\u2019s history is backed up: ${u.host}${u.pathname}.`);
-    this.save();
-    const res = this.pushBackup();
-    return { ok: true, pushed: res.ok, ...(res.why ? { why: res.why } : {}) };
+    this.deps.record?.(caller, `Set where the org’s history is backed up: ${u.host}${u.pathname}.`);
+    return this.commitThenPush();
   }
 
   async removeBackup(caller: OrgCaller): Promise<Result> {
-    if (!this.deps.isAdmin(caller)) return { ok: false, error: 'Only admins can set where the org\u2019s history is backed up.' };
+    if (!this.deps.isAdmin(caller)) return { ok: false, error: 'Only admins can set where the org’s history is backed up.' };
     try {
       this.deps.repo.removeBackup();
-    } catch {
-      return { ok: false, error: 'The backup couldn\u2019t be removed. The server\u2019s log says why.' };
+    } catch (err) {
+      this.deps.log?.(`Org history: the backup couldn’t be removed: ${firstLine(err)}`);
+      return { ok: false, error: 'The backup couldn’t be removed. The server’s log says why.' };
     }
     this.backup = null;
     this.login = null;
+    this.pushFails = 0;
+    this.nextPushAt = 0;
     await this.deps.login?.remove();
-    this.deps.record?.(caller, 'Stopped backing up the org\u2019s history. What was already pushed stays where it is.');
+    this.deps.record?.(caller, 'Stopped backing up the org’s history. What was already pushed stays where it is.');
     return { ok: true };
   }
 
-  pushNow(caller: OrgCaller): Result<{ pushed: boolean; why?: string }> {
+  async pushNow(caller: OrgCaller): Promise<Result<{ pushed: boolean; why?: string }>> {
     if (!this.deps.isAdmin(caller)) return { ok: false, error: 'Only admins can do that.' };
     if (!this.deps.repo.hasBackup()) return { ok: false, error: 'No backup address is set.' };
-    this.save();
-    const res = this.pushBackup();
+    return this.commitThenPush();
+  }
+
+  /// Commit what there is, then one push of it, waited for.
+  private async commitThenPush(): Promise<Result<{ pushed: boolean; why?: string }>> {
+    this.save(false, { push: false });
+    const res = await this.pushBackup(true);
     return { ok: true, pushed: res.ok, ...(res.why ? { why: res.why } : {}) };
   }
 
@@ -523,12 +684,12 @@ export class OrgHistory {
   /// or to import on a new server.
   exportAt(caller: OrgCaller, hash: string): Result<{ bundle: OrgBundle; filename: string }> {
     if (!this.deps.isAdmin(caller)) return { ok: false, error: NOT_ADMIN };
-    const one = this.deps.repo.show(hash);
-    const files = one ? this.deps.repo.filesAt(hash) : null;
-    if (!one || !files) return { ok: false, error: 'That version isn’t in the history.' };
-    const made = bundleFromFiles(files, one.entry.at);
+    const at = this.deps.repo.at(hash);
+    const files = at === null ? null : this.deps.repo.filesAt(hash);
+    if (at === null || !files) return { ok: false, error: 'That version isn’t in the history.' };
+    const made = bundleFromFiles(files, at);
     if (!made.ok) return made;
-    return { ok: true, bundle: made.bundle, filename: orgBundleFilename(made.bundle.source.org, one.entry.at) };
+    return { ok: true, bundle: made.bundle, filename: orgBundleFilename(made.bundle.source.org, at) };
   }
 
   /// Put the org's rules or its handbook back as they were at a commit.
@@ -536,11 +697,11 @@ export class OrgHistory {
   /// from their own History tab.
   restore(caller: OrgCaller, hash: string, part: string, dryRun: boolean): Result<{ part: 'rules' | 'handbook'; changes: string[]; dryRun: boolean }> {
     if (!this.deps.isAdmin(caller)) return { ok: false, error: 'Only admins can put the org back to an earlier version.' };
-    const one = this.deps.repo.show(hash);
-    if (!one) return { ok: false, error: 'That version isn’t in the history.' };
+    const at = this.deps.repo.at(hash);
+    if (at === null) return { ok: false, error: 'That version isn’t in the history.' };
     const now = this.deps.snapshot();
     if (!now) return { ok: false, error: 'The org as it is now couldn’t be read, so nothing was changed.' };
-    const day = new Date(one.entry.at).toISOString().slice(0, 10);
+    const day = new Date(at).toISOString().slice(0, 10);
     if (part === 'handbook') {
       const then = (this.deps.repo.fileAt(hash, SETUP_FILES.handbook) ?? '').trim();
       if (then === (now.setup?.handbook ?? '').trim()) return { ok: true, part, changes: [], dryRun };

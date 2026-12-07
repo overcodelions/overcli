@@ -328,6 +328,22 @@ describe('SlackBridge inbound', () => {
     expect(sent[0].text).toContain('push it');
   });
 
+  it('sends a channel message that starts with @ to the front door as addressed, and leaves other talk alone', async () => {
+    const h = harness({ runs: [] });
+    const toDoor: Array<{ text: string; addressed?: boolean; mentioned?: boolean }> = [];
+    h.bridge.setFrontDoor({ owns: () => false, adopt: () => {}, onMessage: async (r: { text: string }) => { toDoor.push(r); } } as never);
+    await h.bridge.start();
+    const inChannel = { channel_type: 'channel', channel: 'C0ACME', thread_ts: undefined };
+    await h.bridge.onEnvelope(reply('@Triage the export is broken', { ...inChannel, ts: '300.1' }));
+    await h.bridge.onEnvelope(reply('lunch anyone?', { ...inChannel, ts: '300.2' }));
+    await h.bridge.onEnvelope(reply('email me @ noon', { ...inChannel, ts: '300.3' }));
+    await h.bridge.onEnvelope(reply('@Vantage which pricing tiers?', { ...inChannel, ts: '300.4', thread_ts: '299.1' }));
+    expect(toDoor.map((r) => [r.text, r.addressed, r.mentioned])).toEqual([
+      ['@Triage the export is broken', true, undefined],
+      ['@Vantage which pricing tiers?', true, undefined],
+    ]);
+  });
+
   it("sends a new DM to the front door when the team questions it might answer aren't waiting any more", async () => {
     const h = harness({ runs: [] });
     const asked: string[] = [];

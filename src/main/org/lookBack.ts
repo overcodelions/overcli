@@ -8,6 +8,7 @@
 // line a planted message talked it into still has to get past a person.
 
 import { oneShotDraftText, type DraftDeps } from '../flows/drafter';
+import { carriesLinkOrCode } from '../../shared/flows/noteText';
 
 export interface LookBackTurn {
   by: string;
@@ -123,10 +124,11 @@ export function readLookBack(reply: string, input: Pick<LookBackInput, 'knows'>)
   const out: LookBackNote[] = [];
   for (const n of raw.notes as Array<Record<string, unknown>>) {
     const note = typeof n?.note === 'string' ? oneLine(n.note) : '';
-    // A link or a fenced command is not something to remember from a chat.
-    if (!note || known.has(same(note)) || /https?:\/\/|`/.test(note)) continue;
+    // A link, however it is spelled, or a command is not something to
+    // remember from a chat.
+    if (!note || known.has(same(note)) || carriesLinkOrCode(note)) continue;
     known.add(same(note));
-    const why = typeof n.why === 'string' ? clip(oneLine(n.why), 160) : '';
+    const why = typeof n.why === 'string' && !carriesLinkOrCode(n.why) ? clip(oneLine(n.why), 160) : '';
     out.push({ note: clip(note, 300), ...(why ? { why } : {}) });
     if (out.length === LOOK_BACK_MAX_NOTES) break;
   }

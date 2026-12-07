@@ -15345,6 +15345,7 @@ export const CONSOLE_JS = String.raw`
       h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' }, bkSave, bkPush, bkStop), bkOut)]);
     var draw = function (x) {
       status.textContent = x.keeping === false ? 'History is off on this server: git couldn’t be run. The server’s log says why.'
+        : x.failing ? 'The last save didn’t go through. It is tried again at the next change, and the server’s log says why.'
         : 'Each change is committed to a git repository on this server (org-history, beside its data).';
       drawBackup(x.backup || {});
       if (!x.entries.length) { fill(list, h('p', { class: 'muted', text: 'Nothing kept yet. The first version is saved a moment after the server starts.' })); }
@@ -15360,7 +15361,7 @@ export const CONSOLE_JS = String.raw`
         return h('div', { class: 'stack', style: 'gap:6px;padding:10px 0;border-top:1px solid rgba(127,127,127,.25)' },
           h('div', { class: 'row', style: 'gap:10px;align-items:baseline;flex-wrap:wrap' },
             h('span', { class: 'faint', style: 'font-size:12.5px', text: new Date(e.at).toLocaleString() }),
-            h('span', { style: 'flex:1 1 320px' }, h('b', { style: 'font-weight:600', text: e.by + ' ' }), e.what.charAt(0).toLowerCase() + e.what.slice(1)),
+            h('span', { style: 'flex:1 1 320px' }, h('b', { style: 'font-weight:600', text: e.by }), ' · ' + e.what),
             toggle),
           e.more.length ? h('ul', { style: 'margin:0;padding-left:18px;font-size:12.5px' }, e.more.map(function (m) { return h('li', { class: 'faint', text: m }); })) : null,
           slot);
@@ -21316,11 +21317,13 @@ export const CONSOLE_JS = String.raw`
     var lookOut = h('div', { 'aria-live': 'polite' });
     var lookList = h('div', { class: 'stack', style: 'gap:0' });
     var lookWhen = h('span', { class: 'faint', style: 'font-size:12.5px' });
+    var lookOrgOff = false;
     var drawLook = function (lb) {
       lb = lb || { on: true, can: false, waiting: [] };
       lookOn.checked = lb.on !== false;
       lookNow.hidden = !lb.can;
-      lookWhen.textContent = lb.at ? 'Last looked ' + when(lb.at) + '.' : '';
+      lookOrgOff = lb.orgOff === true;
+      lookWhen.textContent = (lookOrgOff ? 'Looking back on its own is off for the whole org. An admin can turn it on under Setup → Hiring. ' : '') + (lb.at ? 'Last looked ' + when(lb.at) + '.' : '');
       var waiting = lb.waiting || [];
       lookList.replaceChildren.apply(lookList, waiting.length ? waiting.map(function (n) {
         var decide = function (button, keeping) {
@@ -21344,7 +21347,7 @@ export const CONSOLE_JS = String.raw`
       post('/update', { patch: { lookBack: lookOn.checked } }).then(function (x) {
         lookOn.disabled = false;
         if (x.ok === false) { lookOn.checked = !lookOn.checked; lookOut.replaceChildren(msg(x)); return; }
-        lookOut.replaceChildren(msg(x, lookOn.checked ? 'On. It looks back once a week.' : 'Off. Its conversations aren’t read.'));
+        lookOut.replaceChildren(msg(x, !lookOn.checked ? 'Off. Its conversations aren’t read.' : lookOrgOff ? 'On for this worker, but looking back is off for the whole org, so it won’t run on its own.' : 'On. It looks back once a week.'));
       });
     };
     lookNow.onclick = function () {

@@ -45,4 +45,11 @@ describe('reading the look back', () => {
     expect(readLookBack('{"notes": "none"}', { knows: [] })).toBeNull();
     expect(readLookBack('{"notes": []}', { knows: [] })).toEqual([]);
   });
+
+  it('refuses a link however it is spelled, and keeps what only looks a little like one', () => {
+    const lines = ['Reset at https:\u200b//evil.example/reset.', 'Reset at evil.example/reset.', 'Go to hxxps://evil.example first.', 'Use acme[.]com to sign in.', 'See www.acme.test for the list.', 'Use Node.js 22 for builds.'];
+    expect(readLookBack(reply(lines.map((note) => ({ note }))), { knows: [] })).toEqual([{ note: 'Use Node.js 22 for builds.' }]);
+    // A reason with a link in it is left off; the note stands.
+    expect(readLookBack(reply([{ note: 'Call it the classic dashboard.', why: 'see acme.com/x' }]), { knows: [] })).toEqual([{ note: 'Call it the classic dashboard.' }]);
+  });
 });

@@ -320,6 +320,54 @@ describe('the front door', () => {
     expect(h.routed()).toBe(0);
   });
 
+  it('takes "@Triage …" in a channel without the bot, and says nothing to @ anyone else', async () => {
+    const h = harness({ reply: 'Fixed.' });
+    await h.door.onMessage({ channel: 'C0ACME', ts: '2.0', user: 'U0ACMEPAT', text: '@sam lunch?', dm: false, addressed: true });
+    await h.door.onMessage({ channel: 'C0ACME', ts: '2.1', user: 'U0ACMEPAT', text: 'Triage fix the login page', dm: false, addressed: true });
+    await tick();
+    expect(h.asks).toEqual([]);
+    expect(h.posts).toEqual([]);
+    expect(h.state().log ?? []).toEqual([]);
+    await h.door.onMessage({ channel: 'C0ACME', ts: '2.2', user: 'U0ACMEPAT', text: '@triage fix the login page', dm: false, addressed: true });
+    await tick();
+    expect(h.asks).toHaveLength(1);
+    expect(h.asks[0]).toMatchObject({ workerId: 'w-triage' });
+    expect(h.asks[0].text).toContain('fix the login page');
+    expect(h.routed()).toBe(0);
+  });
+
+  it('leaves talk to or about a worker alone: only something asked of it is taken', async () => {
+    const h = harness({ reply: 'Fixed.' });
+    const say = (text: string, ts: string) => h.door.onMessage({ channel: 'C0ACME', ts, user: 'U0ACMEPAT', text, dm: false, addressed: true });
+    let n = 0;
+    for (const text of ['@Triage', '@Triage, thanks!', '@Triage thank you so much', '@Triage is down again', '@Triage, you’re a lifesaver', '@Triage nice work!', '@triage just broke the build']) await say(text, `3.${n++}`);
+    await tick();
+    expect(h.asks).toEqual([]);
+    expect(h.posts).toEqual([]);
+    expect(h.state().log ?? []).toEqual([]);
+    // A question is asked of it, whatever word it starts with.
+    await say('@Triage is the login page fixed?', '3.8');
+    await tick();
+    expect(h.asks).toHaveLength(1);
+    expect(h.asks[0].text).toContain('is the login page fixed?');
+  });
+
+  it('doesn’t let "@someone …" swallow the request to the bot sent right after it', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = harness({ gatherMs: 5000, reply: 'Fixed.' });
+      await h.door.onMessage({ channel: 'C0ACME', ts: '4.0', user: 'U0ACMEPAT', text: '@sam around?', dm: false, addressed: true });
+      await h.door.onMessage({ channel: 'C0ACME', ts: '4.1', user: 'U0ACMEPAT', text: '<@U0BOT> Triage fix the login page', dm: false, mentioned: true });
+      await vi.advanceTimersByTimeAsync(6000);
+      expect(h.asks).toHaveLength(1);
+      expect(h.asks[0]).toMatchObject({ workerId: 'w-triage' });
+      expect(h.asks[0].text).toContain('fix the login page');
+      expect(h.asks[0].text).not.toContain('sam');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replies under the work a trigger's DM is about, every time it is replied to", async () => {
     const h = harness({ reply: 'Because off now means no captcha.', orchestrationId: 'o-1', continueRun: () => ({ ok: true, reply: 'From the run step.' }) });
     h.door.adopt('D0ACMEMGR', '5.0', { id: 'w-triage', name: 'Triage' }, 'ask:a1');

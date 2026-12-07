@@ -40,6 +40,10 @@ export interface FrontDoorRequest {
   dm: boolean;
   /// It @-mentions the bot, rather than being a plain reply in a thread.
   mentioned?: boolean;
+  /// A channel message that starts "@<name>" without mentioning the bot:
+  /// "@Triage look at this". Taken only when the name is a worker the
+  /// person can ask, then as if the bot were mentioned; else left alone.
+  addressed?: boolean;
   /// Earlier messages folded into this one (said while a reply was being
   /// written), left out of the thread it is sent with: they are its text.
   also?: string[];
@@ -777,6 +781,19 @@ function words(text: string): string[] {
   return text.toLowerCase().replace(/<[^>]+>/g, ' ').split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w));
 }
 
+const TALK_ABOUT = /^(?:is|isn't|was|wasn't|has|hasn't|had|seems|looks|keeps|went|did|didn't|does|doesn't|will|won't|would|should|might|must|just|really|again|'s)\b/i;
+const TALK_PRAISE = /^(?:(?:nice|good|great|awesome|amazing|brilliant|lovely)(?: (?:one|work|job|stuff|catch|going))?|well done|love (?:it|this|that|you)|lol|haha+|wow|kudos|bravo|you(?:'re| are| were)? (?:(?:a|an|the|so|such|really) )*(?:lifesaver|star|legend|hero|genius|best|great|awesome|amazing|brilliant|wonderful)|you rock|you rule)[.!\s]*$/i;
+
+/// What follows a worker's name in a channel, said without the bot: true
+/// when it is talk about it or to it ("is down again", "thanks!", "you're a
+/// lifesaver") and not something asked of it. A question is always an ask.
+export function talkNotAsk(rest: string): boolean {
+  const t = rest.replace(/[’‘]/g, "'").trim();
+  if (!t) return true;
+  if (THANKS.test(t) || THANKS_ONLY.test(t) || TALK_PRAISE.test(t)) return true;
+  return !t.includes('?') && TALK_ABOUT.test(t);
+}
+
 /// A worker named at the start of the request: "Triage, fix …", "ask Triage
 /// to …", "@Triage …". Longest name first, so "Ana Lyst" beats "Ana". Then a
 /// team's or process's short name, as a whole first word: "lrb let…", "pd: …".
@@ -1126,7 +1143,10 @@ export class FrontDoor {
   /// on its own, while its answer is being written (`replying`).
   async onMessage(req: FrontDoorRequest): Promise<void> {
     const wait = this.deps.gatherMs ?? 0;
-    if (!wait || req.threadTs) return this.take(req);
+    // "@name …" without the bot is judged by itself, never as part of what
+    // else its sender says in those seconds: "@sam around?" is not the start
+    // of the request to the bot that follows it, and must not swallow it.
+    if (!wait || req.threadTs || req.addressed) return this.take(req);
     const k = `${req.channel}:${req.user}`;
     const g = this.gathering.get(k) ?? { reqs: [] };
     if (g.timer) clearTimeout(g.timer);
@@ -1139,7 +1159,8 @@ export class FrontDoor {
     this.gathering.set(k, g);
   }
 
-  private async take(req: FrontDoorRequest): Promise<void> {
+  private async take(asked: FrontDoorRequest): Promise<void> {
+    let req = asked;
     const root = req.threadTs ?? req.ts;
     const key = `${req.channel}:${root}`;
     const say = (text: string) => this.deps.slack.post(req.channel, text, root);
@@ -1150,12 +1171,23 @@ export class FrontDoor {
       .replace(/<((?:https?|mailto):[^>]+)>/g, '$1')
       .replace(/\s+/g, ' ')
       .trim();
+    // "@Triage …" without the bot: only for a worker this person can ask.
+    // "@sam lunch?" is people talking, and gets no reply, not even a refusal.
+    let addressedBy: OrgCaller | undefined;
+    if (req.addressed) {
+      addressedBy = await this.deps.caller(req.user);
+      const named = text.startsWith('@') ? namedWorker(text, this.candidates(addressedBy)) : null;
+      // And only for something asked of it: a bare "@Triage", "@Triage,
+      // thanks!" or "@Triage is down again" is people talking too.
+      if (!named || named.rest === text || talkNotAsk(named.rest)) return;
+      req = { ...req, mentioned: true };
+    }
     const allowed = this.deps.mayAsk?.(req.user) ?? true;
     if (allowed !== true) {
       await say(allowed);
       return;
     }
-    const caller = await this.deps.caller(req.user);
+    const caller = addressedBy ?? (await this.deps.caller(req.user));
     // A new conversation goes in the log; a reply in one marks it as moving.
     const logged = this.state.log?.find((l) => l.key === key);
     if (logged) logged.lastAt = this.now();

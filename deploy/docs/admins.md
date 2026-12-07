@@ -92,7 +92,7 @@ After that every change is pushed as it is saved. The box says where it is backe
 | The server couldn't reach a repository at that address. | The server needs outbound https to the git host. |
 | Nothing has been saved yet to push. | Press **Save a version now**, then **Push now**. |
 
-A push that fails is tried again within ten minutes and at the next change, and the next push that works carries everything that was missed.
+A push never holds the server up: it runs beside it, one at a time. One that fails is tried again at the next change or within ten minutes. If it keeps failing it is tried less and less often, up to six hours apart, and **Push now** tries at once. The next push that works carries everything that was missed, and the server's log says when pushes start failing and when they work again.
 
 - **Change the token:** paste the new one and press **Change and push**. Leave the token blank to keep the one saved for that host.
 - **Change the address:** a token is used only for the host it was saved for. Move to another host and you paste a token for it.
@@ -122,7 +122,8 @@ A server that has already started keeps its own new history, and its pushes to t
 ### Size, and turning it off
 
 - **Size:** text only. A few megabytes for a large org, growing by a few kilobytes a change. Check it with `du -sh /data/org-history`.
-- **It is kept forever.** Records retention (Setup → Records) does not trim it: a retired worker's job and notes stay in the history. To clear it, stop the server, delete the `org-history` folder and start again; it begins afresh.
+- **It is kept forever.** Records retention (Setup → Records) does not trim it: a retired worker's job and notes stay in the history, and so does a note someone removed, in every version from before it was removed. Any admin can read them there, and with a backup set they are on the git host too. To clear it, stop the server, delete the `org-history` folder and start again; it begins afresh. A backup is cleared by deleting that repository at its host and setting a new, empty one.
+- **If a save fails** (a full disk, a lock left by a crash), the page says the last save didn't go through and it is tried again at the next change. Only a server with no `git` turns history off.
 - **It needs `git`** on the server, which the image has. Without it the page says history is off and everything else runs as before.
 - **Off:** start the server with `OVERCLI_ORG_HISTORY=off`.
 - **From a terminal** it is plain git: `git -C /data/org-history log --stat`.

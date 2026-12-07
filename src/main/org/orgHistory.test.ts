@@ -175,25 +175,28 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     for (const url of [remote, 'ext::sh -c id', 'ssh://git@example.com/acme/org.git', 'https://pat:secret@example.com/acme/org.git', 'not an address']) expect(await history.setBackup(pat, { url })).toMatchObject({ ok: false });
     expect(repo.hasBackup()).toBe(false);
     repo.setBackup(`file://${remote}`);
-    expect(history.pushNow(pat)).toEqual({ ok: true, pushed: true });
+    expect(await history.pushNow(pat)).toEqual({ ok: true, pushed: true });
     expect(there()).toEqual(['Started keeping history: the org as it is now.']);
     change(bundle({ handbook: 'New.' }));
     history.note({ by: 'Pat', what: 'Changed the handbook.' });
     history.save();
+    await history.idle();
     expect(there()[0]).toBe('Changed the handbook.');
     expect(history.list(pat)).toMatchObject({ backup: { set: true, url: `file://${remote}`, ok: true } });
     // The backup goes away: the next commit says so, and the look after it catches up.
     fs.renameSync(remote, `${remote}.gone`);
     change(bundle({ handbook: 'Newer.' }));
     history.save();
+    await history.idle();
     expect(history.list(pat)).toMatchObject({ backup: { set: true, ok: false, why: 'The server couldn\u2019t reach a repository at that address.' } });
     fs.renameSync(`${remote}.gone`, remote);
     history.save();
+    await history.idle();
     expect(history.list(pat)).toMatchObject({ backup: { ok: true } });
     expect(there()).toHaveLength(3);
     expect(await history.removeBackup(pat)).toEqual({ ok: true });
     expect(history.list(pat)).toMatchObject({ backup: { set: false } });
-    expect(history.pushNow(pat)).toMatchObject({ ok: false });
+    expect(await history.pushNow(pat)).toMatchObject({ ok: false });
     // Two dozen git runs: slow on a busy machine.
   }, 30_000);
 
@@ -203,6 +206,8 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     // Nothing answers at this address: what matters is where the token went.
     const res = await history.setBackup(pat, { url: 'https://localhost:1/acme/org.git', username: 'bot', token: 'tok-acme-1' });
     expect(res).toMatchObject({ ok: true, pushed: false });
+    // Committed, then pushed once: not once by the save and again after it.
+    expect(pushes).toHaveLength(1);
     expect(kept()).toEqual({ host: 'localhost:1', username: 'bot', token: 'tok-acme-1' });
     expect(pushes.at(-1)!.env).toEqual({ OVERGO_BACKUP_USER: 'bot', OVERGO_BACKUP_TOKEN: 'tok-acme-1' });
     expect(pushes.at(-1)!.args.join(' ')).not.toContain('tok-acme-1');
@@ -237,7 +242,7 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     expect(history.restore(sam, first.hash, 'rules', false)).toMatchObject({ ok: false });
     expect(await history.setBackup(sam, { url: 'https://example.com/acme/org.git' })).toMatchObject({ ok: false });
     expect(await history.removeBackup(sam)).toMatchObject({ ok: false });
-    expect(history.pushNow(sam)).toMatchObject({ ok: false });
+    expect(await history.pushNow(sam)).toMatchObject({ ok: false });
   });
 
   it('turns itself off, once, when git can’t be run, and the org carries on', () => {
@@ -256,4 +261,72 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     expect(said).toEqual(['Org history is off: spawn git ENOENT']);
     expect(history.list(pat)).toMatchObject({ ok: true, entries: [], keeping: false });
   });
+
+  it('carries on after a save that failed, and clears a lock a git that died left', () => {
+    const { history, repo, change } = keeper();
+    history.save(true);
+    const lock = path.join(repo.dir, '.git', 'index.lock');
+    fs.writeFileSync(lock, '');
+    change(bundle({ handbook: 'New.' }));
+    history.note({ by: 'Pat', what: 'Changed the handbook.' });
+    // A fresh lock may be a git still running: this save fails, and history stays on.
+    expect(history.save()).toBeNull();
+    expect(history.list(pat)).toMatchObject({ keeping: true, failing: true });
+    // Old enough to be nobody's: taken away, and what was said goes with the commit.
+    const old = new Date(Date.now() - 5 * 60_000);
+    fs.utimesSync(lock, old, old);
+    expect(history.save()).not.toBeNull();
+    const listed = history.list(pat);
+    if (!listed.ok) throw new Error(listed.error);
+    expect(listed.failing).toBeUndefined();
+    expect(listed.entries[0].what).toBe('Changed the handbook.');
+  }, 30_000);
+
+  it('pushes one at a time, and less often while the backup keeps failing', async () => {
+    let now = 1_700_000_000_000;
+    let pushes = 0;
+    let release: (() => void) | null = null;
+    const said: string[] = [];
+    const repo = Object.assign(new OrgHistoryRepo(tmp()), {
+      hasBackup: () => true,
+      backupUrl: () => 'https://example.com/acme/org.git',
+      push: async () => {
+        pushes++;
+        await new Promise<void>((r) => (release = r));
+        return { ok: false, why: 'The server couldn’t reach a repository at that address.' };
+      },
+    });
+    let org = bundle();
+    const history = new OrgHistory({ repo, snapshot: () => org, isAdmin: () => true, now: () => now, log: (t) => said.push(t) });
+    const settle = async () => {
+      await Promise.resolve();
+      release?.();
+      await history.idle();
+    };
+    // The save returns while the push is still out: nothing waits on the network.
+    expect(history.save(true)).not.toBeNull();
+    expect(pushes).toBe(1);
+    org = bundle({ handbook: 'New.' });
+    history.save();
+    expect(pushes).toBe(1);
+    await settle();
+    // The first retry is the next look; after that it waits longer each time.
+    history.save();
+    await settle();
+    expect(pushes).toBe(2);
+    history.save();
+    await settle();
+    expect(pushes).toBe(2);
+    now += 21 * 60_000;
+    history.save();
+    await settle();
+    expect(pushes).toBe(3);
+    // Said when it starts failing, not at every try.
+    expect(said).toEqual(['Org history: the push to its backup failed. The server couldn’t reach a repository at that address.']);
+    // A person asking doesn't wait it out.
+    const asked = history.pushNow(pat);
+    await settle();
+    expect(await asked).toMatchObject({ ok: true, pushed: false });
+    expect(pushes).toBe(4);
+  }, 30_000);
 });

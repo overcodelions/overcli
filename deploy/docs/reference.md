@@ -134,6 +134,7 @@ Connect Claude Code, Claude Desktop or Codex to `<server>/mcp` with your key. Wh
 | You type | Does |
 |---|---|
 | `@overgo <request>` or a DM | Whoever fits takes it; answers in the thread |
+| `@<worker's name> <request>` in a channel the app is in | That worker takes it, without mentioning the app. Only for a worker you may ask, and only a request or a question: thanks, or talk about the worker, is left alone with no reply |
 | `/worker`, `/worker <name> ask <text>`, `/worker waiting` | List, ask, what's waiting on you |
 | `/worker list here` | Posts the workers anyone in the org can ask into the channel, for everyone in it to see. Paused workers and ones shared with only some people are left out |
 | `/worker <name> edit` | A form to change its job, trust, schedule, budget, who can ask it |
