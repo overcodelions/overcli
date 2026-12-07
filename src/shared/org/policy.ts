@@ -68,6 +68,10 @@ export interface OrgPolicy {
   /// Per-person limits that override `otherPeopleLimitUSD`, by Slack id.
   /// 0: no limit for them.
   otherPeopleLimits?: Record<string, number>;
+  /// Extra on top of someone's limit for one month only, by Slack id: the
+  /// month (`YYYY-MM`, the server's local time, as spend is counted) and the
+  /// dollars per worker. A month that has passed counts for nothing.
+  otherPeopleExtras?: Record<string, OtherPeopleExtra>;
   /// Per-person allowances that override `budgetAllowanceUSD`.
   allowances: Record<string, number>;
   /// Who decides hires over an allowance. Empty falls back to the admins.
@@ -289,6 +293,18 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
       else warnings.push(`otherPeopleLimits: "${id}" needs a Slack member id and a dollar amount.`);
     }
   }
+  const otherPeopleExtras: Record<string, OtherPeopleExtra> = {};
+  if (r.otherPeopleExtras && typeof r.otherPeopleExtras === 'object') {
+    for (const [id, v] of Object.entries(r.otherPeopleExtras as Record<string, unknown>)) {
+      const e = v as { month?: unknown; workers?: unknown } | null;
+      const workers: Record<string, number> = {};
+      if (e && typeof e.workers === 'object' && e.workers) {
+        for (const [w, n] of Object.entries(e.workers as Record<string, unknown>)) if (typeof n === 'number' && Number.isFinite(n) && n > 0) workers[w] = n;
+      }
+      if (isSlackUserId(id) && e && typeof e.month === 'string' && MONTH_KEY.test(e.month)) otherPeopleExtras[id] = { month: e.month, workers };
+      else warnings.push(`otherPeopleExtras: "${id}" needs a Slack member id, a month like 2026-12 and dollars per worker.`);
+    }
+  }
   const teams: Record<string, string[]> = {};
   if (r.teams && typeof r.teams === 'object') {
     for (const [name, members] of Object.entries(r.teams as Record<string, unknown>)) {
@@ -421,6 +437,7 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
       budgetAllowanceUSD: num('budgetAllowanceUSD', 0),
       ...(r.otherPeopleLimitUSD !== undefined ? { otherPeopleLimitUSD: num('otherPeopleLimitUSD', DEFAULT_OTHER_PEOPLE_LIMIT_USD) } : {}),
       ...(Object.keys(otherPeopleLimits).length ? { otherPeopleLimits } : {}),
+      ...(Object.keys(otherPeopleExtras).length ? { otherPeopleExtras } : {}),
       allowances,
       approvers: ids('approvers'),
       teams,
@@ -771,6 +788,26 @@ export function otherPeopleLimitFor(policy: Pick<OrgPolicy, 'otherPeopleLimitUSD
   const own = slackUserId ? policy.otherPeopleLimits?.[slackUserId] : undefined;
   if (own !== undefined) return own > 0 ? own : null;
   return otherPeopleLimit(policy);
+}
+
+export interface OtherPeopleExtra {
+  month: string;
+  workers: Record<string, number>;
+}
+
+const MONTH_KEY = /^\d{4}-(0[1-9]|1[0-2])$/;
+
+/// The month spend is counted in, as `YYYY-MM`: the server's local time,
+/// like the month a worker's spend starts over in.
+export function monthKey(ms: number): string {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+}
+
+/// What someone was given on top of their limit on one worker, this month.
+export function otherPeopleExtraFor(policy: Pick<OrgPolicy, 'otherPeopleExtras'>, slackUserId: string | undefined, workerId: string, month: string): number {
+  const e = slackUserId ? policy.otherPeopleExtras?.[slackUserId] : undefined;
+  return e && e.month === month ? (e.workers[workerId] ?? 0) : 0;
 }
 
 export function allowanceFor(policy: OrgPolicy, slackUserId: string): number {

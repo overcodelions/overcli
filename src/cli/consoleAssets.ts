@@ -2088,6 +2088,54 @@ dl.rules dt { color: var(--muted); } dl.rules dd { margin: 0; text-align: right;
 .dialog.small { max-width: 480px; gap: 14px; padding: 22px 24px; margin-top: 10vh; }
 .dialog.small h2 { font-size: 20px; }
 .dialog.small p { margin: 0; }
+.inl { display: inline-block; margin-left: 8px; }
+.inl-link { color: var(--go); font-size: 12.5px; }
+.inl-link:hover { text-decoration: underline; }
+.inl-box { position: fixed; z-index: 30; width: 300px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border: 1px solid var(--line-2); background: var(--panel); border-radius: 12px; box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.55); white-space: normal; text-align: left; }
+.inl-head { display: flex; flex-direction: column; gap: 3px; }
+.inl-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.inl-sub { font-size: 12px; line-height: 1.45; color: var(--faint); }
+.inl-box input { width: 110px; }
+.inl-box .amt { flex-wrap: wrap; }
+.inl-box .amt > .unit { white-space: normal; }
+.inl-actions { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; padding-top: 2px; }
+.pc { vertical-align: middle; }
+@media (hover: hover) {
+  .pc .inl-link:not(.always) { opacity: 0; transition: opacity 0.12s; }
+  tr:hover .pc .inl-link, tr:focus-within .pc .inl-link, .pc .inl.open .inl-link { opacity: 1; }
+  .pc-sub.on-hover { visibility: hidden; }
+  tr:hover .pc-sub.on-hover, tr:focus-within .pc-sub.on-hover { visibility: visible; }
+}
+.pc { min-width: 220px; font-size: 13.5px; }
+.pc-sub { font-size: 12.5px; margin-top: 4px; }
+.pc-stop { color: var(--need); font-size: 12.5px; font-weight: 500; margin-top: 5px; }
+.row-stopped > td { background: var(--need-soft); }
+.stopped-strip { background: var(--need-soft); border: 1px solid var(--need); border-radius: 12px; padding: 14px 18px; display: flex; flex-direction: column; gap: 12px; }
+.stopped-strip .section-title { color: var(--need); }
+.stop-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.stop-row > svg { color: var(--need); flex: none; }
+.ppl-legend { display: flex; flex-wrap: wrap; gap: 6px 28px; padding: 12px 18px; border-bottom: 1px solid var(--line); font-size: 13px; color: var(--muted); }
+.ppl-legend b { color: var(--ink); font-weight: 600; }
+.pick-opt { display: flex; gap: 12px; align-items: flex-start; border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; cursor: pointer; }
+.pick-opt input[type=radio] { margin-top: 3px; }
+.pick-opt:has(input[type=radio]:checked) { border-color: var(--go); background: var(--go-soft); }
+.def-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px; }
+.def-card { border: 1px solid var(--line); border-radius: 10px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+.def-card .label { margin: 0; }
+.amt { display: inline-flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+.amt > input { width: 130px; flex: none; }
+.amt > .unit { font-size: 13px; color: var(--faint); white-space: nowrap; }
+.amt-row { display: flex; flex-wrap: wrap; gap: 18px 48px; align-items: flex-start; }
+.amt-field { display: flex; flex-direction: column; gap: 8px; }
+.amt-field .label { margin: 0; }
+.cap-status { display: flex; flex-direction: column; gap: 8px; max-width: 560px; }
+.cap-status:empty { display: none; }
+.wb-row { display: grid; grid-template-columns: minmax(150px, 220px) 150px minmax(0, 1fr); gap: 8px 20px; align-items: center; padding: 8px 0 8px 18px; border-top: 1px solid var(--line); }
+.wb-row:first-of-type { border-top: 0; }
+.wb-name { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.wb-use { display: flex; flex-direction: column; gap: 5px; min-width: 0; max-width: 420px; }
+.amt > input[type=number] { width: 110px; }
+@media (max-width: 640px) { .wb-row { grid-template-columns: 1fr; } }
 .ntwrap { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
 .ntmain { flex: 999 1 560px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
 .ntside { flex: 1 1 320px; max-width: 380px; min-width: 0; position: sticky; top: calc(var(--chrome-h) + 16px); }
@@ -7729,7 +7777,7 @@ export const CONSOLE_JS = String.raw`
       h('span', { text: 'This month' }), n(m.runs, 'run', 'runs'),
       m.pullRequests ? n(m.pullRequests, 'pull request', 'pull requests') : null,
       n(m.failed, 'failed', 'failed'),
-      m.pullRequests ? h('span', null, h('b', { style: 'font-weight:600;color:var(--ink)', text: money(w.spentThisMonthUSD / m.pullRequests) }), ' per PR') : null,
+      m.pullRequests ? h('span', null, h('b', { style: 'font-weight:600;color:var(--ink)', text: money(perPr(m)) }), ' per PR') : null,
       h('button', { class: 'linkish', style: 'font-size:13px', text: 'Reports →', onclick: function () { go('reports'); } }));
   }
 
@@ -13817,6 +13865,7 @@ export const CONSOLE_JS = String.raw`
     return Promise.all([api('GET', '/api/admin/people'), api('GET', '/api/admin/invites'), api('GET', '/api/admin/requests'), api('GET', '/api/admin/health')]).then(function (r) {
       var ppl = r[0], inv = r[1], req = r[2], hl = r[3];
       if (ppl.ok === false) return [msg(ppl)];
+      var D = ppl.defaults || { otherLimitUSD: null, allowanceUSD: 0 };
       var nodes = [head('People', 'Everyone who has been let in or has used ' + state.me.org + '’s workers. Anyone in your Slack workspace can ask a worker that’s open to them, so they appear here once they do. Each person is their Slack account, so their workers, questions and approvals follow them everywhere.',
         h('button', { class: 'btn go', onclick: function () { inviteDialog(); } }, icon('plus', 16), 'Invite people'))];
 
@@ -13883,11 +13932,17 @@ export const CONSOLE_JS = String.raw`
       };
 
       var table = h('div', { class: 'tscroll' }, h('table', { class: 'data' },
-        h('thead', null, h('tr', null, ['Person', 'Can', 'Workers', 'Spend of allowance', 'On others’ workers', 'Signed in on', ''].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
-        h('tbody', null, ppl.people.map(function (p) { return personRows(p, ppl.people); }))));
+        h('thead', null, h('tr', null, ['Person', 'Can', 'Own workers', 'Others’ workers', ''].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
+        h('tbody', null, ppl.people.map(function (p) { return personRows(p, ppl.people, D); }))));
+      var orgLimitText = D.otherLimitUSD == null ? 'no limit' : money(D.otherLimitUSD) + ' a worker a month';
+      var legend = h('div', { class: 'ppl-legend' },
+        h('span', null, h('b', { text: 'Own workers' }), ': what their workers are budgeted, against what they may budget before a hire needs approval (default ' + money(D.allowanceUSD) + ').'),
+        h('span', null, h('b', { text: 'Others’ workers' }), ': what they’ve used of workers someone else manages. Org limit: ' + orgLimitText + '. ', h('button', { type: 'button', class: 'linkish inl-link', text: 'Defaults on Spending', onclick: function () { go('setup', { setupTab: 'spending' }); } })));
+      var strip = stoppedStrip(ppl.people, D);
+      if (strip) nodes.push(strip);
 
       nodes.push(h('div', { class: 'people-grid' },
-        h('section', { class: 'tcard', 'aria-labelledby': 'ppl' }, h('div', { class: 'sec-head' }, h('h2', { id: 'ppl', class: 'label', text: plural(ppl.people.length, 'person', 'people') })), table),
+        h('section', { class: 'tcard', 'aria-labelledby': 'ppl' }, h('div', { class: 'sec-head' }, h('h2', { id: 'ppl', class: 'label', text: plural(ppl.people.length, 'person', 'people') })), legend, table),
         h('aside', { class: 'stack' },
           h('section', { class: 'panel pad stack', style: 'gap:10px', 'aria-labelledby': 'pend' },
             h('h2', { id: 'pend', class: 'section-title', text: 'Invites not yet used' }),
@@ -13980,17 +14035,124 @@ export const CONSOLE_JS = String.raw`
       h('span', { class: 'faint', text: 'Offboarding' }), h('div', { class: 'row' }, to, go_));
   }
 
+  /// An amount changed where it stands: a link, then a small box with Save,
+  /// Cancel and, when the amount falls back to a default, a button for that.
+  function inlineAmount(o) {
+    var box = h('span', { class: 'inl' });
+    var link = h('button', { type: 'button', class: 'linkish inl-link', text: o.linkText || 'Change', title: o.label, 'aria-expanded': 'false' });
+    // A popover pinned under the link: the row keeps its height, and a table
+    // that scrolls sideways can't clip it. Anything outside, a scroll or Esc closes it.
+    var away = null;
+    var shut = function () {
+      if (away) { document.removeEventListener('mousedown', away); window.removeEventListener('scroll', shut, true); away = null; }
+      box.className = 'inl'; link.setAttribute('aria-expanded', 'false');
+      fill(box, [link]);
+    };
+    link.onclick = function () {
+      if (away) { shut(); return; }
+      var input = h('input', { type: 'number', min: '0', step: '10', value: o.value == null ? '' : String(o.value), placeholder: o.placeholder || '', 'aria-label': o.label });
+      var out = h('div', { 'aria-live': 'polite' });
+      var save = h('button', { type: 'button', class: 'btn go small', text: o.saveText || 'Save' });
+      var send = function (v) {
+        var restore = busy(save, 'Saving…');
+        o.save(v).then(function (x) {
+          restore();
+          if (x.ok === false) { fill(out, [msg(x)]); return; }
+          render();
+        }, function (e) { restore(); fill(out, [msg({ ok: false, error: String((e && e.message) || e) })]); });
+      };
+      save.onclick = function () {
+        var v = input.value.trim();
+        if (v === '' && !o.fallback) { input.focus(); return; }
+        send(v === '' ? null : Number(v));
+      };
+      var back = o.fallback ? h('button', { type: 'button', class: 'linkish inl-link always', style: 'margin:0', text: o.fallback, onclick: function () { send(null); } }) : null;
+      input.onkeydown = function (e) { if (e.key === 'Enter') save.click(); if (e.key === 'Escape') shut(); };
+      var pop = h('span', { class: 'inl-box', role: 'dialog', 'aria-label': o.label },
+        h('span', { class: 'inl-head' }, h('span', { class: 'inl-title', text: o.title || o.label }), o.sub ? h('span', { class: 'inl-sub', text: o.sub }) : null),
+        h('span', { class: 'amt' }, h('span', { class: 'unit', text: '$' }), input, o.unit ? h('span', { class: 'unit', text: o.unit }) : null),
+        o.hint ? h('span', { class: 'inl-sub', text: o.hint }) : null,
+        h('span', { class: 'inl-actions' }, back, h('span', { style: 'flex:1' }), h('button', { type: 'button', class: 'btn quiet small', text: 'Cancel', onclick: shut }), save),
+        out);
+      fill(box, [link, pop]);
+      box.className = 'inl open'; link.setAttribute('aria-expanded', 'true');
+      var r = link.getBoundingClientRect();
+      pop.style.top = Math.round(r.bottom + 6) + 'px';
+      pop.style.left = Math.round(Math.max(8, Math.min(r.left - 12, window.innerWidth - 308))) + 'px';
+      // No room below: open upward instead.
+      if (r.bottom + 6 + pop.offsetHeight > window.innerHeight - 8) pop.style.top = Math.round(Math.max(8, r.top - 6 - pop.offsetHeight)) + 'px';
+      away = function (e) { if (!box.contains(e.target)) shut(); };
+      setTimeout(function () { if (away) { document.addEventListener('mousedown', away); window.addEventListener('scroll', shut, true); } }, 0);
+      input.focus(); input.select();
+    };
+    shut();
+    return box;
+  }
+
+  /// Their own workers: what those are budgeted, against what they may
+  /// budget before a hire or raise needs approval. Admins have no allowance.
+  function ownCell(p, D) {
+    var budgeted = p.ownBudgetedUSD || 0;
+    var count = plural(p.workers, 'worker', 'workers');
+    if (p.role === 'Admin') {
+      return h('td', { class: 'pc' }, h('div', { text: p.workers ? count + ' · ' + money(budgeted) + ' budgeted' : 'No workers yet' }),
+        h('div', { class: 'faint pc-sub', text: 'Admin, so no allowance applies' }));
+    }
+    if (!p.slackUserId || p.allowanceUSD == null) return h('td', { class: 'pc' }, h('div', { text: p.workers ? count + ' · ' + money(budgeted) + ' budgeted' : 'No workers' }));
+    if (p.role === 'Member' && !p.workers) return h('td', { class: 'pc' }, h('div', { class: 'muted', text: 'Can’t hire' }));
+    var A = p.allowanceUSD, over = budgeted > A;
+    var pct = A > 0 ? Math.min(100, (budgeted / A) * 100) : (budgeted ? 100 : 0);
+    var own = A !== D.allowanceUSD;
+    var edit = state.viewAs ? null : inlineAmount({
+      label: p.name + '’s allowance: all their workers together', unit: 'a month',
+      title: 'Allowance for their own workers', sub: 'For ' + p.name + ' only. The default is ' + money(D.allowanceUSD) + '.',
+      value: own ? A : null, placeholder: String(D.allowanceUSD), fallback: 'Use the default',
+      save: function (v) { return api('POST', '/api/admin/people/allowance', { slackUserId: p.slackUserId, allowanceUSD: v }); }
+    });
+    return h('td', { class: 'pc' },
+      h('div', { text: p.workers ? count + ' · ' + money(budgeted) + ' budgeted of ' + money(A) : 'No workers yet' }),
+      p.workers ? h('div', { class: 'meter' + (over ? ' high' : ''), style: 'margin-top:6px;max-width:200px' }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })) : null,
+      h('div', { class: over ? 'pc-stop' : 'faint pc-sub' },
+        over ? 'Over: their next hire or raise needs approval' : p.workers ? (own ? 'Their own allowance' : 'Default allowance') : 'May budget ' + money(A) + (own ? ' (their own)' : ''),
+        edit));
+  }
+
   /// What someone has cost workers they don't answer for this month. The
-  /// limit is per worker, so the meter is the worker they're nearest it on.
-  function othersCell(p) {
-    var lim = p.otherLimitUSD, used = p.usedOnOthers || [], most = used[0];
-    var limitText = lim == null ? 'no limit' : money(lim) + ' a worker' + (p.ownOtherLimit ? ' (their own)' : '');
-    if (!most) return h('td', { style: 'min-width:170px' }, h('div', { style: 'font-size:13px', text: money(0) }), h('div', { class: 'faint', style: 'font-size:12px', text: limitText }));
-    var pctO = lim ? Math.min(100, (most.spentUSD / lim) * 100) : 0;
-    return h('td', { style: 'min-width:170px' },
-      h('div', { style: 'font-size:13px', text: money(p.usedOnOthersUSD) + ' on ' + plural(used.length, 'worker', 'workers') + spendSourcesText(sumSources(used), p.usedOnOthersUSD) }),
-      lim ? h('div', { class: 'meter' + (pctO >= 100 ? ' high' : ''), style: 'margin-top:5px', title: most.name + ' ' + money(most.spentUSD) + ' of ' + money(lim) }, h('span', { style: 'width:' + pctO.toFixed(0) + '%' })) : null,
-      h('div', { class: pctO >= 100 ? 'msg need' : 'faint', style: 'font-size:12px;margin-top:3px', text: (lim ? 'Most on ' + most.name + ': ' + money(most.spentUSD) + ' of ' : '') + limitText + (pctO >= 100 ? ', stopped' : '') }));
+  /// limit is per worker, so the meter is the worker they're nearest it on;
+  /// the limit is shown when it's their own or has stopped them.
+  function othersCell(p, D) {
+    var lim = p.otherLimitUSD, used = p.usedOnOthers || [];
+    var most = used.filter(function (u) { return u.limitUSD; }).sort(function (a, b) { return b.spentUSD / b.limitUSD - a.spentUSD / a.limitUSD; })[0];
+    var nodes = [h('div', { text: used.length ? money(p.usedOnOthersUSD) + ' on ' + plural(used.length, 'worker', 'workers') + spendSourcesText(sumSources(used), p.usedOnOthersUSD) : money(0) })];
+    if (most) {
+      var pct = Math.min(100, (most.spentUSD / most.limitUSD) * 100);
+      nodes.push(h('div', { class: 'meter' + (pct >= 100 ? ' high' : ''), style: 'margin-top:6px;max-width:200px', title: most.name + ': ' + money(most.spentUSD) + ' of ' + money(most.limitUSD) }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })));
+    }
+    var editable = p.slackUserId && !state.viewAs;
+    used.forEach(function (u) {
+      if (u.stopped) {
+        nodes.push(h('div', { class: 'pc-stop' }, 'Stopped on ' + u.name + ': ' + money(u.spentUSD) + ' of ' + money(u.limitUSD),
+          editable ? h('button', { type: 'button', class: 'linkish inl-link always', text: 'Raise', onclick: function () { raiseDialog(p, u, D); } }) : null));
+      } else if (u.extraUSD > 0) {
+        nodes.push(h('div', { class: 'faint pc-sub', text: '+' + money(u.extraUSD) + ' extra on ' + u.name + ' this month' }));
+      }
+    });
+    var limText = p.ownOtherLimit ? (lim == null ? 'Their own: no limit' : 'Their own limit: ' + money(lim) + ' a worker') : 'Org limit';
+    var orgText = D.otherLimitUSD == null ? 'no limit' : money(D.otherLimitUSD);
+    // Nothing used and the org's limit: the line says nothing, so it shows
+    // only on the row under the pointer, for its Change link.
+    var quiet = !used.length && !p.ownOtherLimit;
+    var editor = editable ? inlineAmount({
+      label: p.name + '’s limit on each worker that isn’t theirs', unit: 'a month',
+      title: 'Limit on others’ workers', sub: 'For ' + p.name + ' only, on each worker that isn’t theirs. Everyone else: ' + orgText + '.', hint: '0 means no limit.',
+      value: p.ownOtherLimit ? (lim == null ? 0 : lim) : null, placeholder: D.otherLimitUSD == null ? 'No limit' : String(D.otherLimitUSD), fallback: 'Use the org’s',
+      save: function (v) { return api('POST', '/api/admin/people/other-limit', { slackUserId: p.slackUserId, limitUSD: v }); }
+    }) : null;
+    // Nothing used on the org's limit: just $0, with Change beside it on hover,
+    // so the cell lines up with the rest of the row.
+    if (quiet) return h('td', { class: 'pc' }, h('div', { class: 'muted' }, money(0), editor));
+    nodes.push(h('div', { class: 'faint pc-sub' }, h('span', { style: p.ownOtherLimit ? 'color:var(--ink);font-weight:500' : '', text: limText }), editor));
+    return h('td', { class: 'pc' }, nodes);
   }
   function sumSources(rows) {
     var out = {};
@@ -13998,8 +14160,107 @@ export const CONSOLE_JS = String.raw`
     return out;
   }
 
-  function personRows(p, everyone) {
-    var pct = p.allowanceUSD ? Math.min(100, (p.spentUSD / p.allowanceUSD) * 100) : 0;
+  /// Someone stopped on a worker that isn't theirs: extra for this month
+  /// only, their own limit for good, or the org's limit for everyone. And
+  /// the worker's own budget, when it would pause before the extra is used.
+  function raiseDialog(p, u, D) {
+    var scrim = h('div', { class: 'scrim' });
+    var close = function () { scrim.remove(); };
+    scrim.onclick = function (e) { if (e.target === scrim) close(); };
+    scrim.onkeydown = function (e) { if (e.key === 'Escape') close(); };
+    var first = p.name.split(' ')[0];
+    var base = Math.max(0, (u.limitUSD || 0) - (u.extraUSD || 0));
+    var step = Math.max(10, Math.round(base) || 50);
+    var num = function (v, label) { return h('input', { type: 'number', min: '1', step: '10', value: String(v), 'aria-label': label, style: 'width:100px' }); };
+    var extra = num(step, 'Extra on ' + u.name + ' this month');
+    var mine = num(Math.round(base + step), first + '’s new limit on each worker that isn’t theirs');
+    var all = num(Math.round((D.otherLimitUSD || base) + step), 'The org’s new limit on each worker');
+    var pick = 'month';
+    var go_ = h('button', { class: 'btn go' });
+    var left = u.workerBudgetUSD != null ? Math.max(0, u.workerBudgetUSD - (u.workerSpentUSD || 0)) : null;
+    var alsoBudget = h('input', { type: 'checkbox' });
+    var budgetText = h('span');
+    var budgetBox = h('label', { class: 'toggle', hidden: true }, alsoBudget, budgetText);
+    // What the chosen way adds to their room on this worker.
+    var adds = function () {
+      if (pick === 'month') return Number(extra.value) || 0;
+      if (pick === 'mine') return Math.max(0, (Number(mine.value) || 0) - base);
+      return Math.max(0, (Number(all.value) || 0) - base);
+    };
+    var sync = function () {
+      go_.textContent = pick === 'month' ? 'Give ' + money(Number(extra.value) || 0) + ' more' : pick === 'mine' ? 'Save ' + first + '’s limit' : 'Raise it for everyone';
+      var add = adds();
+      var short = left != null && add > left;
+      budgetBox.hidden = !short;
+      if (short) budgetText.textContent = u.name + ' has ' + money(left) + ' of its ' + money(u.workerBudgetUSD) + ' budget left, so it pauses before ' + first + ' uses all of this. Also raise ' + u.name + '’s budget by ' + money(add - left) + '.';
+    };
+    var opt = function (key, title, desc, field) {
+      var r = h('input', { type: 'radio', name: 'raise-how', value: key, checked: key === pick });
+      r.onchange = function () { pick = key; sync(); };
+      return h('label', { class: 'pick-opt' }, r, h('span', { class: 'stack', style: 'gap:4px;flex:1;min-width:0' },
+        h('b', { style: 'font-weight:600', text: title }), h('span', { class: 'faint', style: 'font-size:13px', text: desc }), field));
+    };
+    [extra, mine, all].forEach(function (i) { i.oninput = sync; });
+    var out = h('div', { 'aria-live': 'polite' });
+    go_.onclick = function () {
+      var restore = busy(go_, 'Saving…');
+      var add = adds();
+      var first_ = pick === 'month'
+        ? api('POST', '/api/admin/people/other-extra', { slackUserId: p.slackUserId, workerId: u.workerId, amountUSD: Number(extra.value) })
+        : pick === 'mine'
+          ? api('POST', '/api/admin/people/other-limit', { slackUserId: p.slackUserId, limitUSD: Number(mine.value) })
+          : api('POST', '/api/admin/rules', { patch: { otherPeopleLimitUSD: Number(all.value) } });
+      first_.then(function (x) {
+        if (x.ok === false || budgetBox.hidden || !alsoBudget.checked) return x;
+        return api('POST', '/api/workers/' + encodeURIComponent(u.workerId) + '/update', { patch: { budgetUSDPerMonth: Math.ceil(u.workerBudgetUSD + add - left) } });
+      }).then(function (x) {
+        restore();
+        if (x.ok === false) { fill(out, [msg(x)]); return; }
+        close(); render();
+      }, function (e) { restore(); fill(out, [msg({ ok: false, error: String((e && e.message) || e) })]); });
+    };
+    append(scrim, h('div', { class: 'dialog small', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'raise-title' },
+      h('h2', { id: 'raise-title', text: 'Let ' + first + ' keep using ' + u.name + '?' }),
+      h('p', { class: 'muted', style: 'font-size:13.5px', text: p.name + ' has used ' + money(u.spentUSD) + ' of a ' + money(u.limitUSD) + ' limit on ' + u.name + ' this month. It comes out of ' + u.name + '’s budget' + (left != null ? ', which has ' + money(left) + ' left.' : '.') }),
+      h('div', { class: 'stack', role: 'radiogroup', 'aria-label': 'How', style: 'gap:8px' },
+        opt('month', 'Extra for this month only', 'On ' + u.name + ' alone. It ends on the 1st.', h('span', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint', text: '+ $' }), extra)),
+        opt('mine', 'Raise ' + first + '’s limit for good', 'On every worker that isn’t theirs. Everyone else stays on ' + (D.otherLimitUSD == null ? 'no limit' : money(D.otherLimitUSD)) + '.', h('span', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint', text: '$' }), mine, h('span', { class: 'faint', style: 'font-size:13px', text: 'a month, each worker' }))),
+        opt('all', 'Raise the org’s limit', 'For everyone who doesn’t have their own.', h('span', { class: 'row', style: 'gap:6px;align-items:center' }, h('span', { class: 'faint', text: '$' }), all, h('span', { class: 'faint', style: 'font-size:13px', text: 'a month, each worker' })))),
+      budgetBox, out,
+      h('div', { class: 'row', style: 'justify-content:flex-end' }, h('button', { class: 'btn quiet', text: 'Cancel', onclick: close }), go_)));
+    sync();
+    document.body.appendChild(scrim);
+    setTimeout(function () { extra.focus(); }, 0);
+  }
+
+  /// Everyone a limit has stopped this month, with the quick way through.
+  function stoppedStrip(people, D) {
+    var hits = [];
+    people.forEach(function (p) { (p.usedOnOthers || []).forEach(function (u) { if (u.stopped && p.slackUserId) hits.push({ p: p, u: u }); }); });
+    if (!hits.length || state.viewAs) return null;
+    return h('section', { class: 'stopped-strip', 'aria-labelledby': 'stopped' },
+      h('h2', { id: 'stopped', class: 'section-title', text: hits.length === 1 ? 'Stopped by a limit' : plural(hits.length, 'stop', 'stops') + ' by a limit' }),
+      hits.map(function (s) {
+        var give = Math.max(10, Math.round((s.u.limitUSD || 0) - (s.u.extraUSD || 0)) || 50);
+        var out = h('span', { 'aria-live': 'polite' });
+        var quick = h('button', { class: 'btn go small', text: 'Give ' + money(give) + ' more this month' });
+        quick.onclick = function () {
+          var restore = busy(quick, 'Giving…');
+          api('POST', '/api/admin/people/other-extra', { slackUserId: s.p.slackUserId, workerId: s.u.workerId, amountUSD: give }).then(function (x) {
+            restore();
+            if (x.ok === false) { fill(out, [msg(x)]); return; }
+            render();
+          });
+        };
+        return h('div', { class: 'stop-row' }, icon('alert', 18),
+          h('div', { style: 'flex:1 1 320px;min-width:0' },
+            h('div', { style: 'font-weight:600', text: s.p.name + ' is stopped on ' + s.u.name }),
+            h('div', { style: 'font-size:13px', text: money(s.u.spentUSD) + ' used of the ' + money(s.u.limitUSD) + ' limit on a worker that isn’t theirs. ' + s.u.name + ' turns down their asks until the 1st.' })),
+          h('div', { class: 'row', style: 'gap:8px' }, quick, h('button', { class: 'btn small', text: 'More choices', onclick: function () { raiseDialog(s.p, s.u, D); } })), out);
+      }));
+  }
+
+  function personRows(p, everyone, D) {
     var manage = h('tr', { class: 'manage', hidden: true });
     var role = p.slackUserId ? roleSelect(ROLE_OF[p.role] || 'member', 'What ' + p.name + ' can do') : h('span', { class: 'role-static', title: ROLE_HELP[ROLE_OF[p.role]] || '', text: p.role });
     var out = h('div');
@@ -14011,26 +14272,9 @@ export const CONSOLE_JS = String.raw`
         });
       };
     }
-    var allowance = h('input', { type: 'number', min: '0', step: '10', value: p.allowanceUSD != null ? String(p.allowanceUSD) : '', 'aria-label': 'Monthly allowance for ' + p.name, style: 'width:110px' });
-    var saveAllowance = h('button', { class: 'btn small', text: 'Save allowance', onclick: function () {
-      api('POST', '/api/admin/people/role', { slackUserId: p.slackUserId, role: role.value, allowanceUSD: Number(allowance.value) }).then(function (x) {
-        out.textContent = ''; out.appendChild(msg(x, 'Allowance saved.'));
-      });
-    } });
-    // Their own limit on each worker that isn't theirs. Empty: the org's.
-    var otherLimit = h('input', { type: 'number', min: '0', step: '10', value: p.ownOtherLimit ? String(p.otherLimitUSD == null ? 0 : p.otherLimitUSD) : '', placeholder: 'Org’s', 'aria-label': 'Limit on each worker that isn’t ' + p.name + '’s', style: 'width:110px' });
-    var saveOtherLimit = h('button', { class: 'btn small', text: 'Save limit', onclick: function () {
-      var v = otherLimit.value.trim();
-      api('POST', '/api/admin/people/other-limit', { slackUserId: p.slackUserId, limitUSD: v === '' ? null : Number(v) }).then(function (x) {
-        out.textContent = ''; out.appendChild(msg(x, v === '' ? p.name + ' is back on the org’s limit.' : Number(v) === 0 ? p.name + ' has no limit on others’ workers.' : 'Limit saved: ' + money(Number(v)) + ' a month on each worker that isn’t theirs.'));
-      });
-    } });
     var usedOthers = (p.usedOnOthers || []).map(function (u) { return u.name + ' ' + money(u.spentUSD) + spendSourcesText(u.bySource, u.spentUSD); });
-    append(manage, h('td', { colspan: '7' }, h('div', { class: 'stack' },
-      p.slackUserId ? h('div', { class: 'row' }, h('span', { class: 'faint', text: 'Monthly allowance (USD)' }), allowance, saveAllowance) : null,
-      p.slackUserId ? h('div', { class: 'stack', style: 'gap:6px' },
-        h('div', { class: 'row' }, h('span', { class: 'faint', text: 'Limit on each worker that isn’t theirs (USD a month; empty for the org’s, 0 for none)' }), otherLimit, saveOtherLimit),
-        usedOthers.length ? h('span', { class: 'faint', style: 'font-size:13px', text: 'This month: ' + usedOthers.join(' · ') }) : null) : null,
+    append(manage, h('td', { colspan: '5' }, h('div', { class: 'stack' },
+      usedOthers.length ? h('span', { class: 'faint', style: 'font-size:13px', text: 'On others’ workers this month: ' + usedOthers.join(' · ') }) : null,
       h('div', { class: 'stack', style: 'gap:6px' }, h('span', { class: 'faint', text: 'Signed in on' }),
         p.devices.length ? h('ul', { class: 'devices' }, p.devices.map(function (d) {
           var li = h('li', null, h('span', { text: d.where }), h('span', { class: 'faint', text: d.lastUsedAt ? 'used ' + ago(d.lastUsedAt) : 'not used yet' }),
@@ -14046,16 +14290,14 @@ export const CONSOLE_JS = String.raw`
       p.slackUserId && p.slackUserId !== state.me.slackUserId ? offboardBox(p, everyone, out) : null,
       out)));
     var where = p.devices.length ? p.devices.map(function (d) { return d.where.replace(/^overcli app: /, 'App: '); }).slice(0, 2).join(', ') + (p.devices.length > 2 ? ' +' + (p.devices.length - 2) : '') : 'Slack only';
-    var row = h('tr', null,
+    var stopped = (p.usedOnOthers || []).some(function (u) { return u.stopped; });
+    var row = h('tr', stopped ? { class: 'row-stopped' } : null,
       h('td', null, h('div', { class: 'person-cell' }, avatar(p.slackUserId || '', p.name, 's'),
-        h('div', null, h('div', { style: 'font-weight:600', text: p.name }), h('div', { class: 'faint', text: p.slackUserId || 'No Slack account' }),
+        h('div', { style: 'min-width:0' }, h('div', { style: 'font-weight:600', text: p.name }), h('div', { class: 'faint', style: 'font-size:12.5px', text: (p.slackUserId || 'No Slack account') + ' · ' + where }),
           p.asked ? h('div', { class: 'faint', style: 'font-size:12.5px', text: 'Asked ' + plural(p.asked, 'time', 'times') + ': ' + p.askedOf.slice(0, 3).join(', ') + (p.askedOf.length > 3 ? ' +' + (p.askedOf.length - 3) : '') + (p.lastSeen ? ' · ' + ago(p.lastSeen) : '') }) : null))),
       h('td', null, role),
-      h('td', { text: String(p.workers) }),
-      h('td', { style: 'min-width:160px' }, h('div', { style: 'font-size:13px', text: money(p.spentUSD) + (p.allowanceUSD ? ' of ' + money(p.allowanceUSD) : ' · no limit') }),
-        p.allowanceUSD ? h('div', { class: 'meter' + (pct >= 85 ? ' high' : ''), style: 'margin-top:5px' }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })) : null),
-      othersCell(p),
-      h('td', { class: 'muted', style: 'font-size:13px', text: where }),
+      ownCell(p, D),
+      othersCell(p, D),
       h('td', { style: 'text-align:right;white-space:nowrap' },
         p.slackUserId && p.slackUserId !== state.me.slackUserId ? h('button', { class: 'btn small quiet', text: 'View as', title: 'See the console as ' + p.name + ' does, read only', onclick: function () { viewAs({ id: p.slackUserId, name: p.name }); } }) : null,
         ' ', h('button', { class: 'btn small', text: 'Manage', onclick: function () { manage.hidden = !manage.hidden; } })));
@@ -14593,7 +14835,6 @@ export const CONSOLE_JS = String.raw`
       var hirers = peoplePicker(people, R.hirers === '*' ? [] : R.hirers, 'Who may hire');
       var syncHirers = function () { hirers.node.style.display = everyone.checked ? 'none' : ''; };
       everyone.onchange = syncHirers; syncHirers();
-      var allowance = h('input', { type: 'number', min: '0', step: '1', value: String(R.budgetAllowanceUSD) });
       var approvers = peoplePicker(people, R.approvers, 'Who approves hires over an allowance');
       var visAdmin = h('input', { type: 'checkbox', checked: R.orgVisibilityNeedsAdmin });
       var tuneWatch = h('input', { type: 'checkbox', checked: R.tuningWatch !== false });
@@ -14620,22 +14861,46 @@ export const CONSOLE_JS = String.raw`
           return { hirers: everyone.checked ? '*' : hirers.value(), approvers: approvers.value(), orgVisibilityNeedsAdmin: visAdmin.checked, tuningWatch: tuneWatch.checked, webFetch: webMode.value, webNeedsApproval: null, ownDomains: list(ownSites.value), allowedMcpServers: cleared.value() };
         });
 
-      // Spending.
+      // Spending, from the top down: the org's cap, what each person gets
+      // unless People says otherwise, then each worker (budgetsByManager).
       var cap = h('input', { type: 'number', min: '1', step: '1', value: R.orgBudgetUSD == null ? '' : String(R.orgBudgetUSD), placeholder: 'No cap' });
       var alertAt = h('input', { type: 'number', min: '0', max: '100', step: '5', value: String(R.alertAtPercent) });
+      // An amount with its $ and unit on one line, sized to the number.
+      var amt = function (pre, input, unit) {
+        return h('span', { class: 'amt' }, pre ? h('span', { class: 'unit', text: pre }) : null, input, unit ? h('span', { class: 'unit', text: unit }) : null);
+      };
+      var amtField = function (label, pre, input, unit) { return h('div', { class: 'amt-field' }, h('span', { class: 'label', text: label }), amt(pre, input, unit)); };
+      var capStatus = h('div', { class: 'cap-status' });
+      api('GET', '/api/spend?all=1').then(function (s) {
+        if (!s || s.ok === false) return;
+        var pct = s.budgetUSD ? Math.min(100, (s.spentUSD / s.budgetUSD) * 100) : 0;
+        fill(capStatus, [
+          h('div', { class: 'spread', style: 'font-size:13.5px' }, h('span', null, h('b', { style: 'font-weight:600', text: money(s.spentUSD) }), ' spent this month' + (s.budgetUSD ? ' of ' + money(s.budgetUSD) : ', with no cap')),
+            s.budgetUSD ? h('span', { class: 'faint', text: pct.toFixed(0) + '%' }) : null),
+          s.budgetUSD ? h('div', { class: 'meter' + (pct >= (R.alertAtPercent || 101) ? ' high' : '') }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })) : null]);
+      }, function () {});
+      var spendCap = ruleSection('1. The org’s monthly cap', 'What every worker together may cost in a month, and when people are warned they’re getting close to any limit or budget.',
+        h('div', { class: 'stack', style: 'gap:18px' }, capStatus,
+          h('div', { class: 'amt-row' }, amtField('Cap', '$', cap, 'a month · empty for none'), amtField('Warn people at', '', alertAt, '% of a limit or budget · 0 for never'))),
+        function () { return { orgBudgetUSD: numOrNull(cap), alertAtPercent: Number(alertAt.value || 0) }; });
       // 0 is saved as none, and shown empty; never set means the $100 default.
-      var otherLimit = h('input', { type: 'number', min: '0', step: '1', value: R.otherPeopleLimitUSD === 0 ? '' : String(R.otherPeopleLimitUSD == null ? 100 : R.otherPeopleLimitUSD), placeholder: 'No limit' });
-      // How Reports value a pull request: a multiple of the agent time, with a floor.
-      var prMult = h('input', { type: 'number', min: '1', max: '50', step: '0.5', value: String(R.prSavedMultiplier) });
-      var prMin = h('input', { type: 'number', min: '0.25', max: '24', step: '0.25', value: String(R.prSavedMinHours) });
-      var spending = ruleSection('Spending', 'A cap on what every worker together may cost in a month, and when to warn people they are getting close.',
-        h('div', { class: 'stack', style: 'gap:14px' },
-          h('div', { class: 'grid2' }, h('label', { class: 'field' }, 'Org-wide budget (USD a month)', cap), h('label', { class: 'field' }, 'Warn at (% of a budget; 0 for never)', alertAt)),
-          h('div', { class: 'grid2' }, h('label', { class: 'field' }, 'Limit per person on a worker that isn’t theirs (USD a month; empty for no limit)', otherLimit),
-            h('label', { class: 'field' }, 'Default allowance: what one person’s workers may be budgeted before a hire or raise needs approval (USD a month)', allowance)),
-          h('div', { class: 'grid2' }, h('label', { class: 'field' }, 'Time saved by a pull request (× its agent time)', prMult), h('label', { class: 'field' }, 'At least (hours per pull request)', prMin)),
-          h('p', { class: 'faint', style: 'font-size:13px', text: 'Reports estimate a person’s time saved at 1.5× agent time. A run that opened a pull request counts at the multiple above instead, and never less than the hours. Opened, not merged: a declined one still counts.' })),
-        function () { return { orgBudgetUSD: numOrNull(cap), alertAtPercent: Number(alertAt.value || 0), otherPeopleLimitUSD: Number(otherLimit.value || 0), budgetAllowanceUSD: Number(allowance.value || 0), prSavedMultiplier: Number(prMult.value) || null, prSavedMinHours: Number(prMin.value) || null }; });
+      var otherLimit = h('input', { type: 'number', min: '0', step: '1', value: R.otherPeopleLimitUSD === 0 ? '' : String(R.otherPeopleLimitUSD == null ? 100 : R.otherPeopleLimitUSD), placeholder: 'No limit', 'aria-label': 'Default limit on each worker that isn’t theirs' });
+      var spendAllowance = h('input', { type: 'number', min: '0', step: '1', value: String(R.budgetAllowanceUSD), 'aria-label': 'Default allowance' });
+      var ownLimits = people.filter(function (p) { return p.ownOtherLimit; }).length;
+      var stoppedNow = people.filter(function (p) { return (p.usedOnOthers || []).some(function (u) { return u.stopped; }); }).length;
+      var toPeople = h('button', { type: 'button', class: 'linkish inl-link', text: 'See them on People', onclick: function () { go('people'); } });
+      var defCard = function (title, input, unit, example, foot) {
+        return h('div', { class: 'def-card' }, h('span', { class: 'label', text: title }),
+          amt('$', input, unit),
+          h('p', { class: 'faint', style: 'margin:0;font-size:13px;line-height:1.5', text: example }), foot);
+      };
+      var spendPeople = ruleSection('2. What each person gets by default', 'Change either one for a single person on People. Admins have no allowance.',
+        h('div', { class: 'def-cards' },
+          defCard('For their own workers', spendAllowance, 'a month, all their workers together', 'Someone can hire workers whose budgets add up to this much. A hire or raise past it waits for an approver.', null),
+          defCard('On workers that aren’t theirs', otherLimit, 'a month, on each worker',
+            'Asking a worker someone else manages spends that worker’s budget. Past this in a month, the worker turns that person down until the 1st. Empty: no limit.',
+            ownLimits || stoppedNow ? h('span', { style: 'font-size:13px' }, [ownLimits ? plural(ownLimits, 'person has', 'people have') + ' their own' : '', stoppedNow ? plural(stoppedNow, 'person', 'people') + ' stopped now' : ''].filter(Boolean).join(' · ') + ' · ', toPeople) : null)),
+        function () { return { otherPeopleLimitUSD: Number(otherLimit.value || 0), budgetAllowanceUSD: Number(spendAllowance.value || 0) }; });
 
       // Records.
       var keep = h('input', { type: 'number', min: '7', step: '1', value: R.retentionDays == null ? '' : String(R.retentionDays), placeholder: 'Forever' });
@@ -15139,17 +15404,18 @@ export const CONSOLE_JS = String.raw`
         });
 
       var signin = ssoSection(R)[0], servers = fleetSection(R)[0];
-      var parts = { general: identity, hiring: hiring, spending: spending, teams: teams, roles: roles, records: records, capacity: capacity, signin: signin, servers: servers, redaction: redaction, models: models, permissions: permissions };
+      var parts = { general: identity, hiring: hiring, spending: spendCap, teams: teams, roles: roles, records: records, capacity: capacity, signin: signin, servers: servers, redaction: redaction, models: models, permissions: permissions };
       // Models is two sections, each keeping its own title.
+      if (only === 'spending') return [head('Spending', 'Three things, from the top down: what the whole org may spend, what each person gets unless you say otherwise, and what each worker may spend.'), spendCap, spendPeople, budgetsByManager()];
       if (only === 'models') return [head('Models', 'Which model each tier means, the most a worker that doesn’t write code may run, and the id each model goes by on Bedrock or Vertex.'), tiers, models];
       if (typeof only === 'string' && parts[only]) {
         var sec = parts[only];
         [].slice.call(sec.children, 0, sec._sub ? 2 : 1).forEach(function (el) { el.remove(); });
         // Under the spending rules, who has what: every manager and their workers.
-        return [head(sec._title, sec._sub)].concat(only === 'teams' ? [rosterPanel(people, R.teams)] : []).concat([sec]).concat(only === 'spending' ? [budgetsByManager()] : []);
+        return [head(sec._title, sec._sub)].concat(only === 'teams' ? [rosterPanel(people, R.teams)] : []).concat([sec]);
       }
       return [head('Rules', 'What people may do with the workers. Changes apply at once, and each is written to the decision log.', null),
-        identity, hiring, spending, capacity, teams, roles, records, permissions, redaction, tiers, models, signin, servers];
+        identity, hiring, spendCap, spendPeople, capacity, teams, roles, records, permissions, redaction, tiers, models, signin, servers];
     });
   }
 
@@ -16587,11 +16853,16 @@ export const CONSOLE_JS = String.raw`
   function reportCsv(rows) {
     var cols = ['Worker', 'Jobs finished', 'Jobs failed', 'Success %', 'Pull requests', 'Shifts', 'Quiet shifts', 'Failed shifts', 'Agent minutes', 'Tokens', 'Spend USD', 'Spend per job USD', 'Spend per pull request USD'];
     return [cols].concat(rows.map(function (r) {
-      var pj = perJob(r), prs = r.pullRequests || 0;
+      var pj = perJob(r), prs = r.pullRequests || 0, pp = perPr(r);
       var sr = successRate(r);
-      return [r.name, r.itemsDone, r.itemsFailed, sr == null ? '' : Math.round(sr * 100), prs, r.shifts, r.quietShifts, r.failedShifts, Math.round(r.workedMs / 60000), r.inputTokens + r.outputTokens, r.costUSD.toFixed(2), pj == null ? '' : pj.toFixed(2), prs ? (r.costUSD / prs).toFixed(2) : ''];
+      return [r.name, r.itemsDone, r.itemsFailed, sr == null ? '' : Math.round(sr * 100), prs, r.shifts, r.quietShifts, r.failedShifts, Math.round(r.workedMs / 60000), r.inputTokens + r.outputTokens, r.costUSD.toFixed(2), pj == null ? '' : pj.toFixed(2), pp == null ? '' : pp.toFixed(2)];
     })).map(function (row) { return row.map(csvCell).join(','); }).join('\n');
   }
+
+  /// What a pull request cost: the runs that opened them over how many they
+  /// opened, not all the spend (a worker mostly doing other jobs would charge
+  /// all of it to its few PRs). Null when it opened none.
+  function perPr(r) { return r.pullRequests ? (r.prCostUSD || 0) / r.pullRequests : null; }
 
   /// Of the jobs that ended, the share that finished; null when none ended.
   function successRate(r) { var n = r.itemsDone + (r.itemsFailed || 0); return n ? r.itemsDone / n : null; }
@@ -16637,11 +16908,43 @@ export const CONSOLE_JS = String.raw`
     }).filter(function (c) { return c.to !== c.from; });
   }
 
+  /// How Reports value a pull request, for an admin: a multiple of the
+  /// agent time, with a floor. Read when opened.
+  function savedSettings() {
+    var body = h('div', { class: 'stack', style: 'gap:10px;margin-top:10px' }, thinking('Reading…'));
+    var box = h('details', { class: 'rp-saved-how' }, h('summary', { class: 'linkish inl-link', style: 'cursor:pointer', text: 'Change how time saved is counted' }), body);
+    var loaded = false;
+    box.addEventListener('toggle', function () {
+      if (!box.open || loaded) return;
+      loaded = true;
+      api('GET', '/api/admin/rules').then(function (res) {
+        if (res.ok === false) { fill(body, [msg(res)]); return; }
+        var R = res.rules;
+        var mult = h('input', { type: 'number', min: '1', max: '50', step: '0.5', value: String(R.prSavedMultiplier) });
+        var min = h('input', { type: 'number', min: '0.25', max: '24', step: '0.25', value: String(R.prSavedMinHours) });
+        var out = h('span', { 'aria-live': 'polite' });
+        var save = h('button', { class: 'btn go small', text: 'Save', onclick: function () {
+          var restore = busy(save, 'Saving…');
+          api('POST', '/api/admin/rules', { patch: { prSavedMultiplier: Number(mult.value) || null, prSavedMinHours: Number(min.value) || null } }).then(function (x) {
+            restore();
+            if (x.ok === false) { fill(out, [msg(x)]); return; }
+            render();
+          });
+        } });
+        fill(body, [
+          h('p', { class: 'faint', style: 'margin:0;font-size:13px', text: 'A person’s time saved is 1.5× agent time. A run that opened a pull request counts at the multiple below instead, and never less than the hours. Opened, not merged: a declined one still counts.' }),
+          h('div', { class: 'grid2' }, h('label', { class: 'field' }, 'Time saved by a pull request (× its agent time)', mult), h('label', { class: 'field' }, 'At least (hours per pull request)', min)),
+          h('div', { class: 'row' }, save, out)]);
+      });
+    });
+    return box;
+  }
+
   /// The org's budgets for an admin: each manager's allowance against what
   /// they've committed, and each worker's budget, editable where they stand.
   /// Who used the money is on Reports.
   function budgetsByManager() {
-    var box = h('section', { class: 'panel pad stack' }, h('h2', { class: 'section-title', text: 'Budgets by manager' }), thinking('Adding it up…'));
+    var box = h('section', { class: 'panel pad stack' }, h('h2', { class: 'section-title', text: '3. What each worker may spend' }), thinking('Adding it up…'));
     var saving = function (input, note, send) {
       input.onchange = function () {
         note.className = 'faint'; note.textContent = 'Saving…';
@@ -16656,7 +16959,7 @@ export const CONSOLE_JS = String.raw`
     };
     var draw = function () {
       return api('GET', '/api/spend?all=1').then(function (s) {
-        if (s.ok === false) { fill(box, [h('h2', { class: 'section-title', text: 'Budgets by manager' }), msg(s)]); return; }
+        if (s.ok === false) { fill(box, [h('h2', { class: 'section-title', text: '3. What each worker may spend' }), msg(s)]); return; }
         var byId = {};
         s.workers.forEach(function (w) { byId[w.id] = w; });
         var over = s.budgetUSD && s.capsUSD > s.budgetUSD;
@@ -16689,12 +16992,14 @@ export const CONSOLE_JS = String.raw`
         } }) : null;
         var bulk = s.workers.length ? h('div', { class: 'row', style: 'gap:10px;align-items:center' }, toFit, h('span', { class: 'faint', style: 'font-size:13px' }, 'Every worker’s budget by'), percent, h('span', { class: 'faint', style: 'font-size:13px' }, '%'), byPercent, bulkOut) : null;
         var rows = (s.managers || []).map(function (m) {
-          var note = h('span', { 'aria-live': 'polite', style: 'font-size:13px' });
-          var allow = null;
-          if (!m.exempt) {
-            allow = amount(m.ownAllowance ? m.allowanceUSD : null, 'Allowance for ' + m.name, money(m.allowanceUSD) + ' (default)');
-            saving(allow, note, function (v) { return api('POST', '/api/admin/people/allowance', { slackUserId: m.slackUserId, allowanceUSD: v === '' ? null : Number(v) }); });
-          }
+          var allow = m.exempt ? null : h('span', { class: 'faint', style: 'font-size:13px' },
+            'Allowance ' + money(m.allowanceUSD) + (m.ownAllowance ? ' (their own)' : ' (the default)'),
+            inlineAmount({
+              label: m.name + '’s allowance: all their workers together', unit: 'a month',
+              title: 'Allowance for their own workers', sub: 'For ' + m.name + ' only. A hire or raise past it waits for an approver.',
+              value: m.ownAllowance ? m.allowanceUSD : null, placeholder: 'Default', fallback: 'Use the default',
+              save: function (v) { return api('POST', '/api/admin/people/allowance', { slackUserId: m.slackUserId, allowanceUSD: v }); }
+            }));
           var workers = m.workerIds.map(function (id) { return byId[id]; }).filter(Boolean).map(function (w) {
             var wNote = h('span', { 'aria-live': 'polite', style: 'font-size:13px' });
             var cap = amount(w.capUSD, 'Monthly budget for ' + w.name);
@@ -16703,24 +17008,27 @@ export const CONSOLE_JS = String.raw`
               return api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { budgetUSDPerMonth: Number(v) } });
             });
             var hot = w.paceUSD != null && w.capUSD > 0 && w.paceUSD > w.capUSD;
-            return h('div', { class: 'row', style: 'gap:10px;padding:6px 0 6px 18px;align-items:center' },
-              avatar(w.id, w.name, 's'),
-              h('button', { class: 'linkish', style: 'min-width:120px;text-align:left', text: w.name, onclick: function () { go('worker', { workerId: w.id, workerTab: 'settings' }); } }),
-              h('span', { class: 'faint', style: 'font-size:13px' }, 'Budget $'), cap,
-              h('span', { class: 'faint', style: 'font-size:13px', text: money(w.spentUSD) + ' spent' + (w.paceUSD != null ? ' · on pace for ' + money(w.paceUSD) : '') + (hot ? ', over its budget' : '') + (w.enabled ? '' : ' · paused') }),
-              wNote);
+            var pct = w.capUSD > 0 ? Math.min(100, (w.spentUSD / w.capUSD) * 100) : 0;
+            return h('div', { class: 'wb-row' },
+              h('div', { class: 'wb-name' }, avatar(w.id, w.name, 's'),
+                h('button', { class: 'linkish', style: 'font-size:13.5px;color:var(--ink)', text: w.name, onclick: function () { go('worker', { workerId: w.id, workerTab: 'settings' }); } })),
+              h('span', { class: 'amt' }, h('span', { class: 'unit', text: '$' }), cap),
+              h('div', { class: 'wb-use' },
+                h('div', { class: 'meter' + (hot || pct >= 100 ? ' high' : '') }, h('span', { style: 'width:' + pct.toFixed(0) + '%' })),
+                h('span', { class: hot ? 'pc-stop' : 'faint', style: 'font-size:12.5px;margin:0', text: money(w.spentUSD) + ' spent' + (w.paceUSD != null && w.spentUSD > 0 ? ' · on pace for ' + money(w.paceUSD) : '') + (hot ? ', over budget' : '') + (w.enabled ? '' : ' · paused') }),
+                wNote));
           });
           return h('details', { open: true, style: 'border-top:1px solid var(--line);padding:10px 0' },
             h('summary', { style: 'cursor:pointer' }, h('b', { text: m.name }),
               h('span', { class: 'faint', style: 'margin-left:10px;font-size:13px', text: plural(m.workerIds.length, 'worker', 'workers') + ' · budgets ' + money(m.capsUSD) + ' · spent ' + money(m.spentUSD) + (m.paceUSD != null ? ' · on pace for ' + money(m.paceUSD) : '') })),
             h('div', { class: 'stack', style: 'gap:6px;margin-top:8px' },
-              allow ? h('div', { class: 'row', style: 'gap:10px;align-items:center;padding-left:18px' }, h('span', { class: 'faint', style: 'font-size:13px' }, 'Allowance $'), allow, h('span', { class: 'faint', style: 'font-size:13px', text: 'Empty uses the default.' }), note)
+              allow ? h('div', { class: 'pc', style: 'padding-left:18px;min-width:0' }, allow)
                 : h('p', { class: 'faint', style: 'margin:0;padding-left:18px;font-size:13px', text: m.slackUserId ? 'An admin, so no allowance applies.' : 'Not linked to Slack, so no allowance applies and they can’t be reached there. Give these workers a manager on Slack.' }),
               m.over ? h('p', { class: 'msg need', style: 'margin:0 0 0 18px', text: 'Budgets are ' + money(m.capsUSD - m.allowanceUSD) + ' over their ' + money(m.allowanceUSD) + ' allowance. What’s running keeps running, but their next hire or raise needs approval.' }) : null,
               workers));
         });
-        fill(box, [h('h2', { class: 'section-title', text: 'Budgets by manager' }),
-          h('p', { class: 'hint', style: 'font-size:13px', text: 'What each manager may commit, and what each worker may spend a month. Who used the money is on Reports, under Spend.' }),
+        fill(box, [h('h2', { class: 'section-title', text: '3. What each worker may spend' }),
+          h('p', { class: 'hint', style: 'font-size:13px', text: 'A worker pauses at its budget. Grouped by who manages it, with each manager’s allowance. Who used the money is on Reports, under Spend.' }),
           h('p', { style: 'margin:0', text: 'Worker budgets add up to ' + money(s.capsUSD) + (s.budgetUSD ? ', against an org budget of ' + money(s.budgetUSD) : '') + '. ' + money(s.spentUSD) + ' spent this month.' }),
           over ? h('p', { class: 'msg need', style: 'margin:0', text: 'That’s ' + money(s.capsUSD - s.budgetUSD) + ' more than the org budget.' }) : null,
           bulk,
@@ -17118,7 +17426,7 @@ export const CONSOLE_JS = String.raw`
         perJob: function (x) { var p = perJob(x); return p == null ? -1 : p; },
         done: function (x) { return x.itemsDone; },
         prs: function (x) { return x.pullRequests || 0; },
-        perPr: function (x) { return x.pullRequests ? x.costUSD / x.pullRequests : -1; },
+        perPr: function (x) { var p = perPr(x); return p == null ? -1 : p; },
         success: function (x) { var s = successRate(x); return s == null ? -1 : s; },
         shifts: function (x) { return x.shifts; },
         time: function (x) { return x.workedMs; },
@@ -17138,7 +17446,7 @@ export const CONSOLE_JS = String.raw`
       var savedMin = sv ? sv.ms / 60000 : (t.workedMs / 60000) * multiplier;
       var priorMin = prior ? prior.savedMs / 60000 : null;
       var savedHow = 'Estimated at ' + multiplier + '× measured agent time: one active agent hour stands in for about ' + multiplier + ' hours of a person’s.' +
-        (sv && sv.prRuns ? ' The ' + plural(sv.prRuns, 'run', 'runs') + ' that opened a pull request count at ' + sv.prMultiplier + '×, and at least ' + plural(sv.prMinHours, 'hour', 'hours') + ' each (Setup → Spending).' : '');
+        (sv && sv.prRuns ? ' The ' + plural(sv.prRuns, 'run', 'runs') + ' that opened a pull request count at ' + sv.prMultiplier + '×, and at least ' + plural(sv.prMinHours, 'hour', 'hours') + ' each.' : '');
       var daily = rep.daily || [];
       var span = days && daily.length ? shortDay(daily[0].day) + ' – ' + shortDay(daily[daily.length - 1].day) : 'All time';
       var exportBtn = h('button', { class: 'btn small', onclick: function () {
@@ -17161,6 +17469,7 @@ export const CONSOLE_JS = String.raw`
           h('div', { class: 'rp-eyebrow', text: 'Estimated time saved · ' + span }),
           h('div', { class: 'rp-hero-row' }, h('span', { class: 'rp-hero-n', text: savedMin >= 1 ? savedShort(savedMin) : 'None yet' }), savedDelta),
           h('p', { class: 'rp-hero-note', text: (savedMin >= 1 ? savedPlain(savedMin) + ', for ' + cents(t.costUSD) + '. ' : '') + savedHow }),
+          state.me.admin && !state.viewAs ? savedSettings() : null,
           // What the window held, in a line: the counts the charts don't draw.
           h('p', { class: 'rp-facts', text: [
             plural(t.itemsDone, 'finished job', 'finished jobs'),
@@ -17170,7 +17479,7 @@ export const CONSOLE_JS = String.raw`
             t.skippedShifts ? plural(t.skippedShifts, 'shift', 'shifts') + ' that never ran' : null].filter(Boolean).join(' · ') })),
         h('div', { class: 'rp-hero-side' },
           kv('Spend per hour saved', savedMin >= 1 ? cents(t.costUSD / (savedMin / 60)) : '—'),
-          t.pullRequests ? kv('Spend per pull request', cents(t.costUSD / t.pullRequests)) : null,
+          t.pullRequests ? kv('Spend per pull request', cents(perPr(t))) : null,
           kv('Spend per finished job', t.itemsDone ? cents(t.costUSD / t.itemsDone) : '—'),
           kv('Spend per agent hour', t.workedMs ? cents(t.costUSD / (t.workedMs / 3600000)) : '—')));
 
@@ -17207,7 +17516,7 @@ export const CONSOLE_JS = String.raw`
             h('td', { class: 'r', text: tokens(x.inputTokens + x.outputTokens) }),
             h('td', { class: 'r', text: cents(x.costUSD) }),
             h('td', { class: 'r' + (pj != null && pj > dear ? ' dear' : ''), title: pj != null && pj > dear ? 'More than twice the roster’s median cost per job' : null, text: pj == null ? '—' : cents(pj) }),
-            h('td', { class: 'r' + (x.pullRequests ? '' : ' muted'), text: x.pullRequests ? cents(x.costUSD / x.pullRequests) : '—' }),
+            h('td', { class: 'r' + (x.pullRequests ? '' : ' muted'), text: x.pullRequests ? cents(perPr(x)) : '—' }),
             h('td', { class: 'r muted', text: x.lastShiftAt ? ago(x.lastShiftAt) : '—' }));
         }));
       };
@@ -17225,7 +17534,7 @@ export const CONSOLE_JS = String.raw`
             h('tfoot', null, h('tr', null,
               h('td', { text: 'All workers' }), trendDays > 1 ? h('td') : null, h('td', { class: 'r', text: String(t.itemsDone) }), h('td', { class: 'r', text: tsr == null ? '—' : Math.round(tsr * 100) + '%' }), h('td', { class: 'r', text: t.pullRequests ? String(t.pullRequests) : '—' }), h('td', { class: 'r', text: String(t.shifts) }),
               h('td', { class: 'r', text: workedTime(t.workedMs) }), h('td', { class: 'r', text: tokens(t.inputTokens + t.outputTokens) }), h('td', { class: 'r', text: cents(t.costUSD) }),
-              h('td', { class: 'r', text: t.itemsDone ? cents(t.costUSD / t.itemsDone) : '—' }), h('td', { class: 'r', text: t.pullRequests ? cents(t.costUSD / t.pullRequests) : '—' }), h('td')))))),
+              h('td', { class: 'r', text: t.itemsDone ? cents(t.costUSD / t.itemsDone) : '—' }), h('td', { class: 'r', text: t.pullRequests ? cents(perPr(t)) : '—' }), h('td')))))),
         h('p', { class: 'faint', text: 'Spend is each run’s model cost as its backend reports it; backends that don’t report a price count as $0. A worker’s own planning, desk and team turns count from when this version was installed. Only workers you can see are counted.' + (prior ? ' “vs prior” compares with the ' + plural(days, 'day', 'days') + ' before.' : '') })];
     });
   }
@@ -18702,7 +19011,7 @@ export const CONSOLE_JS = String.raw`
       ['roles', 'Role catalog', 'Approved jobs on the Hire page. Hiring one skips the interview, and its tools need no approver.'],
       ['tuning', 'Tuning', 'What keeps going wrong across every worker, and the fix for each: tools their runs are refused, and steps that stop for an OK every time.'],
       ['handbook', 'Handbook', 'What every worker reads after its job: names, project keys, who owns what, house style.'],
-      ['spending', 'Spending', 'A cap on what every worker together may cost in a month, and when to warn people they are getting close.'],
+      ['spending', 'Spending', 'From the top down: what the whole org may spend, what each person gets unless you say otherwise, and what each worker may spend.'],
       ['capacity', 'Capacity', 'Whether this server is the right size, and how many questions and code runs every worker together may have going at once.'],
       ['permissions', 'Permissions', 'What workers may do on this server without asking: read only, edit files, run listed commands, or everything.'],
       ['redaction', 'Data protection', 'Who may see each repo’s code, ground rules for every worker, what reaches Slack, and secrets and customer data workers must not repeat or keep.'],

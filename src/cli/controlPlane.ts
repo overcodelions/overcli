@@ -245,6 +245,7 @@ function accessRoutes(org: OrgService, access: AccessService, slackPeople?: () =
     },
     { method: 'POST', path: /^\/api\/admin\/people\/role$/, handle: (c, b) => access.setRole(c, str(b.slackUserId), role(b.role), money(b.allowanceUSD)) },
     { method: 'POST', path: /^\/api\/admin\/people\/allowance$/, handle: (c, b) => access.setAllowance(c, str(b.slackUserId), typeof b.allowanceUSD === 'number' ? b.allowanceUSD : null) },
+    { method: 'POST', path: /^\/api\/admin\/people\/other-extra$/, handle: (c, b) => access.giveOtherPeopleExtra(c, str(b.slackUserId), str(b.workerId), typeof b.amountUSD === 'number' ? b.amountUSD : NaN) },
     { method: 'POST', path: /^\/api\/admin\/people\/other-limit$/, handle: (c, b) => access.setOtherPeopleLimit(c, str(b.slackUserId), typeof b.limitUSD === 'number' ? b.limitUSD : null) },
     { method: 'POST', path: /^\/api\/admin\/people\/signout$/, handle: (c, b) => access.signOutEverywhere(c, str(b.slackUserId)) },
     { method: 'POST', path: /^\/api\/admin\/open-join$/, handle: (c, b) => access.setOpenJoin(c, b.on === true) },

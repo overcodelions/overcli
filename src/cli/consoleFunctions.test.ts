@@ -262,7 +262,12 @@ describe('a Setup page', () => {
   it('keeps its rules: it strips their title, so nothing may wrap them', () => {
     // Wrapped once, the title strip took the whole rules section with it.
     expect(CONSOLE_JS).not.toMatch(/\bspending = h\(/);
-    expect(CONSOLE_JS).toContain("concat([sec]).concat(only === 'spending' ? [budgetsByManager()] : [])");
+    expect(CONSOLE_JS).toContain('.concat([sec]);');
+  });
+
+  it('shows Spending top down: the cap, what each person gets, then each worker', () => {
+    expect(CONSOLE_JS).toContain("if (only === 'spending') return [head('Spending', ");
+    expect(CONSOLE_JS).toContain('spendCap, spendPeople, budgetsByManager()];');
   });
 });
 

@@ -265,6 +265,18 @@ describe('rules from the console', () => {
     expect(h.raw().otherPeopleLimits).toBeUndefined();
   });
 
+  it('gives someone extra on one worker for this month, adding up and dropping past months', () => {
+    const h = harness({ otherPeopleExtras: { [ADMIN]: { month: '2001-01', workers: { w: 5 } } } });
+    const month = new Date(1_000_000).getFullYear() + '-' + String(new Date(1_000_000).getMonth() + 1).padStart(2, '0');
+    expect(h.svc.giveOtherPeopleExtra(pat, PAT, 'w1', 50).ok).toBe(false);
+    expect(h.svc.giveOtherPeopleExtra(admin, PAT, 'w1', 0).ok).toBe(false);
+    expect(h.svc.giveOtherPeopleExtra(admin, 'not an id', 'w1', 50).ok).toBe(false);
+    expect(h.svc.giveOtherPeopleExtra(admin, PAT, 'w1', 50)).toEqual({ ok: true, month, extraUSD: 50 });
+    expect(h.svc.giveOtherPeopleExtra(admin, PAT, 'w1', 25)).toEqual({ ok: true, month, extraUSD: 75 });
+    expect(h.raw().otherPeopleExtras).toEqual({ [PAT]: { month, workers: { w1: 75 } } });
+    expect(h.policy().otherPeopleExtras).toEqual({ [PAT]: { month, workers: { w1: 75 } } });
+  });
+
   it('keeps the limit on people using someone else’s worker, including none', () => {
     const h = harness({});
     expect(h.svc.setRules(admin, { otherPeopleLimitUSD: 25 })).toMatchObject({ ok: true, rules: { otherPeopleLimitUSD: 25 } });

@@ -22,7 +22,7 @@ import { healthyBackendsNow } from '../backendsNow';
 import { poolLimitsHere, type PoolLimits } from '../flows/pools';
 import { STARTER_ROLES, asCatalogRole, starterRole, type StarterRole } from '../../shared/org/starterRoles';
 import { createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from 'node:crypto';
-import { guardrailSkipped, isAdmin, parseOrgPolicy, type Audience, type BedrockGuardrail, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
+import { guardrailSkipped, isAdmin, monthKey, parseOrgPolicy, type Audience, type BedrockGuardrail, type OrgCaller, type OrgPolicy, type OrgRole, type OrgSso, type WebFetchMode } from '../../shared/org/policy';
 import { isSlackUserId } from '../../shared/flows/worker';
 import { PREMIUM_MODELS, friendlyModelLabel, latestAtTier, modelSpeed, type FlowModelDefaults, type ModelSpeed } from '../../shared/modelCatalog';
 import type { ModelCeiling } from '../../shared/flows/modelCeiling';
@@ -702,6 +702,31 @@ export class AccessService {
     return { ok: true };
   }
 
+  /// Extra on top of someone's limit on one worker, for this month only:
+  /// added to any extra they already have there. Next month it's gone.
+  giveOtherPeopleExtra(caller: OrgCaller, slackUserId: string, workerId: string, amountUSD: number): Result<{ month: string; extraUSD: number }> {
+    const denied = this.requireAdmin(caller);
+    if (denied) return { ok: false, error: denied };
+    if (!isSlackUserId(slackUserId)) return { ok: false, error: 'That person has no Slack member ID, so there is nothing to give.' };
+    if (!workerId || workerId.length > 80) return { ok: false, error: 'Say which worker the extra is on.' };
+    if (!Number.isFinite(amountUSD) || amountUSD <= 0 || amountUSD > 100_000) return { ok: false, error: 'The extra is an amount of dollars, above 0.' };
+    const month = monthKey(this.now());
+    let extraUSD = amountUSD;
+    this.deps.updateOrg((raw) => {
+      const all = raw.otherPeopleExtras && typeof raw.otherPeopleExtras === 'object' ? { ...(raw.otherPeopleExtras as Record<string, { month?: string; workers?: Record<string, number> }>) } : {};
+      // Past months' extras are spent: drop them as this one is written.
+      for (const [id, e] of Object.entries(all)) if (!e || e.month !== month) delete all[id];
+      const mine = all[slackUserId] ?? { month, workers: {} };
+      const workers = { ...(mine.workers ?? {}) };
+      extraUSD = Math.round(((workers[workerId] ?? 0) + amountUSD) * 100) / 100;
+      workers[workerId] = extraUSD;
+      all[slackUserId] = { month, workers };
+      raw.otherPeopleExtras = all;
+    });
+    this.deps.record?.(caller, `Gave ${slackUserId} $${amountUSD} more on worker ${workerId} for ${month}, on top of their limit.`);
+    return { ok: true, month, extraUSD };
+  }
+
   /// Change what someone can do, from People.
   setRole(caller: OrgCaller, slackUserId: string, role: PersonRole, allowanceUSD?: number): Result<{ role: PersonRole; note?: string }> {
     const denied = this.requireAdmin(caller);
@@ -734,6 +759,7 @@ export class AccessService {
       }
       if (raw.allowances && typeof raw.allowances === 'object') delete (raw.allowances as Record<string, unknown>)[slackUserId];
       if (raw.otherPeopleLimits && typeof raw.otherPeopleLimits === 'object') delete (raw.otherPeopleLimits as Record<string, unknown>)[slackUserId];
+      if (raw.otherPeopleExtras && typeof raw.otherPeopleExtras === 'object') delete (raw.otherPeopleExtras as Record<string, unknown>)[slackUserId];
       if (raw.teams && typeof raw.teams === 'object') {
         for (const [team, members] of Object.entries(raw.teams as Record<string, unknown>)) {
           if (Array.isArray(members)) (raw.teams as Record<string, unknown>)[team] = members.filter((x) => x !== slackUserId);

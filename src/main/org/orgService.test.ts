@@ -5,7 +5,7 @@ import { LISTEN_RULES } from './triggers';
 import type { FlowRun } from '../../shared/flows/schema';
 import type { Worker } from '../../shared/flows/worker';
 import type { Team, TeamTask } from '../../shared/flows/team';
-import { DEFAULT_ORG_POLICY, type OrgCaller, type OrgPolicy } from '../../shared/org/policy';
+import { DEFAULT_ORG_POLICY, monthKey, type OrgCaller, type OrgPolicy } from '../../shared/org/policy';
 import { OrgService, spendModelLabel, type PendingHire } from './orgService';
 import { portraitOf } from '../../shared/flows/avatars';
 import type { DraftedHire } from './hireDraft';
@@ -1545,6 +1545,26 @@ describe('spend on a worker, and who it went on', () => {
     const off = setUp({ otherPeopleLimitUSD: 20, otherPeopleLimits: { [PERSON]: 0 } }, 5000);
     await spendSome(off);
     expect(off.svc.startAsk(riley, 'shared', 'more')).toMatchObject({ ok: true });
+  });
+
+  it('lets an extra for this month through on that worker, and not last month’s', async () => {
+    const month = monthKey(Date.now());
+    const h = setUp({ otherPeopleLimitUSD: 20, otherPeopleExtras: { [PERSON]: { month, workers: { shared: 30 } } } }, 40);
+    await spendSome(h);
+    expect(h.svc.startAsk(riley, 'shared', 'more')).toMatchObject({ ok: true });
+    const old = setUp({ otherPeopleLimitUSD: 20, otherPeopleExtras: { [PERSON]: { month: '2001-01', workers: { shared: 30 } } } }, 40);
+    await spendSome(old);
+    expect(old.svc.startAsk(riley, 'shared', 'more')).toMatchObject({ ok: false, error: expect.stringContaining('$40.00 of your $20 limit') });
+  });
+
+  it('shows on People who is stopped where, and what they budget of their own', async () => {
+    const h = setUp({ otherPeopleLimitUSD: 20, admins: ['U0ADMIN'] }, 25);
+    await spendSome(h);
+    const res = h.svc.people({ slackUserId: 'U0ADMIN', name: 'Robin', admin: true });
+    if (!res.ok) throw new Error(res.error);
+    expect(res.defaults).toEqual({ otherLimitUSD: 20, allowanceUSD: DEFAULT_ORG_POLICY.budgetAllowanceUSD });
+    expect(res.people.find((p) => p.slackUserId === PERSON)?.usedOnOthers[0]).toMatchObject({ workerId: 'shared', limitUSD: 20, extraUSD: 0, stopped: true, workerBudgetUSD: 50, workerSpentUSD: 28 });
+    expect(res.people.find((p) => p.slackUserId === PAT)).toMatchObject({ ownBudgetedUSD: 50 });
   });
 
   it('shows on People what someone has cost workers that aren’t theirs', async () => {

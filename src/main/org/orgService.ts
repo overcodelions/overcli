@@ -52,6 +52,8 @@ import {
   isAdmin,
   otherPeopleLimit,
   otherPeopleLimitFor,
+  otherPeopleExtraFor,
+  monthKey,
   type OrgCaller,
   type OrgPolicy,
   type OrgRole, inAudience, isEmptyAudience, reposHiddenFrom, type Audience } from '../../shared/org/policy';
@@ -249,7 +251,9 @@ export interface WorkerSummary {
   budgetUSDPerMonth: number;
   spentThisMonthUSD: number;
   /// This month so far: runs started, runs that failed, pull requests opened.
-  month: { runs: number; failed: number; pullRequests: number };
+  /// prCostUSD: what the runs that opened those pull requests cost, the
+  /// numerator of its cost per PR (not its whole month's spend).
+  month: { runs: number; failed: number; pullRequests: number; prCostUSD: number };
   /// The last 30 days of its runs that ended: how many, how many failed, the
   /// 30 days before for a trend, and how its newest one went.
   last30: { jobs: number; failed: number; prior: number; lastRun?: { at: number; outcome: 'done' | 'failed' | 'stopped' } };
@@ -842,9 +846,25 @@ export interface PersonRow {
   /// limit on each such worker: their own (`ownOtherLimit`) or the org's.
   /// Null: no limit.
   usedOnOthersUSD: number;
-  usedOnOthers: Array<{ workerId: string; name: string; spentUSD: number; bySource: Partial<Record<SpendSource, number>> }>;
+  /// Each such worker: what they've used, their limit there this month
+  /// (their limit plus any extra for this month; null: none), whether that
+  /// stopped them, and what the worker itself has left of its budget.
+  usedOnOthers: Array<{
+    workerId: string;
+    name: string;
+    spentUSD: number;
+    bySource: Partial<Record<SpendSource, number>>;
+    limitUSD: number | null;
+    extraUSD: number;
+    stopped: boolean;
+    workerBudgetUSD?: number;
+    workerSpentUSD?: number;
+  }>;
   otherLimitUSD: number | null;
   ownOtherLimit: boolean;
+  /// What the workers they answer for are budgeted a month, in total: what
+  /// their allowance is measured against.
+  ownBudgetedUSD: number;
 }
 
 /// A tool a hire wants that this server has no install of.
@@ -894,13 +914,17 @@ export type OrgReportRow = WorkerReportRow & {
   budgetUSDPerMonth: number;
   /// Pull requests its runs opened in the window.
   pullRequests: number;
+  /// What the runs that opened them cost: cost per PR is this over
+  /// pullRequests, not all its spend, or a worker whose jobs are mostly not
+  /// PRs (triage, reviews) charges every one of those to its few PRs.
+  prCostUSD: number;
 };
 
 export type OrgReport = Omit<WorkerReport, 'byWorker' | 'totals'> & {
   /// The window asked for: 7, 30, or 0 for all time.
   days: number;
   byWorker: OrgReportRow[];
-  totals: WorkerReport['totals'] & { pullRequests: number };
+  totals: WorkerReport['totals'] & { pullRequests: number; prCostUSD: number };
 };
 
 /// The report's estimate of a person's time saved, and how it was reached.
@@ -1728,7 +1752,7 @@ export class OrgService {
       if (list) list.push(r);
       else runsBy.set(r.workerId, [r]);
     }
-    const prsBy = new Map<UUID, Array<{ at: number; opened: number }>>();
+    const prsBy = new Map<UUID, Array<{ at: number; opened: number; costUSD: number }>>();
     for (const p of this.prRuns(allRuns)) {
       if (onlyId && p.workerId !== onlyId) continue;
       const list = prsBy.get(p.workerId);
@@ -2004,6 +2028,7 @@ export class OrgService {
     }
     const full = this.deps.report(sinceMs);
     const prs = new Map<UUID, number>();
+    const prCost = new Map<UUID, number>();
     // Runs that opened a pull request, with their agent time, for time saved.
     const prRuns: Array<{ workerId: UUID; ms: number }> = [];
     // What "vs prior" compares against: the window before, the same length.
@@ -2024,13 +2049,14 @@ export class OrgService {
         priorSince = d.getTime();
       }
     }
-    const priorPrRuns: Array<{ workerId: UUID; ms: number; opened: number }> = [];
+    const priorPrRuns: Array<{ workerId: UUID; ms: number; opened: number; costUSD: number }> = [];
     for (const r of this.prRuns()) {
       if (r.at < sinceMs) {
         if (span > 0 && r.at >= priorSince && r.at < priorUntil) priorPrRuns.push(r);
         continue;
       }
       prs.set(r.workerId, (prs.get(r.workerId) ?? 0) + r.opened);
+      prCost.set(r.workerId, (prCost.get(r.workerId) ?? 0) + r.costUSD);
       prRuns.push(r);
     }
     const roster = this.deps.workers.roster();
@@ -2047,6 +2073,7 @@ export class OrgService {
         youManage: canManage(policy, roster, w.id, caller),
         budgetUSDPerMonth: w.budgetUSDPerMonth,
         pullRequests: prs.get(w.id) ?? 0,
+        prCostUSD: prCost.get(w.id) ?? 0,
       });
     }
     // All time starts at the first thing that ever happened — on the whole
@@ -2098,7 +2125,7 @@ export class OrgService {
     }
     return {
       ok: true,
-      report: { generatedAt: full.generatedAt, sinceMs: full.sinceMs, days: span, byWorker, totals: { ...totals, pullRequests: byWorker.reduce((n, r) => n + r.pullRequests, 0) }, daily },
+      report: { generatedAt: full.generatedAt, sinceMs: full.sinceMs, days: span, byWorker, totals: { ...totals, pullRequests: byWorker.reduce((n, r) => n + r.pullRequests, 0), prCostUSD: byWorker.reduce((n, r) => n + r.prCostUSD, 0) }, daily },
       savedMultiplier: WORKER_HUMAN_TIME_SAVED_MULTIPLIER,
       saved,
       ...(prior ? { prior } : {}),
@@ -2570,8 +2597,10 @@ export class OrgService {
   /// Where someone stands on a worker that isn't theirs. Null: no limit here.
   private useOfWorker(w: Worker, caller: OrgCaller): { state: 'ok' | 'warn' | 'stop'; text: string } | null {
     const policy = this.policy();
-    const limit = otherPeopleLimitFor(policy, caller.slackUserId);
-    if (limit === null || !this.deps.workers.runCostsThisMonth) return null;
+    const base = otherPeopleLimitFor(policy, caller.slackUserId);
+    if (base === null || !this.deps.workers.runCostsThisMonth) return null;
+    // Anything an admin gave them on this worker for this month only.
+    const limit = base + otherPeopleExtraFor(policy, caller.slackUserId, w.id, monthKey(this.now()));
     const spent = personSpendOn(this.workerUsers().get(w.id), caller);
     return { state: limitState(spent, limit, policy.alertAtPercent), text: `$${spent.toFixed(2)} of your $${limit} limit` };
   }
@@ -6524,20 +6553,20 @@ export class OrgService {
   }
 
   /// Every worker run that opened a pull request: when it started, its agent
-  /// time, how many. Live runs, and from the all-time run log the ones the
+  /// time, how many, what it cost (0 while that isn't known yet). Live runs, and from the all-time run log the ones the
   /// runtime has since evicted (it keeps the newest 200 worker runs), or a
   /// busy month's count would shrink as its older runs left the disk.
-  private prRuns(runs: readonly FlowRun[] = this.deps.runs.listRuns()): Array<{ workerId: UUID; at: number; ms: number; opened: number }> {
-    const out: Array<{ workerId: UUID; at: number; ms: number; opened: number }> = [];
+  private prRuns(runs: readonly FlowRun[] = this.deps.runs.listRuns()): Array<{ workerId: UUID; at: number; ms: number; opened: number; costUSD: number }> {
+    const out: Array<{ workerId: UUID; at: number; ms: number; opened: number; costUSD: number }> = [];
     const live = new Set<string>();
     for (const r of runs) {
       live.add(r.id);
       const opened = r.workerId ? OrgService.prsOpened(r) : 0;
-      if (opened) out.push({ workerId: r.workerId!, at: r.createdAt, ms: OrgService.agentMs(r), opened });
+      if (opened) out.push({ workerId: r.workerId!, at: r.createdAt, ms: OrgService.agentMs(r), opened, costUSD: r.costUSD ?? this.deps.runCost?.(r.id) ?? 0 });
     }
     for (const s of this.deps.runSummaries?.() ?? []) {
       if (live.has(s.id) || !s.workerId || !s.pullRequestsOpened) continue;
-      out.push({ workerId: s.workerId, at: s.createdAt ?? s.terminalAt, ms: s.wallClockMs, opened: s.pullRequestsOpened });
+      out.push({ workerId: s.workerId, at: s.createdAt ?? s.terminalAt, ms: s.wallClockMs, opened: s.pullRequestsOpened, costUSD: this.deps.runCost?.(s.id) ?? 0 });
     }
     return out;
   }
@@ -6551,7 +6580,7 @@ export class OrgService {
     return { stalled: { count: stalled.length, newest: { runId: newest.id, at: OrgService.runEndedAt(newest) }, movedOn: movedOnFrom(newest, runs) } };
   }
 
-  private monthOf(runs: FlowRun[], prs: ReadonlyArray<{ at: number; opened: number }>): WorkerSummary['month'] {
+  private monthOf(runs: FlowRun[], prs: ReadonlyArray<{ at: number; opened: number; costUSD: number }>): WorkerSummary['month'] {
     const start = new Date(this.now());
     start.setDate(1);
     start.setHours(0, 0, 0, 0);
@@ -6562,6 +6591,7 @@ export class OrgService {
       // A run paused on a failed step has not ended, but it failed.
       failed: ended.filter((r) => OrgService.runOutcome(r) === 'failed').length + stalledRuns(mine).length,
       pullRequests: prs.reduce((n, p) => n + (p.at >= start.getTime() ? p.opened : 0), 0),
+      prCostUSD: prs.reduce((n, p) => n + (p.at >= start.getTime() ? p.costUSD : 0), 0),
     };
   }
 
@@ -11007,13 +11037,13 @@ export class OrgService {
     }
   }
 
-  people(caller: OrgCaller): Result<{ people: PersonRow[] }> {
+  people(caller: OrgCaller): Result<{ people: PersonRow[]; defaults: { otherLimitUSD: number | null; allowanceUSD: number } }> {
     const policy = this.policy();
     if (!isAdmin(policy, caller)) return { ok: false, error: 'Only admins can see everyone.' };
     const roster = this.deps.workers.roster();
     const spent = this.deps.workers.spentThisMonth();
     const approvers = approversFor(policy);
-    const rows = new Map<string, Omit<PersonRow, 'usedOnOthersUSD' | 'usedOnOthers' | 'otherLimitUSD' | 'ownOtherLimit'>>();
+    const rows = new Map<string, Omit<PersonRow, 'usedOnOthersUSD' | 'usedOnOthers' | 'otherLimitUSD' | 'ownOtherLimit' | 'ownBudgetedUSD'>>();
     const key = (p: { name: string; slackUserId?: string }) => p.slackUserId ?? `name:${p.name}`;
     const roleOf = (id?: string, admin = false): PersonRow['role'] =>
       admin || (id && policy.admins.includes(id))
@@ -11082,6 +11112,8 @@ export class OrgService {
     // What each has cost workers they don't answer for, against their limit.
     const others = useOfOthers(this.workerUsers(), (id) => managerFor(roster, id)?.slackUserId);
     const nameOfWorker = new Map(roster.map((w) => [w.id as string, w.name]));
+    const budgetOf = new Map(roster.map((w) => [w.id as string, w.budgetUSDPerMonth]));
+    const month = monthKey(this.now());
     for (const id of others.keys()) {
       if (!rows.has(id)) rows.set(id, { name: this.namesFor([id])[0], slackUserId: id, allowanceUSD: allowanceFor(policy, id), role: roleOf(id), workers: 0, spentUSD: 0, devices: [] });
     }
@@ -11090,12 +11122,26 @@ export class OrgService {
       return {
         ...r,
         usedOnOthersUSD: use?.totalUSD ?? 0,
-        usedOnOthers: (use?.workers ?? []).map((w) => ({ ...w, name: nameOfWorker.get(w.workerId) ?? 'A worker no longer here' })),
+        usedOnOthers: (use?.workers ?? []).map((w) => {
+          const base = otherPeopleLimitFor(policy, r.slackUserId);
+          const extraUSD = otherPeopleExtraFor(policy, r.slackUserId, w.workerId, month);
+          const limitUSD = base === null ? null : base + extraUSD;
+          const budget = budgetOf.get(w.workerId);
+          return {
+            ...w,
+            name: nameOfWorker.get(w.workerId) ?? 'A worker no longer here',
+            limitUSD,
+            extraUSD,
+            stopped: limitState(w.spentUSD, limitUSD, policy.alertAtPercent) === 'stop',
+            ...(budget !== undefined ? { workerBudgetUSD: budget, workerSpentUSD: spent.get(w.workerId) ?? 0 } : {}),
+          };
+        }),
         otherLimitUSD: otherPeopleLimitFor(policy, r.slackUserId),
         ownOtherLimit: !!r.slackUserId && policy.otherPeopleLimits?.[r.slackUserId] !== undefined,
+        ownBudgetedUSD: r.slackUserId ? committedBudget(roster, r.slackUserId) : 0,
       };
     });
-    return { ok: true, people: people.sort((a, b) => a.name.localeCompare(b.name)) };
+    return { ok: true, people: people.sort((a, b) => a.name.localeCompare(b.name)), defaults: { otherLimitUSD: otherPeopleLimit(policy), allowanceUSD: policy.budgetAllowanceUSD } };
   }
 
   /// Setup → Tuning: what goes wrong across every worker's runs, with the

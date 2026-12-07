@@ -92,7 +92,7 @@ export function drafterModelHints(
 /// pin's real content is its speed tier — a heartbeat is "the cheap
 /// shift-planning turn", and `claude-sonnet-5` says fast far more than it says
 /// Claude — so the same tier on the new backend is the honest reading of what
-/// the worker was configured to want. `claude-sonnet-5` → `gpt-5.6-luna`, not
+/// the worker was configured to want. `claude-sonnet-5` → `gpt-6-luna`, not
 /// codex's flagship and not an error.
 ///
 /// A pin the backend DOES support is passed through (canonicalized), and an

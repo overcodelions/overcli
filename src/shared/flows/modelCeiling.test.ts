@@ -37,7 +37,7 @@ describe('capModel', () => {
   it('lowers a model above the ceiling to the backend model at it', () => {
     expect(capModel('claude', 'claude-opus-5-5', 'fast')).toBe('claude-sonnet-5-5');
     expect(capModel('claude', 'claude-fable-5-2', 'thinking')).toBe('claude-opus-5-5');
-    expect(capModel('codex', 'gpt-6.2-sol', 'fast')).toBe('gpt-5.6-luna');
+    expect(capModel('codex', 'gpt-6.2-sol', 'fast')).toBe('gpt-6-luna');
   });
 
   it('leaves models at or under it, local models, and no ceiling alone', () => {
