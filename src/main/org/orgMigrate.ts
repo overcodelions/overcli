@@ -14,7 +14,7 @@ type Processes = Pick<ProcessService, 'list' | 'save'>;
 /// The rules page (accessService.ts): rules travel through its checks.
 type Rules = { rules(c: OrgCaller): Result<{ rules: object }>; setRules(c: OrgCaller, patch: Record<string, unknown>): Result };
 
-const RULE_LABEL: Record<string, string> = {
+export const RULE_LABEL: Record<string, string> = {
   timezone: 'Time zone', hirers: 'Who may hire', budgetAllowanceUSD: 'Hiring allowance', otherPeopleLimitUSD: 'Limit on workers for other people', approvers: 'Hire approvers',
   orgVisibilityNeedsAdmin: 'Org-wide workers need an admin', tuningWatch: 'Tuning watch', webNeedsApproval: 'Web pages need approval', webFetch: 'Web fetching',
   ownDomains: 'Company domains', serviceAccounts: 'Service accounts', allowedMcpServers: 'Cleared tools', sharedMcpServers: 'Shared tools', teams: 'Groups',
@@ -46,8 +46,9 @@ export function exportOrgBundle(
   caller: OrgCaller,
   kind: OrgBundle['source']['kind'],
   access?: Rules,
+  opts: { forHistory?: boolean } = {},
 ): Result<{ bundle: OrgBundle; filename: string; left: string[] }> {
-  const res = org.exportOrg(caller);
+  const res = org.exportOrg(caller, opts);
   if (!res.ok) return res;
   const defs = (processes?.list(caller) ?? []).filter((p) => !p.archived);
   const setupRes = org.exportSetup(caller);

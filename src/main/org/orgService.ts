@@ -57,6 +57,7 @@ import {
   type OrgRole, inAudience, isEmptyAudience, reposHiddenFrom, type Audience } from '../../shared/org/policy';
 import { isEphemeralWorker, sensitiveToolsHeld } from '../../shared/org/ephemeral';
 import { movedOnFrom, stalledRuns } from '../../shared/org/insights';
+import { noteDecisionValue, suggestionBlocks } from '../slack/noteActions';
 import { answerArtifact, buildThreads, hasStalledRun, nowLine, summarize, withheldThread, type WorkThread } from './workThreads';
 import { LANDED_ARTIFACT, pullRequestsIn, pullRequestsOpened, type LandedPullRequest } from './landBranches';
 import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools';
@@ -64,6 +65,8 @@ import { stepsARunGrantCovers } from '../flows/stepEffect';
 import { parseFlowYaml, serializeFlow } from '../../shared/flows/yaml';
 import { copyFlowId, describeFlowEdit, holdFlowEdit, stepsOf, type FlowStepView } from './flowEdit';
 import { ORG_TUNING_DAYS, moveStepModel, orgTuning, type OrgTuningSuggestion } from './orgTuning';
+import { conversationsToRead, type LookBackInput, type LookBackNote } from './lookBack';
+import type { LookBackStore } from './orgStores';
 import { defaultWorkerPicture, initialsPicture, portraitLink } from '../../shared/flows/avatars';
 import { readActivity, type ReviewInput, type ReviewResult, type ReviewedAnswer, type ReviewedRun } from './workerReview';
 import type { TuningWatchStartStore, WorkerReview, WorkerReviewStore } from './orgStores';
@@ -746,6 +749,10 @@ export type { Destination };
 const OVERGO: OrgCaller = { name: 'overgo', admin: true };
 /// At most one automatic review a week for a worker.
 const AUTO_REVIEW_EVERY_MS = 7 * 86_400_000;
+/// How often a worker's conversations are looked back over, and how far a
+/// look back asked for by hand reaches.
+const LOOK_BACK_EVERY_MS = 7 * 86_400_000;
+const LOOK_BACK_BY_HAND_MS = 30 * 86_400_000;
 /// A test run still going after this is reported without its result.
 const TEST_WAIT_MS = 3 * 3_600_000;
 
@@ -961,6 +968,12 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     remember?(id: UUID, text: string): Result;
     /// A note out of it (`WorkerEngine.forgetNote`).
     forgetNote?(id: UUID, entryId: string): Result;
+    /// What other people told it to do from now on, waiting for its manager,
+    /// and the manager's answer (`WorkerEngine.suggestions`, `decideSuggestion`).
+    suggestions?(id: UUID): Array<{ id: string; note: string; at: number }>;
+    /// Hold lines for its manager to keep or drop; the ones taken, with ids.
+    suggest?(id: UUID, lines: string[]): Array<{ id: string; note: string }>;
+    decideSuggestion?(id: UUID, entryId: string | undefined, keep: boolean): Result<{ notes: string[] }>;
     spentThisMonth(): Map<UUID, number>;
     /// Each run's cost this month, with what launched it. Absent: nobody's
     /// use of a worker can be traced, so no limit on it applies.
@@ -1238,12 +1251,18 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
   reviewWork?(input: ReviewInput): Promise<ReviewResult | null>;
   /// Its reviews, kept for the Tuning tab. Absent: none are kept.
   reviews?: WorkerReviewStore;
+  /// Read a worker's recent conversations for what it should have known
+  /// (lookBack.ts). Null: no usable answer. Absent: no such help on this host.
+  lookBack?(input: LookBackInput): Promise<LookBackNote[] | null>;
+  /// When each worker was last looked back over. Absent: not remembered.
+  lookBacks?: LookBackStore;
   /// When the watch for trouble began. Absent: all its runs count.
   tuningWatchStart?: TuningWatchStartStore;
   /// Save a test run's flow among the generated ones (FlowRun.trial).
   saveTrialFlow?(flow: Flow): { ok: true } | { ok: false; error: string };
   /// Say something to a worker's manager, in Slack. False: no one to tell.
-  tellManager?(workerId: UUID, text: string): Promise<boolean>;
+  /// `blocks`: the same message as Slack blocks, when it carries buttons.
+  tellManager?(workerId: UUID, text: string, blocks?: unknown[]): Promise<boolean>;
   /// A picture for a worker, from its name and job, not one in `taken`.
   /// Null: nothing suited it (`pickPicture`).
   pickPicture?(worker: { name: string; job: string; tagline?: string }, taken: string[]): Promise<string | null>;
@@ -1869,6 +1888,50 @@ export class OrgService {
     return res;
   }
 
+  /// Someone who isn't its manager told a worker something to do from now
+  /// on. It isn't kept: its manager hears what was said and by whom, and
+  /// keeps or drops it. On the record either way.
+  private tellOfSuggestions(ask: AskRecord, suggested: string[]): Array<{ id: string; note: string }> {
+    const w = this.deps.workers.get(ask.workerId);
+    if (!w) return [];
+    this.record({ name: ask.by, admin: false, ...(ask.slackUserId ? { slackUserId: ask.slackUserId } : {}), ...(ask.via ? { via: ask.via } : {}) }, `Told ${w.name} something to keep from now on, which waits for its manager: ${suggested.map((l) => `\u201c${scrubOutbound(l).slice(0, 120)}\u201d`).join(', ')}.`);
+    // One message each, so each is kept or dropped on its own.
+    const waiting = this.deps.workers.suggestions?.(w.id) ?? [];
+    const held: Array<{ id: string; note: string }> = [];
+    for (const raw of suggested) {
+      const line = scrubOutbound(raw);
+      const entry = waiting.find((s) => s.note === raw);
+      if (entry) held.push({ id: entry.id, note: line });
+      const said = `${escapeMrkdwn(ask.by)} told *${escapeMrkdwn(w.name)}* something to do from now on:\n>${escapeMrkdwn(line)}\nIt isn\u2019t kept unless you say so.`;
+      // No id to hang a button on: the words that do the same.
+      const typed = `${said} Keep it: \`/worker ${w.name} yes, keep doing this\`. Drop it: \`/worker ${w.name} no, just this once\`.`;
+      void Promise.resolve(entry ? this.deps.tellManager?.(w.id, said, suggestionBlocks(said, noteDecisionValue(w.id, entry.id))) : this.deps.tellManager?.(w.id, typed)).catch(() => undefined);
+    }
+    return held;
+  }
+
+  /// What other people told a worker to keep doing, waiting on its manager.
+  workerSuggestions(caller: OrgCaller, idOrName: string): Result<{ suggestions: Array<{ id: string; note: string; at: number }> }> {
+    const found = this.managed(caller, idOrName);
+    if (!found.ok) return found;
+    return { ok: true, suggestions: this.deps.workers.suggestions?.(found.worker.id) ?? [] };
+  }
+
+  /// Its manager keeps one (it becomes a note) or drops it; all of them when
+  /// no id is given.
+  decideWorkerSuggestion(caller: OrgCaller, idOrName: string, entryId: string | undefined, keep: boolean): Result<{ notes: string[]; worker: string }> {
+    const found = this.managed(caller, idOrName);
+    if (!found.ok) return found;
+    if (!this.deps.workers.decideSuggestion) return { ok: false, error: 'Notes are not available on this server.' };
+    const res = this.deps.workers.decideSuggestion(found.worker.id, entryId || undefined, keep);
+    if (res.ok) {
+      const said = res.notes.map((n) => this.quoted(found.worker.id, n.slice(0, 120))).filter(Boolean).join(', ');
+      this.record(caller, `${keep ? 'Kept' : 'Dropped'} what ${found.worker.name} was told to do from now on${said ? `: ${said}` : ''}.`);
+      return { ...res, worker: found.worker.name };
+    }
+    return res;
+  }
+
   /// Take a standing note back.
   forgetWorkerNote(caller: OrgCaller, idOrName: string, entryId: string): Result {
     const found = this.managed(caller, idOrName);
@@ -2370,7 +2433,7 @@ export class OrgService {
     /// Who said it, and where, for an ask a Slack message set off: what the
     /// ask is shown by, in place of the trigger's name.
     about?: AskRecord['from'],
-  ): Result<{ askId: string; warning?: string; done: Promise<Result<{ reply: string; launched: number; proposed: number; askId: string; orchestrationId?: string; choices?: string[] }>> }> {
+  ): Result<{ askId: string; warning?: string; done: Promise<Result<{ reply: string; launched: number; proposed: number; askId: string; orchestrationId?: string; choices?: string[]; suggested?: Array<{ id: string; note: string }> }>> }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
     if (!w.enabled) return { ok: false, error: `${w.name} is paused.` };
@@ -2704,9 +2767,9 @@ export class OrgService {
   private finishAsk(
     record: AskRecord,
     run: ReturnType<OrgServiceDeps['workers']['runErrand']>,
-  ): Promise<Result<{ reply: string; launched: number; proposed: number; askId: string; orchestrationId?: string; choices?: string[] }>> {
+  ): Promise<Result<{ reply: string; launched: number; proposed: number; askId: string; orchestrationId?: string; choices?: string[]; suggested?: Array<{ id: string; note: string }> }>> {
     return run.then(
-      (raw): Result<{ reply: string; launched: number; proposed: number; askId: string; orchestrationId?: string; choices?: string[] }> => {
+      (raw): Result<{ reply: string; launched: number; proposed: number; askId: string; orchestrationId?: string; choices?: string[]; suggested?: Array<{ id: string; note: string }> }> => {
         // The answer is for people: credentials out of it before it is kept or
         // shown anywhere (secretScrub.ts, by the org's rule).
         const res = raw.ok ? { ...raw, result: { ...raw.result, reply: scrubOutbound(raw.result.reply) } } : { ...raw, error: scrubOutbound(raw.error) };
@@ -2719,11 +2782,13 @@ export class OrgService {
         // Cancelled while it thought: what its answer started stops now.
         if (cancelled && finished.orchestrationId) this.deps.stopBatch?.(finished.orchestrationId);
         this.deps.onAskDone?.(finished);
+        // Held for whoever may approve its work; they can answer where it was said.
+        const held = res.ok && res.result.suggested?.length ? this.tellOfSuggestions(record, res.result.suggested) : [];
         // Work it started, or proposed and is waiting on its manager for:
         // either way the batch is worth following to the end.
         if (!res.ok) return res;
         const proposed = Math.max(0, res.result.count - res.result.queued);
-        return { ok: true, reply: res.result.reply, launched: res.result.queued, proposed, askId: record.id, ...(res.result.count ? { orchestrationId: res.result.orchestrationId } : {}), ...(res.result.choices?.length ? { choices: res.result.choices } : {}) };
+        return { ok: true, reply: res.result.reply, launched: res.result.queued, proposed, askId: record.id, ...(res.result.count ? { orchestrationId: res.result.orchestrationId } : {}), ...(res.result.choices?.length ? { choices: res.result.choices } : {}), ...(held.length ? { suggested: held } : {}) };
       },
       (err: unknown) => {
         const error = err instanceof Error ? err.message : String(err);
@@ -3348,7 +3413,9 @@ export class OrgService {
     const w = this.deps.workers.get(run.workerId);
     // As asking it would be: a paused worker takes no work, and someone
     // using a worker that isn't theirs stays within their month's limit.
-    if (w && !w.enabled) return { ok: false, error: `${w.name} is paused.` };
+    // Let go since: there is nobody to pause or to hold to a limit, so it isn't picked up.
+    if (!w) return { ok: false, error: 'That worker is no longer here, so its run can’t be picked up.' };
+    if (!w.enabled) return { ok: false, error: `${w.name} is paused.` };
     const use = w && !manages ? this.useOfWorker(w, caller) : null;
     if (use?.state === 'stop') {
       this.record(caller, `Stopped a pick-up of ${w!.name}'s run at ${caller.name}'s limit: ${use.text} this month.`);
@@ -4408,6 +4475,8 @@ export class OrgService {
       /// Its picture: an https image link, or null for initials again.
       avatarUrl?: string | null;
       tuningWatch?: boolean;
+      /// Look back over its conversations each week for notes to keep.
+      lookBack?: boolean;
       /// The flow its work goes through unless the ask names another; null
       /// for its first again.
       preferredFlowId?: string | null;
@@ -4669,6 +4738,12 @@ export class OrgService {
       const caps = { ...next.caps };
       if (patch.tuningWatch === false) caps.tuningWatchOff = true;
       else delete caps.tuningWatchOff;
+      next.caps = caps;
+    }
+    if (patch.lookBack !== undefined) {
+      const caps = { ...next.caps };
+      if (patch.lookBack === false) caps.lookBackOff = true;
+      else delete caps.lookBackOff;
       next.caps = caps;
     }
     if (patch.roleToolsAlways !== undefined) {
@@ -5316,6 +5391,15 @@ export class OrgService {
       ...(caller.via ? { via: caller.via } : {}),
     };
     this.deps.audit?.append(entry);
+    this.onRecorded?.(entry);
+  }
+
+  private onRecorded?: (entry: AuditEntry) => void;
+
+  /// Told of every line that goes in the decision log: what keeps the org's
+  /// history (orgHistory.ts) commits after each.
+  setOnRecorded(fn: (entry: AuditEntry) => void): void {
+    this.onRecorded = fn;
   }
 
   /// The decision log, newest first: the latest few for the Admin page, or a
@@ -6907,7 +6991,7 @@ export class OrgService {
 
   /// The Tuning tab: what's happened since its last review, what people said,
   /// its reviews, and the past jobs a change could be tried on.
-  workerTuning(caller: OrgCaller, idOrName: string): Result<{ watching: boolean; orgWatching: boolean; score: TuningScore; signals: { notUseful: number; refused: number; runs: number; longestIdle: number; longestMinutes: number }; said: Array<{ text: string; who: string; at: number }>; reviews: WorkerReview[]; runs: Array<{ id: string; number: number; title: string; flowId: string; outcome: string; at: number }> }> {
+  workerTuning(caller: OrgCaller, idOrName: string): Result<{ watching: boolean; orgWatching: boolean; lookBack: { on: boolean; orgOff?: boolean; can: boolean; at?: number; waiting: Array<{ id: string; note: string; at: number }> }; score: TuningScore; signals: { notUseful: number; refused: number; runs: number; longestIdle: number; longestMinutes: number }; said: Array<{ text: string; who: string; at: number }>; reviews: WorkerReview[]; runs: Array<{ id: string; number: number; title: string; flowId: string; outcome: string; at: number }> }> {
     const found = this.managed(caller, idOrName);
     if (!found.ok) return found;
     const w = found.worker;
@@ -6923,6 +7007,8 @@ export class OrgService {
       ok: true,
       watching: !w.caps.tuningWatchOff,
       orgWatching: this.policy().tuningWatch,
+      // Looking back over its conversations, and what waits to be kept.
+      lookBack: { on: !w.caps.lookBackOff, ...(this.policy().tuningWatch ? {} : { orgOff: true }), can: !!this.deps.lookBack && !!this.deps.workers.suggest, ...(this.deps.lookBacks?.get()[w.id] ? { at: this.deps.lookBacks.get()[w.id] } : {}), waiting: this.deps.workers.suggestions?.(w.id) ?? [] },
       score,
       signals: { notUseful: said.length, refused: seen.reduce((n, x) => n + x.refused, 0), runs: seen.filter((x) => x.refused > 0).length, longestIdle: longest?.waitedMinutes ?? 0, longestMinutes: longest?.minutes ?? 0 },
       said: [...said, ...this.notUseful(w.id, 0).filter((x) => x.at <= since)].filter((x) => x.text !== 'Marked not useful.').slice(0, 8),
@@ -7044,6 +7130,8 @@ export class OrgService {
   // ---- WATCHING FOR TROUBLE ----------------------------------------------
 
   private tuningBusy = false;
+  /// Workers whose conversations are being looked back over right now.
+  private readonly lookingBack = new Set<string>();
 
   /// Slack is wired up after this service: how it reaches a worker's manager.
   setTellManager(tell: NonNullable<OrgServiceDeps['tellManager']>): void {
@@ -7078,12 +7166,18 @@ export class OrgService {
     }
     this.tuningBusy = true;
     try {
-      const workers = this.deps.workers.roster().filter((w) => w.enabled && !w.caps.tuningWatchOff);
+      const on = this.deps.workers.roster().filter((w) => w.enabled);
+      const workers = on.filter((w) => !w.caps.tuningWatchOff);
       for (const w of workers) {
         await this.tellOfBackfires(w);
         await this.tellOfFinishedTests(w);
       }
       for (const w of workers) if (await this.lookIntoTrouble(w, startedAt ?? 0)) break;
+      // One worker a sweep, like a review: each is a model turn.
+      // Every ask is read once a sweep at most, and only if a worker is due.
+      let asks: AskRecord[] | null = null;
+      const allAsks = () => (asks ??= this.allAsks());
+      for (const w of on) if (!w.caps.lookBackOff && (await this.lookBackDue(w, startedAt ?? 0, allAsks))) break;
     } finally {
       this.tuningBusy = false;
     }
@@ -7116,6 +7210,61 @@ export class OrgService {
       this.saveReview(review);
       await this.deps.tellManager?.(w.id, this.reviewMessage(w, review, s.tested.result));
     }
+  }
+
+  // ---- LOOKING BACK -----------------------------------------------------
+  // Learning from conversations nobody ended with "remember this": what it
+  // was corrected on, or had explained twice, goes to whoever may approve
+  // its work as a note to keep or drop. Nothing is kept by itself.
+
+  private async lookBackOver(w: Worker, since: number, asks: () => AskRecord[] = () => this.allAsks()): Promise<Result<{ suggested: Array<{ id: string; note: string }>; read: number }>> {
+    if (!this.deps.lookBack || !this.deps.workers.suggest) return { ok: false, error: 'Looking back over a worker\u2019s conversations isn\u2019t set up on this server.' };
+    // One at a time for a worker: each is a model turn.
+    if (this.lookingBack.has(w.id)) return { ok: false, error: `${w.name}’s conversations are already being looked back over. Give it a minute.` };
+    const conversations = conversationsToRead(asks().filter((a) => a.workerId === w.id), since);
+    if (!conversations.length) return { ok: true, suggested: [], read: 0 };
+    this.lookingBack.add(w.id);
+    try {
+    const knows = [
+      ...this.deps.workers.journalFor(w.id).filter((e) => e.kind === 'note' && e.note).map((e) => e.note!),
+      ...(this.deps.workers.suggestions?.(w.id) ?? []).map((x) => x.note),
+    ].slice(-40);
+    const found = await this.deps.lookBack({ name: w.name, job: w.jobDescription, knows, conversations }).catch(() => null);
+    if (!found) return { ok: false, error: 'Couldn\u2019t finish looking back just now. Try again.' };
+    const lines = found.map((n) => ({ ...n, note: scrubOutbound(n.note) }));
+    const held = this.deps.workers.suggest(w.id, lines.map((n) => n.note));
+    this.record(OVERGO, `Looked back over ${conversations.length} of ${w.name}\u2019s conversations: ${held.length} to keep or drop.`);
+    for (const h of held) {
+      const why = lines.find((n) => n.note.startsWith(h.note))?.why;
+      const said = `Looking back over *${escapeMrkdwn(w.name)}*\u2019s conversations, this would have helped it:\n>${escapeMrkdwn(h.note)}${why ? `\n_${escapeMrkdwn(scrubOutbound(why))}_` : ''}\nIt isn\u2019t kept unless you say so.`;
+      void Promise.resolve(this.deps.tellManager?.(w.id, said, suggestionBlocks(said, noteDecisionValue(w.id, h.id)))).catch(() => undefined);
+    }
+    return { ok: true, suggested: held, read: conversations.length };
+    } finally {
+      this.lookingBack.delete(w.id);
+    }
+  }
+
+  /// Once a week, and only when someone has come back to it in a conversation
+  /// since. True if it spent a model turn.
+  private async lookBackDue(w: Worker, startedAt: number, asks: () => AskRecord[]): Promise<boolean> {
+    if (!this.deps.lookBack || !this.deps.workers.suggest) return false;
+    const last = this.deps.lookBacks?.get()[w.id] ?? startedAt;
+    if (this.now() - last < LOOK_BACK_EVERY_MS) return false;
+    if (!conversationsToRead(asks().filter((a) => a.workerId === w.id), last).length) return false;
+    // Marked first: a look back that fails waits a week, not a sweep.
+    this.deps.lookBacks?.set({ ...this.deps.lookBacks.get(), [w.id]: this.now() });
+    await this.lookBackOver(w, last, asks);
+    return true;
+  }
+
+  /// Look back now, over the last month: for its manager, from its page.
+  async lookBackNow(caller: OrgCaller, idOrName: string): Promise<Result<{ suggested: Array<{ id: string; note: string }>; read: number }>> {
+    const found = this.managed(caller, idOrName);
+    if (!found.ok) return found;
+    const res = await this.lookBackOver(found.worker, this.now() - LOOK_BACK_BY_HAND_MS);
+    if (res.ok) this.deps.lookBacks?.set({ ...this.deps.lookBacks.get(), [found.worker.id]: this.now() });
+    return res;
   }
 
   private reviewMessage(w: Worker, review: WorkerReview, result?: NonNullable<WorkerReview['suggestions'][number]['tested']>['result']): string {
@@ -8732,7 +8881,9 @@ export class OrgService {
   /// server: each worker with what it has learned and its journal, and its
   /// trust, manager and reporting line. Processes are added by whoever holds
   /// them (`orgMigrate.ts`). No secret value is in it.
-  exportOrg(caller: OrgCaller): Result<{ bundle: Omit<OrgBundle, 'processes'>; left: string[] }> {
+  /// `forHistory` (orgHistory.ts): without journals, which record work and
+  /// not setup, and with no line in the decision log for having looked.
+  exportOrg(caller: OrgCaller, opts: { forHistory?: boolean } = {}): Result<{ bundle: Omit<OrgBundle, 'processes'>; left: string[] }> {
     if (!isAdmin(this.policy(), caller)) return { ok: false, error: 'Only an admin can export the whole org.' };
     if (!this.deps.shareWorker) return { ok: false, error: 'Workers can’t be exported from this server.' };
     const policy = this.policy();
@@ -8743,7 +8894,7 @@ export class OrgService {
     let bytes = 0;
     const workers: OrgBundleWorker[] = [];
     for (const w of roster) {
-      const file = this.portableFile(w, { learned: true, journal: true, whole: true });
+      const file = this.portableFile(w, { learned: true, journal: !opts.forHistory, whole: true });
       if (file.yaml.length > ORG_BUNDLE_LIMITS.workerFile) return { ok: false, error: `${w.name}’s worker file is too large to move (${Math.ceil(file.yaml.length / 1_000_000)} MB; ${ORG_BUNDLE_LIMITS.workerFile / 1_000_000} MB at most). Trim what it knows, then export again.` };
       bytes += Buffer.byteLength(file.yaml, 'utf8');
       if (bytes > ORG_EXPORT_MAX_BYTES) return { ok: false, error: `The org is too large for one file (over ${ORG_EXPORT_MAX_BYTES / 1_000_000} MB, mostly workers’ journals and what they know). Retire workers you don’t need, or trim what they know, then export again.` };
@@ -8771,7 +8922,7 @@ export class OrgService {
         members: t.members.map((m) => ({ sourceId: m.workerId, role: m.role })),
       }));
     if (teams.length > ORG_BUNDLE_LIMITS.teams) return { ok: false, error: `This org has ${teams.length} teams; one org file holds ${ORG_BUNDLE_LIMITS.teams} at most. Disband the ones you don’t need, then export again.` };
-    this.record(caller, `Exported the org: ${workers.length} workers and ${teams.length} teams.`);
+    if (!opts.forHistory) this.record(caller, `Exported the org: ${workers.length} workers and ${teams.length} teams.`);
     return {
       ok: true,
       bundle: {

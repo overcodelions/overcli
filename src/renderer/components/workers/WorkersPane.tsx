@@ -4653,6 +4653,8 @@ const KIND_LABEL: Record<
   // Amber, alone among the kinds, because it is the only line in the journal
   // a person wrote — everything else is the worker's own record of itself.
   note: { text: "your note", cls: "text-amber-500" },
+  // Told by someone else, and not memory until its manager keeps it.
+  suggested: { text: "waiting for you", cls: "text-amber-600" },
   delegated: { text: "handed on", cls: "text-teal-500" },
   demoted: { text: "demoted", cls: "text-amber-600" },
   compacted: { text: "compacted", cls: "text-ink-faint" },

@@ -179,6 +179,31 @@ Every worker also reads your org's **handbook**, which an admin keeps on Setup �
 - **A flow other workers use** moves for them too, so the card says who. If one of them isn't yours, their manager or an admin moves it.
 - **"Here: … runs as …"** means that model's CLI isn't signed in on this server, so the step runs on one that is, at the same tier. Sign that CLI in (Admin page) to run it as written.
 
+### What it remembers
+
+A worker reads its **notes** before every answer, shift and run. That is its memory across conversations: a Slack thread remembers what was said in it, and nothing said there reaches another thread unless it became a note. Getting better over time means the right things becoming notes.
+
+**How something becomes a note**
+
+- **You tell it.** Say "remember…", "from now on…", "always…", "never…" or "next time…" and it notes it and says back what it noted. "Forget that" takes the last one back. If it sounds standing but you didn't say so, it asks **Should I keep doing this from now on?** An admin is taken at their word the same way.
+- **Someone else tells it.** When a person who can't approve its work corrects it in a way meant to last (what to call something, a fact it had wrong), it uses the correction in that conversation and does not keep it yet. It tells them that whether it sticks is up to its manager, and never promises "from now on". If it couldn't hold the correction (ten things already wait, or it carries a link or a command), it says so. **Keep it** and **Don't keep it** buttons appear in the thread where it was said, and on a message to you saying what was said and by whom. You or any admin can press them, one correction at a time, so it never waits on one person. Anyone else who presses is refused.
+- **It looks back.** Once a week the conversations where someone came back to it are read for what it should have known: a name it was corrected on, something explained to it twice, how a person wanted the answer. At most three lines come to you in Slack with the same two buttons. A week with no such conversation is skipped.
+- **You rate its work**, or add a note by hand on its Job tab.
+
+Nothing someone else said, and nothing a look back found, is kept until you or an admin keeps it. Until then the worker doesn't read it.
+
+**Where to see it**
+
+| Where | What is there |
+|---|---|
+| Job tab → **Notes it keeps** | Everything it has learned. **Remove** takes one back; a box adds one. |
+| Performance tab → **What it could remember** | What is waiting for you, each with **Keep it** and **Don't keep it**. **Look back now** reads the last month. A switch turns looking back off for this worker. |
+| Slack | A message for each thing waiting, with the same buttons. Typing `/worker <name> yes, keep doing this` or `/worker <name> no, just this once` lists everything waiting; say the same again within ten minutes to keep or drop all of it. If the worker has just asked you **Should I keep doing this from now on?**, your answer is to that question only, and it tells you how many more wait. |
+
+- **Notes stay until someone takes them back.** They are never trimmed with age. The rest of its journal (what it proposed, what was approved or turned down) keeps the newest 2,000 entries for each worker.
+- **At most ten things wait at once** for a worker. More are dropped until some are answered.
+- **Every note kept or removed is in the org's history**, with who did it: see [Setup → History](admins.md#setup--history).
+
 ## Setup
 
 The rest of the worker's **Setup** tab, step by step: **Basics**, **Where it works**, **Who it works with**, **When it works**, **How much it does alone**, and **Review**. Changes save as you make them.

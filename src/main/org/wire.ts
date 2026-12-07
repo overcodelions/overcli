@@ -36,7 +36,8 @@ import { draftHire, drafterDepsFor, saveDraftedHire } from './hireDraft';
 import { findOverlap } from './hireOverlap';
 import { rewriteJob } from './jobRewrite';
 import { reviewWork } from './workerReview';
-import { fileTuningWatchStart, fileWorkerReviewStore } from './orgStores';
+import { fileLookBackStore, fileTuningWatchStart, fileWorkerReviewStore } from './orgStores';
+import { lookBack } from './lookBack';
 import { pickPicture } from './pickPicture';
 import { oneShotDraftText, reviseFlowFromPrompt } from '../flows/drafter';
 import { reviseWorkerFromPrompt } from '../flows/workerDrafter';
@@ -376,6 +377,9 @@ export function createOrgService(
       journalFor: (id) => workerEngine.journalFor(id),
       remember: (id, text) => workerEngine.remember(id, text),
       forgetNote: (id, entryId) => workerEngine.forgetNote(id, entryId),
+      suggestions: (id) => workerEngine.suggestions(id),
+      decideSuggestion: (id, entryId, keep) => workerEngine.decideSuggestion(id, entryId, keep),
+      suggest: (id, lines) => workerEngine.suggest(id, lines),
       spentThisMonth: () => workerEngine.spendThisMonth(),
       runCostsThisMonth: () => {
         const d = new Date();
@@ -411,6 +415,8 @@ export function createOrgService(
     reviewWork: (input) => reviewWork(drafterDepsFor(runner), input),
     reviews: fileWorkerReviewStore,
     tuningWatchStart: fileTuningWatchStart,
+    lookBack: (input) => lookBack(drafterDepsFor(runner), input),
+    lookBacks: fileLookBackStore,
     saveTrialFlow: (flow) => {
       const saved = saveFlow({ flow, target: 'generated' });
       return saved.ok ? { ok: true } : saved;

@@ -14,6 +14,7 @@
 // so Slack can do exactly what that person could do in the console or over
 // MCP — and no more.
 
+import { NOTE_DROP_ACTION, NOTE_KEEP_ACTION, readNoteDecisionValue } from './noteActions';
 import type { OrgService, HireSummary, PendingHire, TriggerDraft, WaitingItem, WantedTool, WorkerSummary } from '../org/orgService';
 import type { AskRecord, ToolRequest } from '../org/orgStores';
 import type { ToolTrouble } from '../org/toolHealth';
@@ -1473,6 +1474,26 @@ export class SlackCommands {
     switch (action.action_id) {
       case OPEN_LINK_ACTION:
         return;
+      // What someone else told a worker to do from now on: its manager keeps
+      // it (a note every later conversation reads) or drops it.
+      case NOTE_KEEP_ACTION:
+      case NOTE_DROP_ACTION: {
+        // Anyone who may approve its work: its manager or an admin (the org
+        // checks). Pressed where it was said or on the manager's own message.
+        const which = readNoteDecisionValue(action.value);
+        if (!which) return;
+        const keep = action.action_id === NOTE_KEEP_ACTION;
+        const res = org.decideWorkerSuggestion(caller, which.workerId, which.entryId, keep);
+        if (!res.ok) {
+          // Answered already (from another message, or by typing it): say so
+          // and take the buttons away, not an error under a live-looking card.
+          if (/waiting/i.test(res.error)) return settle('That one was already answered.');
+          if (channel && threadTs) await this.reply(channel, threadTs, res.error);
+          return;
+        }
+        const line = res.notes[0] ?? '';
+        return settle(keep ? `Kept. ${res.worker} follows this from now on: \u201c${line}\u201d. Take it back any time on its page, under its notes.` : `Not kept: \u201c${line}\u201d. ${res.worker} won\u2019t carry it into other conversations.`);
+      }
       case ABOUT_SHARE_ACTION:
         return this.shareAbout(caller, action.value, channel, p.response_url);
       case PROC_APPROVE_ACTION:

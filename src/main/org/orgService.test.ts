@@ -1022,6 +1022,73 @@ describe('watching a worker for trouble', () => {
     expect(told).toEqual([]);
   });
 
+  // Learning from conversations nobody ended with "remember this".
+  describe('looking back over its conversations', () => {
+    const NOW = 10_000_000_000;
+    const LINE = 'Call it the classic dashboard, not the legacy dashboard.';
+    const turn = (id: string, conversation: string, at: number, over: Record<string, unknown> = {}) => ({ id, workerId: 'open', workerName: 'Open', by: 'Sam', text: `asked ${id}`, reply: `answered ${id}`, at, status: 'answered', via: 'slack', conversation, untrusted: true, ...over });
+    const lookingBack = (asks: unknown[], over: { caps?: Record<string, unknown>; found?: Array<{ note: string; why?: string }> | null } = {}) => {
+      const calm = setup({ bad: [], ...(over.caps ? { caps: over.caps } : {}) });
+      const base = (calm.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps;
+      const read: Array<{ knows: string[]; conversations: Array<{ turns: unknown[] }> }> = [];
+      const told: Array<{ text: string; blocks?: unknown[] }> = [];
+      let at: Record<string, number> = {};
+      const svc = new OrgService({
+        ...base,
+        asks: { list: () => asks, save: () => {} } as never,
+        lookBack: async (input) => (read.push(input), over.found === undefined ? [{ note: LINE, why: 'Sam said so twice' }] : over.found),
+        lookBacks: { get: () => at, set: (v) => (at = v) },
+        tellManager: async (_w, text, blocks) => (told.push({ text, ...(blocks ? { blocks } : {}) }), true),
+        workers: { ...base.workers, suggestions: () => [{ id: 'old', note: 'Already waiting.', at: 1 }], suggest: (_id, lines) => lines.map((note, i) => ({ id: `k${i + 1}`, note })) },
+      });
+      return { svc, read, told, at: () => at };
+    };
+
+    it('reads the ones where someone came back, and sends what it finds to be kept or dropped', async () => {
+      const { svc, read, told, at } = lookingBack([turn('a1', 't1', NOW - 2000), turn('a2', 't1', NOW - 1000), turn('b1', 't2', NOW - 500)]);
+      await svc.tuningWatchDue();
+      await new Promise((r) => setTimeout(r, 0));
+      expect(read).toHaveLength(1);
+      expect(read[0].conversations.map((c) => c.turns.length)).toEqual([2]);
+      expect(read[0].knows).toContain('Already waiting.');
+      expect(told).toHaveLength(1);
+      expect(told[0].text).toContain('Looking back over *Open*\u2019s conversations');
+      expect(told[0].text).toContain(`>${LINE}`);
+      expect(told[0].text).toContain('_Sam said so twice_');
+      expect(JSON.stringify(told[0].blocks)).toContain('"action_id":"overcli_note_keep","value":"open|k1"');
+      // Once a week, however often the watch comes round.
+      expect(at()).toEqual({ open: NOW });
+      await svc.tuningWatchDue();
+      expect(read).toHaveLength(1);
+    });
+
+    it('spends nothing when nobody came back to it, when it finds nothing to say, or with its watch off', async () => {
+      const quiet = lookingBack([turn('a1', 't1', NOW - 2000), turn('b1', 't2', NOW - 500)]);
+      await quiet.svc.tuningWatchDue();
+      expect([quiet.read, quiet.told, quiet.at()]).toEqual([[], [], {}]);
+      const nothing = lookingBack([turn('a1', 't1', NOW - 2000), turn('a2', 't1', NOW - 1000)], { found: [] });
+      await nothing.svc.tuningWatchDue();
+      expect([nothing.read.length, nothing.told]).toEqual([1, []]);
+      const off = lookingBack([turn('a1', 't1', NOW - 2000), turn('a2', 't1', NOW - 1000)], { caps: { lookBackOff: true } });
+      await off.svc.tuningWatchDue();
+      expect(off.read).toEqual([]);
+      // Its own switch: the watch for trouble being off doesn't stop it.
+      const only = lookingBack([turn('a1', 't1', NOW - 2000), turn('a2', 't1', NOW - 1000)], { caps: { tuningWatchOff: true } });
+      await only.svc.tuningWatchDue();
+      expect(only.read).toHaveLength(1);
+    });
+
+    it('can be asked for by its manager, and by nobody else', async () => {
+      const { svc, read } = lookingBack([turn('a1', 't1', NOW - 2000), turn('a2', 't1', NOW - 1000)]);
+      expect(await svc.lookBackNow(sam, 'Open')).toMatchObject({ ok: false });
+      expect(read).toEqual([]);
+      expect(await svc.lookBackNow(pat, 'Open')).toEqual({ ok: true, suggested: [{ id: 'k1', note: LINE }], read: 1 });
+      // Its Performance tab: the switch, when it last looked, what waits.
+      expect(svc.workerTuning(pat, 'Open')).toMatchObject({ ok: true, lookBack: { on: true, can: true, at: NOW, waiting: [{ id: 'old' }] } });
+      expect(svc.update(pat, 'Open', { lookBack: false })).toMatchObject({ ok: true });
+    });
+  });
+
   it('leaves alone a worker with no trouble, or its switch off', async () => {
     const calm = setup({ bad: [] });
     await calm.svc.tuningWatchDue();
@@ -2004,6 +2071,54 @@ describe('picking a stopped run up again', () => {
     expect(spent.svc.rerunRun(sam, 'r1' as never)).toEqual({ ok: true, step: 'push' });
     const under = await setUp([stopped()], { policy: { otherPeopleLimitUSD: 20 }, cost: 5 });
     expect(under.svc.rerunRun(pat, 'r1' as never)).toEqual({ ok: true, step: 'push' });
+  });
+});
+
+describe('a standing change told by someone who is not its manager', () => {
+  const LINE = 'Call it the classic dashboard, not the legacy dashboard.';
+  const setUp = () => {
+    const h = harness({ roster: [worker('open', { manager: { name: 'Pat', slackUserId: PAT }, visibility: 'org' })] });
+    const told: Array<{ workerId: string; text: string; blocks?: unknown[] }> = [];
+    const decided: Array<[string | undefined, boolean]> = [];
+    const deps = (h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps;
+    const svc = new OrgService({
+      ...deps,
+      tellManager: async (workerId, text, blocks) => (told.push({ workerId, text, ...(blocks ? { blocks } : {}) }), true),
+      workers: {
+        ...deps.workers,
+        runErrand: async () => ({ ok: true, result: { orchestrationId: 'o', count: 0, queued: 0, launchedNothing: true, reply: 'Fair point, I\u2019ll use that here.', suggested: [LINE] } }),
+        suggestions: () => [{ id: 's1', note: LINE, at: 5 }],
+        decideSuggestion: (_id, entryId, keep) => (decided.push([entryId, keep]), { ok: true, notes: [LINE] }),
+      },
+    });
+    return { svc, told, decided };
+  };
+
+  it('reaches its manager, with who said it and how to keep or drop it', async () => {
+    const { svc, told } = setUp();
+    const started = svc.startAsk(sam, 'Open', 'legacy is a harsh word for it', 'slack');
+    if (!started.ok) throw new Error(started.error);
+    // With its id, so whoever answers where it was said answers this one.
+    expect(await started.done).toMatchObject({ ok: true, reply: 'Fair point, I\u2019ll use that here.', suggested: [{ id: 's1', note: LINE }] });
+    expect(told).toHaveLength(1);
+    expect(told[0].workerId).toBe('open');
+    expect(told[0].text).toContain('Sam told *Open* something to do from now on');
+    expect(told[0].text).toContain(`>${LINE}`);
+    expect(told[0].text).toContain('It isn\u2019t kept unless you say so.');
+    // A button each way, saying which worker and which line it answers.
+    const actions = (told[0].blocks as Array<{ type: string; elements?: Array<{ action_id: string; value: string }> }>).find((b) => b.type === 'actions')!;
+    expect(actions.elements!.map((e) => [e.action_id, e.value])).toEqual([['overcli_note_keep', 'open|s1'], ['overcli_note_drop', 'open|s1']]);
+  });
+
+  it('is its manager\u2019s or an admin\u2019s to keep or drop, and nobody else\u2019s', () => {
+    const { svc, decided } = setUp();
+    expect(svc.workerSuggestions(sam, 'Open')).toMatchObject({ ok: false });
+    expect(svc.decideWorkerSuggestion(sam, 'Open', 's1', true)).toMatchObject({ ok: false });
+    expect(decided).toEqual([]);
+    expect(svc.workerSuggestions(pat, 'Open')).toEqual({ ok: true, suggestions: [{ id: 's1', note: LINE, at: 5 }] });
+    expect(svc.decideWorkerSuggestion(pat, 'Open', 's1', true)).toEqual({ ok: true, notes: [LINE], worker: 'Open' });
+    expect(svc.decideWorkerSuggestion({ slackUserId: BOSS, name: 'Bo', admin: true }, 'open', '', false)).toEqual({ ok: true, notes: [LINE], worker: 'Open' });
+    expect(decided).toEqual([['s1', true], [undefined, false]]);
   });
 });
 

@@ -15208,6 +15208,191 @@ export const CONSOLE_JS = String.raw`
       h('section', { class: 'panel pad stack' }, h('div', { class: 'row' }, h('span', { style: 'flex:1 1 260px' }, q), from, to, download), list)]);
   }
 
+  // ---- org history -------------------------------------------------------
+  // Every change to the org as a commit: who, what, the difference, the org
+  // as it was then as a file, and its rules or handbook put back.
+
+  /// A commit's difference, a block per file: what it is in plain words,
+  /// lines added in green and taken out in red, git's own headers left out.
+  function historyDiff(diff, files) {
+    var KIND = { workers: 'Worker', teams: 'Team', processes: 'Process' };
+    var SETUP_NAME = { 'setup/rules.json': 'Rules', 'setup/handbook.md': 'Handbook', 'setup/tools.json': 'Tools', 'setup/repos.json': 'Repos', 'setup/workspaces.json': 'Workspaces', 'setup/databases.json': 'Databases', 'setup/apis.json': 'APIs', 'org.json': 'The org' };
+    var title = function (path) {
+      if (SETUP_NAME[path]) return SETUP_NAME[path];
+      var m = /^(workers|teams|processes)\/(.+)--[A-Za-z0-9_-]+\.(yaml|json)$/.exec(path);
+      if (!m) return path;
+      return KIND[m[1]] + ' ' + m[2] + (m[1] === 'workers' ? (m[3] === 'json' ? ' · trust, manager and who it reports to' : ' · job, tools and notes') : '');
+    };
+    var changeOf = {};
+    (files || []).forEach(function (f) { changeOf[f.path] = f.change; });
+    var parts = (diff || '').split(/^diff --git /m).filter(function (p) { return p.trim(); });
+    if (!parts.length) return h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'No text changed.' });
+    return h('div', { class: 'stack', style: 'gap:8px' }, parts.map(function (part, i) {
+      var lines = part.split('\n');
+      var path = (/ b\/(.+)$/.exec(lines[0]) || [])[1] || lines[0];
+      var add = 0, del = 0;
+      var body = [];
+      lines.slice(1).forEach(function (l) {
+        if (/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename from|rename to|\\ No newline)/.test(l)) return;
+        if (l.indexOf('@@') === 0) { if (body.length) body.push(h('div', { class: 'faint', style: 'padding:2px 10px;font-size:11px', text: '⋯' })); return; }
+        var sign = l.charAt(0);
+        if (sign === '+') add++; else if (sign === '-') del++;
+        body.push(h('div', { style: 'padding:0 10px;white-space:pre-wrap;overflow-wrap:anywhere;' + (sign === '+' ? 'background:rgba(46,160,67,.2)' : sign === '-' ? 'background:rgba(248,81,73,.2)' : 'opacity:.75'), text: (sign === '+' ? '+ ' : sign === '-' ? '− ' : '  ') + l.slice(1) }));
+      });
+      return h('details', { open: i < 3, style: 'border:1px solid rgba(127,127,127,.25);border-radius:8px;overflow:hidden' },
+        h('summary', { style: 'padding:8px 10px;cursor:pointer;font-size:13px' }, h('b', { style: 'font-weight:600', text: title(path) }),
+          h('span', { class: 'faint', style: 'font-size:12.5px', text: ' · ' + (changeOf[path] || 'changed') + (add || del ? ' · ' + add + ' added, ' + del + ' removed' : '') })),
+        h('div', { style: 'font-family:var(--mono, monospace);font-size:12px;line-height:1.55;max-height:360px;overflow:auto;padding:4px 0' }, body));
+    }));
+  }
+
+  function viewOrgHistory() {
+    var PAGE = 50, offset = 0;
+    var list = h('div', { 'aria-live': 'polite' }, thinking('Loading…'));
+    var status = h('p', { class: 'faint', style: 'font-size:13px;margin:0' });
+    var out = h('div', { 'aria-live': 'polite' });
+    var range = h('span', { class: 'faint', style: 'font-size:12.5px' });
+    var prev = h('button', { class: 'btn small', text: 'Newer' });
+    var next = h('button', { class: 'btn small', text: 'Older' });
+    var detail = function (e, slot) {
+      fill(slot, thinking('Loading what changed…'));
+      api('GET', '/api/admin/history/' + e.hash).then(function (x) {
+        if (x.ok === false) { fill(slot, msg(x)); return; }
+        var result = h('div', { 'aria-live': 'polite' });
+        var download = h('button', { class: 'btn small', text: 'Download the org as it was' });
+        download.onclick = function () {
+          var restore = busy(download, 'Preparing…');
+          api('GET', '/api/admin/history/' + e.hash + '/export').then(function (r) {
+            restore();
+            if (r.ok === false) { fill(result, msg(r)); return; }
+            var a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(r.bundle, null, 2)], { type: 'application/json' })), download: r.filename });
+            document.body.appendChild(a); a.click(); a.remove();
+            fill(result, msg(r, 'Downloaded ' + r.filename + '. It is an org file: Setup → Move org on any server brings it in. No keys or journals are in it.'));
+          });
+        };
+        var put = function (part, label, were) {
+          var b = h('button', { class: 'btn small quiet', text: 'Put ' + label + ' back…' });
+          b.onclick = function () {
+            var restore = busy(b, 'Checking…');
+            api('POST', '/api/admin/history/' + e.hash + '/restore', { part: part, dryRun: true }).then(function (d) {
+              restore();
+              if (d.ok === false) { fill(result, msg(d)); return; }
+              if (!d.changes.length) { fill(result, msg(d, 'Already the same as then. Nothing to put back.')); return; }
+              if (!window.confirm('Put ' + label + ' back to how ' + were + ' on ' + new Date(e.at).toLocaleString() + '? This changes: ' + d.changes.join(', ') + '. How it is today stays in the history.')) return;
+              var again = busy(b, 'Putting back…');
+              api('POST', '/api/admin/history/' + e.hash + '/restore', { part: part }).then(function (r) {
+                again();
+                fill(result, msg(r, 'Done. Changed: ' + (r.changes || []).join(', ') + '.'));
+              });
+            });
+          };
+          return b;
+        };
+        fill(slot, h('div', { class: 'stack', style: 'gap:10px' },
+          historyDiff(x.diff, x.entry.files),
+          x.cut ? h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'The difference is long: this is the start of it.' }) : null,
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, download, put('rules', 'the rules', 'they were'), put('handbook', 'the handbook', 'it was')),
+          h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'A worker goes back from its own History tab.' }),
+          result));
+      });
+    };
+    // Backup: a copy of every commit in a repository somewhere else.
+    var bkState = h('p', { style: 'font-size:13.5px;margin:0' });
+    var bkOut = h('div', { 'aria-live': 'polite' });
+    var bkUrl = h('input', { type: 'url', placeholder: 'https://host/owner/repository.git', 'aria-label': 'Repository address', autocomplete: 'off', style: 'flex:2 1 320px' });
+    var bkUser = h('input', { type: 'text', placeholder: 'Name (optional)', 'aria-label': 'Sign-in name', autocomplete: 'off', style: 'flex:0 1 150px' });
+    var bkToken = h('input', { type: 'password', placeholder: 'Token that can write to it', 'aria-label': 'Token', autocomplete: 'off', 'data-1p-ignore': 'true', 'data-lpignore': 'true', style: 'flex:1 1 220px' });
+    var bkSave = h('button', { class: 'btn go', text: 'Save and push' });
+    var bkPush = h('button', { class: 'btn small', text: 'Push now' });
+    var bkStop = h('button', { class: 'btn small quiet', text: 'Stop backing up…' });
+    var pushed = function (r, done) { return msg(r, r.pushed ? done : 'Saved, but the push didn’t go through. ' + (r.why || '') + ' It is tried again within ten minutes and at the next change.'); };
+    var drawBackup = function (b) {
+      bkState.textContent = !b.set ? 'Not backed up. The history is on this server’s disk only: a copy somewhere else is what survives losing it.'
+        : 'Backed up to ' + b.url + '.' + (b.at ? (b.ok ? ' Last pushed ' + ago(b.at) + '.' : ' The last push failed ' + ago(b.at) + ': ' + (b.why || '') + ' It is tried again within ten minutes.') : ' Not pushed yet since the server started.');
+      bkPush.hidden = !b.set; bkStop.hidden = !b.set;
+      bkSave.textContent = b.set ? 'Change and push' : 'Save and push';
+      if (b.set && !bkUrl.value) bkUrl.value = b.url;
+    };
+    bkSave.onclick = function () {
+      if (!bkUrl.value.trim()) { bkUrl.focus(); return; }
+      var restore = busy(bkSave, 'Pushing…');
+      api('POST', '/api/admin/history/backup', { url: bkUrl.value, username: bkUser.value, token: bkToken.value }).then(function (r) {
+        restore();
+        fill(bkOut, r.ok === false ? msg(r) : pushed(r, 'Saved and pushed. Every change goes there from now on.'));
+        if (r.ok !== false) { bkToken.value = ''; load(); }
+      });
+    };
+    bkPush.onclick = function () {
+      var restore = busy(bkPush, 'Pushing…');
+      api('POST', '/api/admin/history/backup/push', {}).then(function (r) {
+        restore();
+        fill(bkOut, r.ok === false ? msg(r) : pushed(r, 'Pushed.'));
+        if (r.ok !== false) load();
+      });
+    };
+    bkStop.onclick = function () {
+      if (!window.confirm('Stop backing up the org’s history? The address and token are forgotten here. What was already pushed stays where it is.')) return;
+      var restore = busy(bkStop, 'Stopping…');
+      api('POST', '/api/admin/history/backup/remove', {}).then(function (r) {
+        restore();
+        fill(bkOut, msg(r, 'Stopped. Nothing more is pushed.'));
+        if (r.ok !== false) { bkUrl.value = ''; load(); }
+      });
+    };
+    var backupBox = card('ohbackup', 'Backup', null, [h('div', { class: 'stack', style: 'gap:10px' }, bkState,
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, bkUrl, bkUser, bkToken),
+      h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'An empty private repository, by its https address, and a token that can write to that one repository. The token is kept in this server’s secrets store and is never part of what is pushed. Leave the token blank to keep the one already saved for that host. Keep the repository private: it holds every worker’s job and notes.' }),
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' }, bkSave, bkPush, bkStop), bkOut)]);
+    var draw = function (x) {
+      status.textContent = x.keeping === false ? 'History is off on this server: git couldn’t be run. The server’s log says why.'
+        : x.failing ? 'The last save didn’t go through. It is tried again at the next change, and the server’s log says why.'
+        : 'Each change is committed to a git repository on this server (org-history, beside its data).';
+      drawBackup(x.backup || {});
+      if (!x.entries.length) { fill(list, h('p', { class: 'muted', text: 'Nothing kept yet. The first version is saved a moment after the server starts.' })); }
+      else fill(list, x.entries.map(function (e) {
+        var slot = h('div');
+        var shown = false;
+        var toggle = h('button', { class: 'linkish', style: 'font-size:13px', text: plural(e.files.length, 'file', 'files') + ' · show' });
+        toggle.onclick = function () {
+          shown = !shown;
+          toggle.textContent = plural(e.files.length, 'file', 'files') + (shown ? ' · hide' : ' · show');
+          if (shown) detail(e, slot); else fill(slot, null);
+        };
+        return h('div', { class: 'stack', style: 'gap:6px;padding:10px 0;border-top:1px solid rgba(127,127,127,.25)' },
+          h('div', { class: 'row', style: 'gap:10px;align-items:baseline;flex-wrap:wrap' },
+            h('span', { class: 'faint', style: 'font-size:12.5px', text: new Date(e.at).toLocaleString() }),
+            h('span', { style: 'flex:1 1 320px' }, h('b', { style: 'font-weight:600', text: e.by }), ' · ' + e.what),
+            toggle),
+          e.more.length ? h('ul', { style: 'margin:0;padding-left:18px;font-size:12.5px' }, e.more.map(function (m) { return h('li', { class: 'faint', text: m }); })) : null,
+          slot);
+      }));
+      range.textContent = x.total ? (offset + 1) + '–' + (offset + x.entries.length) + ' of ' + x.total : '';
+      prev.disabled = offset === 0;
+      next.disabled = offset + x.entries.length >= x.total;
+    };
+    var load = function () {
+      api('GET', '/api/admin/history?limit=' + PAGE + '&offset=' + offset).then(function (x) {
+        if (x.ok === false) { fill(list, msg(x)); status.textContent = ''; return; }
+        draw(x);
+      });
+    };
+    prev.onclick = function () { offset = Math.max(0, offset - PAGE); load(); };
+    next.onclick = function () { offset += PAGE; load(); };
+    var save = h('button', { class: 'btn', text: 'Save a version now' });
+    save.onclick = function () {
+      var restore = busy(save, 'Saving…');
+      api('POST', '/api/admin/history/save', {}).then(function (r) {
+        restore();
+        fill(out, msg(r, r.saved ? 'Saved.' : 'Nothing has changed since the last version.'));
+        if (r.ok !== false) { offset = 0; load(); }
+      });
+    };
+    load();
+    return Promise.resolve([head('History', 'Every change to the org, and the org as it was then.'),
+      backupBox,
+      h('section', { class: 'panel pad stack' }, status, h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, save, h('span', { style: 'flex:1' }), prev, next, range), out, list)]);
+  }
+
   // ---- library -----------------------------------------------------------
 
   var SOURCE = { watch: 'Watch', webhook: 'Webhook', slack: 'Slack', ask: 'Asked' };
@@ -18510,7 +18695,8 @@ export const CONSOLE_JS = String.raw`
       ['teams', 'Groups', 'Groups of people. A worker set to "my team may ask it" is open to everyone who shares a team with its manager.'],
       ['signin', 'Sign-in', 'Let people sign in with the company account (Okta, Entra ID, Google — anything that speaks OpenID Connect).'],
       ['records', 'Records', 'How long the decision log, finished runs and each run’s step-by-step activity are kept. Older ones are deleted each night. Left blank, records stay forever and run activity a week.'],
-      ['move', 'Move org', 'Take every worker, team and process to another server in one file, or bring them in from one. No keys go.']] },
+      ['move', 'Move org', 'Take every worker, team and process to another server in one file, or bring them in from one. No keys go.'],
+      ['history', 'History', 'Every change to the org’s workers, teams, processes and setup: who made it, what it changed, and the org as it was then.']] },
     { group: 'Workers', pages: [
       ['hiring', 'Hiring', 'Who may hire, what their workers may cost before a hire needs approval, and who approves.'],
       ['roles', 'Role catalog', 'Approved jobs on the Hire page. Hiring one skips the interview, and its tools need no approver.'],
@@ -18535,7 +18721,7 @@ export const CONSOLE_JS = String.raw`
   // The old Rules tab's address opens its first page.
   var SETUP_OLD = { rules: 'general' };
   var SETUP_RULES = { general: 1, teams: 1, signin: 1, records: 1, hiring: 1, roles: 1, spending: 1, capacity: 1, servers: 1, redaction: 1, models: 1, permissions: 1 };
-  var SETUP_LEARN = { move: 'setup--move-org', offers: 'setup--from-desktops', ready: 'setup--readiness', tools: 'setup--tools', repos: 'setup--repos', databases: 'setup--databases', apis: 'setup--apis', systems: 'setup--apps-to-test', secrets: 'setup--secrets', toolchains: 'setup--toolchains', handbook: 'setup--handbook', capacity: 'setup--capacity', people: 'people', permissions: 'setup--permissions', redaction: 'setup--data-protection', models: 'setup--models' };
+  var SETUP_LEARN = { history: 'setup--history', move: 'setup--move-org',offers: 'setup--from-desktops', ready: 'setup--readiness', tools: 'setup--tools', repos: 'setup--repos', databases: 'setup--databases', apis: 'setup--apis', systems: 'setup--apps-to-test', secrets: 'setup--secrets', toolchains: 'setup--toolchains', handbook: 'setup--handbook', capacity: 'setup--capacity', people: 'people', permissions: 'setup--permissions', redaction: 'setup--data-protection', models: 'setup--models' };
   /// Words people search for that a Setup page's own title and blurb don't
   /// say, so the finder takes "concurrency" to Capacity.
   var SETUP_WORDS = {
@@ -18545,6 +18731,7 @@ export const CONSOLE_JS = String.raw`
     signin: 'sso okta entra google oidc openid login single sign-on',
     records: 'retention history audit log delete keep days',
     move: 'migrate migration export import transfer backup new server cloud bundle',
+    history: 'versions version control git commits changes diff difference audit who changed undo restore rollback roll back revert backup remote repository disaster recovery',
     hiring: 'hire approve approval allowance web pages fetch browsing urls',
     roles: 'roles catalog templates jobs starter',
     tuning: 'tune improve refused blocked approvals approval waiting problems fix patterns health',
@@ -18617,7 +18804,7 @@ export const CONSOLE_JS = String.raw`
     var headNode = head(page[1], page[2],
       h('a', { class: 'btn small', href: '/docs/admins#' + learn, target: '_blank', rel: 'noopener', text: 'Learn more ↗' }), null);
     setChrome([['Setup', function () { go('setup', { setupTab: 'ready' }); }]].concat(group ? [[group]] : [], [[page[1]]]));
-    var body = tab === 'people' ? viewPeople() : tab === 'move' ? viewMoveOrg() : tab === 'tuning' ? viewOrgTuning() : tab === 'capacity' ? viewCapacity() : tab === 'offers' ? viewOffers() : tab === 'tools' ? viewTools() : tab === 'repos' ? viewRepos() : tab === 'databases' ? viewDatabases() : tab === 'apis' ? viewApis() : tab === 'systems' ? viewSystems() : tab === 'secrets' ? viewSecrets() : tab === 'toolchains' ? viewToolchains() : tab === 'handbook' ? viewHandbook() : SETUP_RULES[tab] ? viewRules(tab) : readiness();
+    var body = tab === 'people' ? viewPeople() : tab === 'move' ? viewMoveOrg() : tab === 'history' ? viewOrgHistory() : tab === 'tuning' ? viewOrgTuning() : tab === 'capacity' ? viewCapacity() : tab === 'offers' ? viewOffers() : tab === 'tools' ? viewTools() : tab === 'repos' ? viewRepos() : tab === 'databases' ? viewDatabases() : tab === 'apis' ? viewApis() : tab === 'systems' ? viewSystems() : tab === 'secrets' ? viewSecrets() : tab === 'toolchains' ? viewToolchains() : tab === 'handbook' ? viewHandbook() : SETUP_RULES[tab] ? viewRules(tab) : readiness();
     return body.then(function (nodes) {
       // People keeps its own heading, which carries Invite people.
       return [h('div', { class: 'setup' }, rail, h('div', { class: 'setup-body' }, narrow, tab === 'people' ? null : headNode, tab === 'ready' || tab === 'people' ? nodes : nodes.slice(1)))];
@@ -21123,6 +21310,58 @@ export const CONSOLE_JS = String.raw`
     var watch = h('input', { type: 'checkbox', checked: true });
     var watchOff = h('p', { class: 'faint', hidden: true, style: 'margin:8px 0 0;font-size:12.5px', text: 'It’s off for the whole org. An admin can turn it on under Setup → Hiring.' });
     watch.onchange = function () { post('/update', { patch: { tuningWatch: watch.checked } }); };
+    // Looking back over its conversations: what it could remember, each for
+    // its manager or an admin to keep or drop, with its own switch.
+    var lookOn = h('input', { type: 'checkbox', checked: true });
+    var lookNow = h('button', { class: 'btn', text: 'Look back now' });
+    var lookOut = h('div', { 'aria-live': 'polite' });
+    var lookList = h('div', { class: 'stack', style: 'gap:0' });
+    var lookWhen = h('span', { class: 'faint', style: 'font-size:12.5px' });
+    var lookOrgOff = false;
+    var drawLook = function (lb) {
+      lb = lb || { on: true, can: false, waiting: [] };
+      lookOn.checked = lb.on !== false;
+      lookNow.hidden = !lb.can;
+      lookOrgOff = lb.orgOff === true;
+      lookWhen.textContent = (lookOrgOff ? 'Looking back on its own is off for the whole org. An admin can turn it on under Setup → Hiring. ' : '') + (lb.at ? 'Last looked ' + when(lb.at) + '.' : '');
+      var waiting = lb.waiting || [];
+      lookList.replaceChildren.apply(lookList, waiting.length ? waiting.map(function (n) {
+        var decide = function (button, keeping) {
+          var restore = busy(button, keeping ? 'Keeping…' : 'Dropping…');
+          post('/journal/suggested', { entryId: n.id, keep: keeping }).then(function (r) {
+            restore();
+            if (r.ok === false) { lookOut.replaceChildren(msg(r)); return; }
+            lookOut.replaceChildren(msg(r, keeping ? 'Kept. It reads this from its next turn.' : 'Not kept.'));
+            load();
+          });
+        };
+        var keep = h('button', { class: 'btn small', text: 'Keep it', onclick: function () { decide(keep, true); } });
+        var drop = h('button', { class: 'btn small quiet', text: 'Don’t keep it', onclick: function () { decide(drop, false); } });
+        return h('div', { class: 'stack', style: 'gap:6px;padding:10px 0;border-top:1px solid rgba(127,127,127,.25)' },
+          h('span', { style: 'font-size:13.5px', text: n.note }),
+          h('div', { class: 'row', style: 'gap:8px;align-items:center' }, keep, drop, h('span', { class: 'faint', style: 'font-size:12.5px', text: when(n.at) })));
+      }) : [h('p', { class: 'muted', style: 'margin:0;font-size:13px', text: 'Nothing is waiting.' })]);
+    };
+    lookOn.onchange = function () {
+      lookOn.disabled = true;
+      post('/update', { patch: { lookBack: lookOn.checked } }).then(function (x) {
+        lookOn.disabled = false;
+        if (x.ok === false) { lookOn.checked = !lookOn.checked; lookOut.replaceChildren(msg(x)); return; }
+        lookOut.replaceChildren(msg(x, !lookOn.checked ? 'Off. Its conversations aren’t read.' : lookOrgOff ? 'On for this worker, but looking back is off for the whole org, so it won’t run on its own.' : 'On. It looks back once a week.'));
+      });
+    };
+    lookNow.onclick = function () {
+      var restore = busy(lookNow, 'Reading its conversations…');
+      post('/journal/lookback', {}).then(function (x) {
+        restore();
+        if (x.ok === false) { lookOut.replaceChildren(msg(x)); return; }
+        var found = (x.suggested || []).length;
+        lookOut.replaceChildren(msg(x, !x.read ? 'Nobody came back to it in a conversation in the last month, so there was nothing to read.'
+          : !found ? 'Read ' + x.read + ' ' + plural(x.read, 'conversation', 'conversations') + '. Nothing worth keeping.'
+          : 'Found ' + found + '. Keep or drop each below.'));
+        load();
+      });
+    };
 
     // Kept on the server, and the scoreboard then marks the change.
     var mark = function (s, st) {
@@ -21501,6 +21740,7 @@ export const CONSOLE_JS = String.raw`
         watch.checked = x.watching !== false;
         watch.disabled = x.orgWatching === false;
         watchOff.hidden = x.orgWatching !== false;
+        drawLook(x.lookBack);
         drawSide(); drawResults();
       });
     };
@@ -21543,7 +21783,11 @@ export const CONSOLE_JS = String.raw`
         card('tuwrong', 'What’s wrong?', null, [h('div', { class: 'stack', style: 'gap:10px' }, fromOrg, complaint, h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:center' }, go, h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Enter to review · Shift or ⌘+Enter for a new line' })))]),
         card('tusaid', 'What people said', null, [said], true),
         card('tupast', 'Reviews', null, [past], true),
-        card('tuwatch', 'Watch for trouble', null, [h('label', { class: 'row', style: 'gap:8px;flex-wrap:nowrap;align-items:flex-start;font-size:13.5px' }, watch, h('span', { text: 'When its runs keep hitting trouble, overgo reviews them, tries a fix on a past job and tells you in Slack. At most once a week, and only runs from after it started watching count. It never applies a change by itself.' })), watchOff])),
+        card('tuwatch', 'Watch for trouble', null, [h('label', { class: 'row', style: 'gap:8px;flex-wrap:nowrap;align-items:flex-start;font-size:13.5px' }, watch, h('span', { text: 'When its runs keep hitting trouble, overgo reviews them, tries a fix on a past job and tells you in Slack. At most once a week, and only runs from after it started watching count. It never applies a change by itself.' })), watchOff]),
+        card('tulook', 'What it could remember', null, [h('div', { class: 'stack', style: 'gap:10px' },
+          h('label', { class: 'row', style: 'gap:8px;flex-wrap:nowrap;align-items:flex-start;font-size:13.5px' }, lookOn, h('span', { text: 'Once a week, overgo reads the conversations where someone came back to it, for what it should have known: a name it was corrected on, something explained twice. What it finds waits here and goes to you in Slack. Nothing is kept unless you or an admin keeps it.' })),
+          h('div', { class: 'row', style: 'gap:10px;flex-wrap:wrap;align-items:center' }, lookNow, lookWhen),
+          lookList, lookOut)])),
       h('div', { style: 'min-width:0' }, card('tufound', 'What its work shows', null, [results]))));
   }
 

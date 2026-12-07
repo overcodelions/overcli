@@ -68,6 +68,9 @@ export interface WorkerCaps {
   roleToolsAlways?: boolean;
   /// Don't look for trouble in its work by itself (OrgService.tuningWatchDue).
   tuningWatchOff?: boolean;
+  /// Don't read its conversations for what it should have known
+  /// (OrgService.lookBackDue). Its own switch: the watch for trouble can stay on.
+  lookBackOff?: boolean;
   runIn: 'worktree' | 'cwd';
   /// Let worker-owned runs cross the runtime's push/message/service-update
   /// boundary without a per-step approval. Optional so workers persisted by
@@ -612,6 +615,11 @@ export type WorkerJournalKind =
   /// same way its own history does. Carries the orchestrationId of the turn
   /// it was written against, so the desk can show it where it was left.
   | 'note'
+  /// A standing change someone OTHER than its manager told it (a correction
+  /// in a Slack thread: "don't call it the legacy portal"). Not memory yet:
+  /// no planning turn reads it. It waits for the manager, who keeps it (it
+  /// becomes a `note`) or drops it. The worker told whoever said it as much.
+  | 'suggested'
   /// A weekly compaction pass ran and archived some of this worker's older
   /// filed work. Journal entries themselves are never folded — see
   /// `WorkerEngine.compactIfDue`.
@@ -753,6 +761,9 @@ export interface WorkerErrandResult {
   reply: string;
   /// One-tap answers the worker offered its manager, when it asked them to decide.
   choices?: string[];
+  /// Standing changes someone other than its manager told it in this ask,
+  /// now waiting for the manager to keep or drop (journal kind `suggested`).
+  suggested?: string[];
 }
 
 export function computeWorkerScorecard(

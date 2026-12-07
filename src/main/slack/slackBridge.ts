@@ -516,7 +516,7 @@ export class SlackBridge {
     this.reviewReply = tap;
   }
 
-  private async toFrontDoor(ev: { type?: string; channel?: string; ts?: string; thread_ts?: string; user?: string; text?: string; files?: SlackFile[] }, dm: boolean): Promise<void> {
+  private async toFrontDoor(ev: { type?: string; channel?: string; ts?: string; thread_ts?: string; user?: string; text?: string; files?: SlackFile[] }, dm: boolean, addressed = false): Promise<void> {
     if (!this.frontDoor || !ev.channel || !ev.ts || !ev.user) return;
     try {
       await this.frontDoor.onMessage({
@@ -527,6 +527,7 @@ export class SlackBridge {
         text: ev.text ?? '',
         ...(ev.files?.length ? { files: ev.files } : {}),
         ...(ev.type === 'app_mention' ? { mentioned: true } : {}),
+        ...(addressed ? { addressed: true } : {}),
         dm,
       });
     } catch (err) {
@@ -596,6 +597,14 @@ export class SlackBridge {
         this.frontDoor.adopt(run.channel, run.threadTs, { id: run.workerId, name: run.workerName });
         route(`the front door, for ${run.workerName} (a settled run thread)`);
         return this.toFrontDoor(ev, false);
+      }
+      // "@Triage look at this", typed without mentioning the bot: no Slack
+      // member is called that, so it arrives as plain text. The front door
+      // takes it when it names a worker this person can ask, and leaves
+      // anything else alone: it is people talking.
+      if (ev.type === 'message' && /^\s*@[a-z0-9]/i.test(ev.text ?? '')) {
+        route('the front door (a worker named with @, perhaps)');
+        return this.toFrontDoor(ev, false, true);
       }
       if (ev.thread_ts) route('nothing: not a thread anyone here is waiting on');
       return;

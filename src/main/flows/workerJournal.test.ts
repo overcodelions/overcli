@@ -83,6 +83,40 @@ describe('workerJournal', () => {
     expect(store.digestWorkerJournal('worker-1')).toBe('2024-01-02 proposed: New\n2024-01-01 proposed: Old');
   });
 
+  it('leaves what waits for the manager out of the digest: it is not memory yet', async () => {
+    const store = await freshStore();
+    store.appendWorkerJournalEntry(makeEntry({ id: 'kept', kind: 'note', at: Date.UTC(2024, 0, 1), title: '', note: 'Use the staging numbers.' }));
+    store.appendWorkerJournalEntry(makeEntry({ id: 'waiting', kind: 'suggested', at: Date.UTC(2024, 0, 2), title: '', note: 'Call it the classic dashboard.' }));
+    expect(store.digestWorkerJournal('worker-1')).toBe('2024-01-01 note: Use the staging numbers.');
+    expect(store.loadWorkerJournal('worker-1').map((e) => e.id)).toEqual(['waiting', 'kept']);
+  });
+
+  it('caps each worker on its own, so a busy one never pushes a quiet one\u2019s history out', async () => {
+    const first = await freshStore();
+    first.appendWorkerJournalEntry(makeEntry({ id: 'quiet-rejected', workerId: 'quiet', kind: 'rejected', at: 1, title: 'Rewrite the importer' }));
+    for (let i = 0; i < first.WORKER_JOURNAL_MAX_ENTRIES + 10; i++) {
+      first.appendWorkerJournalEntry(makeEntry({ id: `busy-${i}`, workerId: 'busy', at: 10 + i }));
+    }
+    const second = await freshStore();
+    expect(second.loadWorkerJournal('busy')).toHaveLength(second.WORKER_JOURNAL_MAX_ENTRIES);
+    expect(second.loadWorkerJournal('busy').at(-1)?.id).toBe('busy-10');
+    // Older than everything the busy one kept, and still there.
+    expect(second.workerRejectedTitles('quiet')).toEqual(['rewrite the importer']);
+  }, 15_000);
+
+  it('never trims a note, however old, and does not count it against the cap', async () => {
+    const first = await freshStore();
+    first.appendWorkerJournalEntry(makeEntry({ id: 'old-note', kind: 'note', at: 1, title: '', note: 'Skip the billing repo.' }));
+    for (let i = 0; i < first.WORKER_JOURNAL_MAX_ENTRIES + 10; i++) {
+      first.appendWorkerJournalEntry(makeEntry({ id: `entry-${i}`, at: 10 + i }));
+    }
+    const second = await freshStore();
+    const loaded = second.loadWorkerJournal('worker-1');
+    expect(loaded.filter((e) => e.kind === 'note').map((e) => e.note)).toEqual(['Skip the billing repo.']);
+    expect(loaded.filter((e) => e.kind !== 'note')).toHaveLength(second.WORKER_JOURNAL_MAX_ENTRIES);
+    expect(second.digestWorkerJournal('worker-1')).toContain('note: Skip the billing repo.');
+  }, 15_000);
+
   it('caps the journal at the maximum entry count while retaining the newest entry', async () => {
     const first = await freshStore();
     for (let i = 0; i < first.WORKER_JOURNAL_MAX_ENTRIES + 10; i++) {

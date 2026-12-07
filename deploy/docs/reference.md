@@ -14,6 +14,7 @@ Set these in `deploy/.env`, the task definition, or the shell. Secrets can also 
 | `OVERCLI_METRICS_TOKEN` | When set, `/metrics` requires `Authorization: Bearer <this>`. |
 | `OVERCLI_TRUST_PROXY` | `1` behind a load balancer or proxy that sets `X-Forwarded-*`. |
 | `OVERCLI_PUBLISHED_ON_LOOPBACK` | `1` when the port is published on the host's loopback only, so a browser on that host counts as local and may send passwords over http. The compose file sets it; remove it if you open the port. |
+| `OVERCLI_ORG_HISTORY` | `off` stops the server keeping the org's history (Setup → History). On when unset. |
 | `TZ` | Time zone for schedules. Unset: the org's `timezone` from `org.json`. |
 
 ### The model
@@ -35,6 +36,8 @@ Set these in `deploy/.env`, the task definition, or the shell. Secrets can also 
 | `OVERCLI_SECRETS` | Where secrets live: unset (an encrypted file), `aws:<prefix>`, or `gcp:<project>[/<prefix>]`. |
 | `OVERCLI_SECRETS_KEY` | The encrypted file's key. Keep it apart from the volume. |
 | `OVERCLI_SECRETS_READONLY` | `1` when secrets are managed elsewhere (Terraform). |
+
+The store also holds two secrets of the server's own, which are not on Setup → Secrets and are never set in the environment: the key people's connected accounts are sealed with, and `OVERCLI_HISTORY_BACKUP_LOGIN`, the sign-in for where the org's history is backed up (set on Setup → History; see [Backup](admins.md#backup)).
 
 ### Workers' AWS access
 
@@ -131,6 +134,7 @@ Connect Claude Code, Claude Desktop or Codex to `<server>/mcp` with your key. Wh
 | You type | Does |
 |---|---|
 | `@overgo <request>` or a DM | Whoever fits takes it; answers in the thread |
+| `@<worker's name> <request>` in a channel the app is in | That worker takes it, without mentioning the app. Only for a worker you may ask, and only a request or a question: thanks, or talk about the worker, is left alone with no reply |
 | `/worker`, `/worker <name> ask <text>`, `/worker waiting` | List, ask, what's waiting on you |
 | `/worker list here` | Posts the workers anyone in the org can ask into the channel, for everyone in it to see. Paused workers and ones shared with only some people are left out |
 | `/worker <name> edit` | A form to change its job, trust, schedule, budget, who can ask it |
@@ -154,6 +158,8 @@ The app's scopes and events are in `src/main/slack/slack-app-manifest.yml`. Rein
 | `org/` | Sign-ins (hashed), invites, the decision log, ratings, asks, triggers, the Library's event deliverables, repos |
 | `org/handbook.md` | The handbook every worker reads |
 | `org/worker-versions.json` | Each worker's history, for Restore |
+| `org-history/` | The org's history: a git repository with a commit for each change to its workers, teams, processes and setup. No secret is in it. See [Setup → History](admins.md#setup--history) |
+| `org/look-back.json` | When each worker's conversations were last looked back over |
 | `org/tool-requests.json`, `org/tool-health.json` | Tool requests, and tools that are failing |
 | `secrets.enc` | Encrypted secrets (file store) |
 | `workers/`, `flows/`, `teams/` | Workers, their flows, teams |

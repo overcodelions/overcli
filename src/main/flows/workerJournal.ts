@@ -13,6 +13,11 @@ import type { WorkerJournalEntry } from '../../shared/flows/worker';
 // so main-side callers and tests keep importing them from here.
 export type { WorkerJournalEntry, WorkerJournalKind } from '../../shared/flows/worker';
 
+/// How much of what happened is kept, PER WORKER. It was one cap on the
+/// whole shared file, so a busy worker pushed a quiet one's history out, and
+/// with it the rejections that stop it proposing the same thing again.
+/// Notes don't count against it and are never trimmed: they are what the
+/// worker was told to remember, and go only when someone takes them back.
 export const WORKER_JOURNAL_MAX_ENTRIES = 2000;
 export const WORKER_JOURNAL_DIGEST_LIMIT = 40;
 
@@ -31,13 +36,39 @@ let journalIds: Set<string> | null = null;
 /// in one pass, and re-reading + re-parsing the whole shared file N times for
 /// N workers is the same file read N times.
 let journalEntries: WorkerJournalEntry[] | null = null;
+/// The same entries by worker, built when first asked for: a worker's journal
+/// is read without going through every other worker's.
+let journalByWorker: Map<string, WorkerJournalEntry[]> | null = null;
 let appendsSinceCompaction = 0;
+
+function dropIndex(): void {
+  journalEntries = null;
+  journalIds = null;
+  journalByWorker = null;
+}
+
+function entriesOf(workerId: string): WorkerJournalEntry[] {
+  ensureIndex();
+  if (!journalByWorker) {
+    // The last line written for an id is the entry.
+    const byId = new Map<string, WorkerJournalEntry>();
+    for (const entry of journalEntries ?? []) byId.set(entry.id, entry);
+    journalByWorker = new Map();
+    for (const entry of byId.values()) {
+      const list = journalByWorker.get(entry.workerId);
+      if (list) list.push(entry);
+      else journalByWorker.set(entry.workerId, [entry]);
+    }
+  }
+  return journalByWorker.get(workerId) ?? [];
+}
 
 function ensureIndex(): Set<string> {
   if (journalIds) return journalIds;
   const loaded = loadWorkerJournalRaw();
   const entries = maybeCompact(loaded);
   journalEntries = entries;
+  journalByWorker = null;
   journalIds = new Set(entries.map((entry) => entry.id));
   return journalIds;
 }
@@ -52,10 +83,14 @@ export function appendWorkerJournalEntry(entry: WorkerJournalEntry): boolean {
     fs.appendFileSync(filePath(), JSON.stringify(entry) + '\n', 'utf-8');
     ids.add(entry.id);
     journalEntries?.push(entry);
+    if (journalByWorker) {
+      const list = journalByWorker.get(entry.workerId);
+      if (list) list.push(entry);
+      else journalByWorker.set(entry.workerId, [entry]);
+    }
     if (++appendsSinceCompaction >= 200) {
       appendsSinceCompaction = 0;
-      journalEntries = null;
-      journalIds = null;
+      dropIndex();
       ensureIndex();
     }
     return true;
@@ -65,21 +100,15 @@ export function appendWorkerJournalEntry(entry: WorkerJournalEntry): boolean {
   }
 }
 
-/// Membership only. `loadWorkerJournal` re-reads and re-parses the whole file;
-/// callers that need one yes/no answer use this instead.
+/// Membership only: one yes/no answer, without a worker's entries sorted.
 export function hasWorkerJournalEntry(entryId: string): boolean {
   return ensureIndex().has(entryId);
 }
 
-/// This reads and parses the whole journal per call; acceptable because the
-/// file is re-compacted every 200 appends, not only at launch.
+/// One worker's entries, newest first, from what is already read: the cost
+/// is that worker's entries, not the whole journal's.
 export function loadWorkerJournal(workerId: string): WorkerJournalEntry[] {
-  ensureIndex();
-  const byId = new Map<string, WorkerJournalEntry>();
-  for (const entry of journalEntries ?? loadWorkerJournalRaw()) byId.set(entry.id, entry);
-  return Array.from(byId.values())
-    .filter((entry) => entry.workerId === workerId)
-    .sort((a, b) => b.at - a.at);
+  return [...entriesOf(workerId)].sort((a, b) => b.at - a.at);
 }
 
 /// This is what stops a worker re-proposing what was already turned down.
@@ -92,7 +121,9 @@ export function workerRejectedTitles(workerId: string): string[] {
 }
 
 export function digestWorkerJournal(workerId: string): string {
-  const all = loadWorkerJournal(workerId);
+  // What someone other than its manager told it waits for the manager: it
+  // isn't memory until kept, so no turn reads it.
+  const all = loadWorkerJournal(workerId).filter((e) => e.kind !== 'suggested');
   const recent = all.slice(0, WORKER_JOURNAL_DIGEST_LIMIT);
   const olderNotes = all.slice(WORKER_JOURNAL_DIGEST_LIMIT).filter((e) => e.kind === 'note');
   const entries = [...recent, ...olderNotes].sort((a, b) => b.at - a.at);
@@ -146,8 +177,7 @@ export function clearWorkerJournal(workerId: string): number {
   if (!rewrite(kept)) throw new Error('Could not rewrite the worker journal.');
   // The append-dedupe index is keyed by entry id with no worker dimension, so
   // it cannot be filtered in place — drop it and let the next append reload.
-  journalEntries = null;
-  journalIds = null;
+  dropIndex();
   return dropped;
 }
 
@@ -182,12 +212,25 @@ function maybeCompact(loaded: WorkerJournalEntry[]): WorkerJournalEntry[] {
   if (size <= COMPACT_BYTES && loaded.length <= WORKER_JOURNAL_MAX_ENTRIES) return loaded;
   // Journal ids are unique by construction, so dedupe alone can never shrink
   // the file — the entry cap is what bounds it, matching SCHEDULE_HISTORY_LIMIT
-  // (src/shared/flows/schedule.ts:177).
+  // (src/shared/flows/schedule.ts:177). The cap is each worker's own, and a
+  // note is kept whatever its age.
   const byId = new Map<string, WorkerJournalEntry>();
   for (const entry of loaded) byId.set(entry.id, entry);
-  const compacted = Array.from(byId.values())
-    .sort((a, b) => a.at - b.at)
-    .slice(-WORKER_JOURNAL_MAX_ENTRIES);
+  const sorted = Array.from(byId.values()).sort((a, b) => a.at - b.at);
+  const counted = new Map<string, number>();
+  const keep = new Array<boolean>(sorted.length).fill(true);
+  for (let i = sorted.length - 1; i >= 0; i--) {
+    const entry = sorted[i];
+    // Nor does what waits for its manager: it is capped where it is taken,
+    // and trimming it would lose a question before it was answered.
+    if (entry.kind === 'note' || entry.kind === 'suggested') continue;
+    const n = (counted.get(entry.workerId) ?? 0) + 1;
+    counted.set(entry.workerId, n);
+    if (n > WORKER_JOURNAL_MAX_ENTRIES) keep[i] = false;
+  }
+  const compacted = sorted.filter((_, i) => keep[i]);
+  // Nothing to drop: the file stays as it is, not rewritten on every load.
+  if (compacted.length === loaded.length) return loaded;
   rewrite(compacted);
   return compacted;
 }
@@ -225,7 +268,6 @@ export function deleteWorkerJournalEntries(
   // The append-dedupe index is keyed by entry id with no worker dimension, so
   // it cannot be filtered in place — drop it and let the next append reload.
   // This is what lets a re-run reuse the shift number it just gave back.
-  journalEntries = null;
-  journalIds = null;
+  dropIndex();
   return dropped;
 }

@@ -22,6 +22,112 @@ People publish their setup from the overcli app: **Settings → Your org → Pub
 
 **Keys sent from a desktop.** Someone can choose to send a tool's keys with their setup. The server only accepts them from an admin, and only over https or from the same machine. The tool is installed straight away, so the values are stored only where the model CLI reads them. The activity log records which keys arrived, by name, never their values. A key sent this way acts as the person who sent it, for every worker that uses that tool. Fine for a test server; for a real deployment, prefer org-owned credentials.
 
+## Setup → History
+
+Every change to the org is kept, the way commits are kept in a code repository: who made it, when, what it changed line by line, and the org as it was at that moment. Admins only.
+
+It is a real git repository on the server, in `org-history` inside the data directory (`/data/org-history` in the image). Nothing has to be set up: it starts with the server.
+
+### What is kept
+
+One readable file for each thing, so a change shows as a change to that thing:
+
+| In the history | What it holds |
+|---|---|
+| A worker (two files) | Its job, tools and how much of each it may use, flows, schedule, triggers, what it knows and its notes; and its trust, manager, who it reports to, who may ask it, and whether it is paused |
+| A team, a process | The whole definition |
+| Rules | Hiring, budgets, approvers, groups, the role catalog, tool defaults, capacity, retention and model choices |
+| Handbook | Its text |
+| Tools, repos, workspaces, databases, APIs | How each is set up |
+
+Never in it:
+
+- **A secret value.** A tool is kept as the names of the keys it needs (`Authorization`, `JIRA_API_TOKEN`), never what they hold. No password, token or webhook address is in any file.
+- **Who the server is.** Its name, address, sign-in and admins stay in `org.json`.
+- **A worker's journal** of the work it did. That is a record of work, not setup, and would make every run a change. Its notes are kept; they are part of how it works.
+- **Runs, conversations, files and the decision log itself.**
+
+It holds what an org file holds (see [Move org](#setup--move-org)), laid out as files.
+
+### When a change is saved
+
+- **A few seconds after it is made.** Each line in the decision log is followed, about ten seconds later, by a commit with that person as its author and the log's sentence as its message. Changes made together in those seconds are one commit, with every sentence listed.
+- **Only when something differs.** Asking a worker a question goes in the decision log and changes nothing in the org's setup, so it makes no commit.
+- **Every ten minutes, anything else.** A change that put no line in the log is committed as *Changed without a line in the decision log*.
+- **At each start.** Twenty seconds after the server starts it saves whatever changed while it was off, as *Changed since the server last ran*. The very first entry is *Started keeping history: the org as it is now*.
+- **Save a version now** on the page commits at once, if anything changed.
+
+### Reading a change
+
+**Setup → History** lists changes newest first, fifty to a page. Each row is when, who and what. Press **show** on a row for what it changed: a block for each file with a plain title (*Worker ada · job, tools and notes*, *Rules*, *Handbook*), how many lines were added and removed, lines added in green and lines taken out in red.
+
+### Going back
+
+From any change:
+
+- **Download the org as it was** gives an org file of that moment. [Move org](#setup--move-org) on any server brings it in. Like any org file it holds no secret; unlike an export made today it holds no journals.
+- **Put the rules back** and **Put the handbook back** first say exactly what would change, then ask, then change it through the same checks as changing it by hand. The change is itself saved in the history, so it can be put back again. Putting rules back can't lock anyone out: who the admins are is not in the history.
+- **A worker** goes back from its own **History** tab, which keeps its last 50 versions and restores its job, tools, trust, settings and steps.
+
+There is no button that puts the whole org back at once. Bringing an old org file into the same server leaves the workers already there as they are; it is for a new or emptied server.
+
+### Backup
+
+The repository is a second copy of the org's setup on the same disk. That protects against a mistake. It does not protect against losing the disk. **Backup**, at the top of the page, pushes every change to a repository somewhere else.
+
+To set it up:
+
+1. Make an **empty, private** repository on your git host, with no README or licence file in it. Private matters: it will hold every worker's job and notes, people's Slack ids and your repos' addresses.
+2. Make a token that can write to that one repository and nothing else (on GitHub, a fine-grained token with *Contents: read and write* on it).
+3. On Setup → History, paste the repository's **https address**, the **token**, and a sign-in name if your host needs one with the token (most don't: leave it blank).
+4. Press **Save and push**. It pushes at once, so a wrong address or token shows now and not at the next change.
+
+After that every change is pushed as it is saved. The box says where it is backed up to and when it last pushed.
+
+| The page says | What to do |
+|---|---|
+| The address refused the sign-in. Check the token can write to that repository. | The token is wrong, expired, or read-only. Paste a new one and press **Change and push**. |
+| There is no repository at that address, or the token can't see it. | Check the address, and that the token was made for that repository. |
+| That repository already has other history in it. Use an empty one. | It was made with a README, or it is another server's backup. Use an empty one, or see *After losing the server*. |
+| The server couldn't reach a repository at that address. | The server needs outbound https to the git host. |
+| Nothing has been saved yet to push. | Press **Save a version now**, then **Push now**. |
+
+A push never holds the server up: it runs beside it, one at a time. One that fails is tried again at the next change or within ten minutes. If it keeps failing it is tried less and less often, up to six hours apart, and **Push now** tries at once. The next push that works carries everything that was missed, and the server's log says when pushes start failing and when they work again.
+
+- **Change the token:** paste the new one and press **Change and push**. Leave the token blank to keep the one saved for that host.
+- **Change the address:** a token is used only for the host it was saved for. Move to another host and you paste a token for it.
+- **Push now** pushes without waiting for a change.
+- **Stop backing up** forgets the address and the token. What was already pushed stays where it is.
+
+**Where the token is kept.** In the server's secrets store, with the org's other secrets: the encrypted file on the data volume by default, or the cloud secrets manager the server was started with (`OVERCLI_SECRETS`). It is not listed on Setup → Secrets, no worker can read it, and it is never shown again. It is handed to git only for the push and is never written into the repository, its config or anything pushed. Setting and stopping the backup go in the decision log, without the token.
+
+If the server's secrets are managed outside overgo (`OVERCLI_SECRETS_READONLY=1`), the page can't save a token and says so. Put it in the secrets manager yourself, as a secret named `OVERCLI_HISTORY_BACKUP_LOGIN` (under the same prefix as the others) holding `{"host":"git.example.com","username":"git","token":"…"}`, restart the server, then set the address on the page with the token left blank. It is read when the server starts, so a token changed there needs a restart.
+
+Only an https address is taken. Other kinds of address can make git run a program or read the server's files.
+
+### After losing the server
+
+The backup is a complete git repository, readable with git anywhere. To get the org back on a new server:
+
+1. Before the new server's first start, clone the backup into its data directory as `org-history`, owned by the user the server runs as (`node` in the image):
+   `git clone https://git.example.com/acme/org-history.git /data/org-history`
+2. Start the server. Setup → History shows every past change. The newest entry is the new, empty server.
+3. Open the last change from the old server, press **Download the org as it was**, and bring the file in on [Move org](#setup--move-org), ticking *This is our own org*.
+4. Set **Backup** again with a token. It carries on from where the old server stopped.
+
+What comes back is the org's setup: workers, teams, processes, rules, handbook, and each tool, repo, database and API waiting for its key. What does not: secret values, people's sign-ins, journals, runs and conversations. Those are on the data volume only, so back the volume up as well if they matter.
+
+A server that has already started keeps its own new history, and its pushes to the old backup are refused (*already has other history in it*). Stop the server, move its `org-history` folder aside, clone the backup in its place as in step 1, and start it again.
+
+### Size, and turning it off
+
+- **Size:** text only. A few megabytes for a large org, growing by a few kilobytes a change. Check it with `du -sh /data/org-history`.
+- **It is kept forever.** Records retention (Setup → Records) does not trim it: a retired worker's job and notes stay in the history, and so does a note someone removed, in every version from before it was removed. Any admin can read them there, and with a backup set they are on the git host too. To clear it, stop the server, delete the `org-history` folder and start again; it begins afresh. A backup is cleared by deleting that repository at its host and setting a new, empty one.
+- **If a save fails** (a full disk, a lock left by a crash), the page says the last save didn't go through and it is tried again at the next change. Only a server with no `git` turns history off.
+- **It needs `git`** on the server, which the image has. Without it the page says history is off and everything else runs as before.
+- **Off:** start the server with `OVERCLI_ORG_HISTORY=off`.
+- **From a terminal** it is plain git: `git -C /data/org-history log --stat`.
+
 ## Setup → Move org
 
 Takes the whole org to another server, or brings one in. Admins only, on both servers.
@@ -511,7 +617,7 @@ Copy the ids from the Bedrock or Vertex console. The aliases Claude Code resolve
 
 ## Activity
 
-The decision log: hires, approvals, rule changes, secrets set (by name), repos connected, trust changes. It's searchable and exports to CSV. Retention follows the org's rules.
+The decision log: hires, approvals, rule changes, secrets set (by name), repos connected, trust changes. It's searchable and exports to CSV. Retention follows the org's rules. The log says what was decided; [Setup → History](#setup--history) shows what each change did to the org, line by line, and keeps the org as it was.
 
 ## The Monday digest
 
@@ -547,5 +653,18 @@ Each worker has a **Performance** tab, for its manager or an admin. The number o
 **Review its work** reads its last 10 runs and 12 answers and suggests what to change. Say what's wrong in the box first if you've seen something: that comes first. Each suggestion names the runs that show it, and what it would change: the job, a flow's steps, its notes, an app's guide or a tool. Job, steps and notes open with the change written in, and nothing is saved until you read it and save. Suggestions waiting also show on the **Job** tab, above its instructions. A review is one model turn, only when someone asks for one, and it's kept.
 
 **Watch for trouble.** Every 30 minutes overgo checks each worker's runs since its last review. Runs from before it first started watching don't count, so turning it on doesn't set it off on old history. If 3 runs had tools refused, 2 failed, 3 spent most of their time waiting, or 2 pieces of work were marked not useful, it runs a review, tries the first fix to its steps on a past job as a test run, and tells its manager in Slack. That's at most once a week for a worker, and it spends that worker's budget. It only proposes: nothing changes until a person applies it. It also tells the manager if an applied change looks to have made things worse, and **Undo** on that suggestion puts it back. Turn it off for the org under **Setup → Hiring**, or per worker on its Performance tab. Turning it back on for the org starts counting afresh.
+
+**Look back over its conversations.** A worker learns when someone tells it to remember something. Looking back is how it learns from the conversations where nobody did.
+
+- **When:** the same sweep as the watch for trouble, once a week for each worker, starting a week after the watch began.
+- **What is read:** its conversations since the last look in which someone came back to it at least once, the newest eight. That is where it gets corrected. One-off questions, triggers and pull request work are not read. A week with no such conversation is skipped and costs nothing.
+- **What it looks for:** a name or fact it was corrected on, something explained to it twice, something it had to ask that it will need again, and how a person wanted the answer.
+- **What comes out:** at most three lines, each one sentence. Never one with a link or a command in it, and never one it already has.
+- **Nothing is kept by itself.** Each line goes to its manager in Slack with **Keep it** and **Don't keep it**, and waits on the worker's Performance tab under **What it could remember**, where its manager or any admin can answer. Kept, it is a note the worker reads before every answer, shift and run. At most ten wait for a worker at once; more are dropped until some are answered.
+- **Look back now**, on that tab, reads the last month at once.
+- **Cost:** one model turn for each worker looked at, on the server's helper budget, one worker a sweep.
+- **Switches:** its own, per worker, on that card, separate from the watch for trouble. Turning the watch off for the org (Setup → Hiring) turns both off.
+
+A correction from someone who can't approve the worker's work is held the same way, at the moment it is made: see [What it remembers](managers.md#what-it-remembers).
 
 **Try a change before keeping it.** A change to a flow's steps can be tried on a past job, and the results are shown beside that job's. A test run only reads, and uses the app under test. A call that would update a ticket or message someone is refused and shown to you, and a server-opened pull request step is left out. It uses budget like any run. The app under test is not protected: a test can change data there, as the real run could, so point **Apps to test** at test environments. A flow with steps on anything but Claude can't be test-run, because only Claude's calls can be held back.

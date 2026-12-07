@@ -14,6 +14,7 @@
 // Work outlives the request, and a restart, so what is being followed is kept
 // on disk.
 
+import { noteDecisionValue, suggestionBlocks } from './noteActions';
 import { GREETING, GREETING_REPLY, SELF_ASK, STATUS_ASK, selfReply, withoutHello } from './statusReply';
 import { askedAbout, type AboutCard } from './aboutCards';
 import type { Attachment } from '../../shared/types';
@@ -39,6 +40,10 @@ export interface FrontDoorRequest {
   dm: boolean;
   /// It @-mentions the bot, rather than being a plain reply in a thread.
   mentioned?: boolean;
+  /// A channel message that starts "@<name>" without mentioning the bot:
+  /// "@Triage look at this". Taken only when the name is a worker the
+  /// person can ask, then as if the bot were mentioned; else left alone.
+  addressed?: boolean;
   /// Earlier messages folded into this one (said while a reply was being
   /// written), left out of the thread it is sent with: they are its text.
   also?: string[];
@@ -416,7 +421,7 @@ export interface FrontDoorState {
   outcomes?: Record<string, Partial<Record<DoorOutcome, number>>>;
 }
 
-type Answered = { ok: true; reply: string; proposed?: number; orchestrationId?: string; choices?: string[]; askId?: string } | { ok: false; error: string };
+type Answered = { ok: true; reply: string; proposed?: number; orchestrationId?: string; choices?: string[]; askId?: string; suggested?: Array<{ id: string; note: string }> } | { ok: false; error: string };
 /// `warning`: said in the thread as it starts, such as nearing a limit.
 type Started = { ok: true; done: Promise<Answered>; warning?: string } | { ok: false; error: string };
 
@@ -776,6 +781,19 @@ function words(text: string): string[] {
   return text.toLowerCase().replace(/<[^>]+>/g, ' ').split(/[^a-z0-9]+/).filter((w) => w.length > 2 && !STOP.has(w));
 }
 
+const TALK_ABOUT = /^(?:is|isn't|was|wasn't|has|hasn't|had|seems|looks|keeps|went|did|didn't|does|doesn't|will|won't|would|should|might|must|just|really|again|'s)\b/i;
+const TALK_PRAISE = /^(?:(?:nice|good|great|awesome|amazing|brilliant|lovely)(?: (?:one|work|job|stuff|catch|going))?|well done|love (?:it|this|that|you)|lol|haha+|wow|kudos|bravo|you(?:'re| are| were)? (?:(?:a|an|the|so|such|really) )*(?:lifesaver|star|legend|hero|genius|best|great|awesome|amazing|brilliant|wonderful)|you rock|you rule)[.!\s]*$/i;
+
+/// What follows a worker's name in a channel, said without the bot: true
+/// when it is talk about it or to it ("is down again", "thanks!", "you're a
+/// lifesaver") and not something asked of it. A question is always an ask.
+export function talkNotAsk(rest: string): boolean {
+  const t = rest.replace(/[’‘]/g, "'").trim();
+  if (!t) return true;
+  if (THANKS.test(t) || THANKS_ONLY.test(t) || TALK_PRAISE.test(t)) return true;
+  return !t.includes('?') && TALK_ABOUT.test(t);
+}
+
 /// A worker named at the start of the request: "Triage, fix …", "ask Triage
 /// to …", "@Triage …". Longest name first, so "Ana Lyst" beats "Ana". Then a
 /// team's or process's short name, as a whole first word: "lrb let…", "pd: …".
@@ -1125,7 +1143,10 @@ export class FrontDoor {
   /// on its own, while its answer is being written (`replying`).
   async onMessage(req: FrontDoorRequest): Promise<void> {
     const wait = this.deps.gatherMs ?? 0;
-    if (!wait || req.threadTs) return this.take(req);
+    // "@name …" without the bot is judged by itself, never as part of what
+    // else its sender says in those seconds: "@sam around?" is not the start
+    // of the request to the bot that follows it, and must not swallow it.
+    if (!wait || req.threadTs || req.addressed) return this.take(req);
     const k = `${req.channel}:${req.user}`;
     const g = this.gathering.get(k) ?? { reqs: [] };
     if (g.timer) clearTimeout(g.timer);
@@ -1138,7 +1159,8 @@ export class FrontDoor {
     this.gathering.set(k, g);
   }
 
-  private async take(req: FrontDoorRequest): Promise<void> {
+  private async take(asked: FrontDoorRequest): Promise<void> {
+    let req = asked;
     const root = req.threadTs ?? req.ts;
     const key = `${req.channel}:${root}`;
     const say = (text: string) => this.deps.slack.post(req.channel, text, root);
@@ -1149,12 +1171,23 @@ export class FrontDoor {
       .replace(/<((?:https?|mailto):[^>]+)>/g, '$1')
       .replace(/\s+/g, ' ')
       .trim();
+    // "@Triage …" without the bot: only for a worker this person can ask.
+    // "@sam lunch?" is people talking, and gets no reply, not even a refusal.
+    let addressedBy: OrgCaller | undefined;
+    if (req.addressed) {
+      addressedBy = await this.deps.caller(req.user);
+      const named = text.startsWith('@') ? namedWorker(text, this.candidates(addressedBy)) : null;
+      // And only for something asked of it: a bare "@Triage", "@Triage,
+      // thanks!" or "@Triage is down again" is people talking too.
+      if (!named || named.rest === text || talkNotAsk(named.rest)) return;
+      req = { ...req, mentioned: true };
+    }
     const allowed = this.deps.mayAsk?.(req.user) ?? true;
     if (allowed !== true) {
       await say(allowed);
       return;
     }
-    const caller = await this.deps.caller(req.user);
+    const caller = addressedBy ?? (await this.deps.caller(req.user));
     // A new conversation goes in the log; a reply in one marks it as moving.
     const logged = this.state.log?.find((l) => l.key === key);
     if (logged) logged.lastAt = this.now();
@@ -2038,6 +2071,7 @@ export class FrontDoor {
         }
         await this.notify(req.channel, root, worker.name, res.reply);
         await this.offer(req.channel, root, worker.name, res.choices);
+        await this.offerKeep(req.channel, root, worker.id, worker.name, res.suggested);
         if (res.proposed) {
           await say(`${worker.name} proposed ${res.proposed === 1 ? 'one piece of work' : `${res.proposed} pieces of work`} and is waiting for ${worker.manager ? `${worker.manager}'s` : 'its manager’s'} OK. I'll post the results here when it's done.`);
         }
@@ -2186,6 +2220,19 @@ export class FrontDoor {
       { type: 'actions', elements: picks.map((c, i) => ({ type: 'button', text: { type: 'plain_text', text: c.length > 75 ? `${c.slice(0, 74)}…` : c }, action_id: `${DOOR_CHOICE_ACTION}_${i}`, value: c.slice(0, 1900) })) },
       { type: 'context', elements: [{ type: 'mrkdwn', text: 'Or reply in this thread.' }] },
     ], threadTs);
+  }
+
+  /// What someone told a worker to do from now on, held until whoever may
+  /// approve its work says yes: the buttons go where it was said, so its
+  /// manager or an admin already in the thread answers there and it doesn't
+  /// wait on one person's DMs. Anyone else's press is refused. Not in a DM:
+  /// nobody there but the person who said it.
+  async offerKeep(channel: string, threadTs: string, workerId: string, workerName: string, suggested: Array<{ id: string; note: string }> | undefined): Promise<void> {
+    if (!suggested?.length || !this.deps.slack.postBlocks || channel.startsWith('D')) return;
+    for (const s of suggested.slice(0, 3)) {
+      const said = `*${escapeMrkdwn(workerName)}*\u2019s manager or an admin can keep this for every conversation:\n>${escapeMrkdwn(s.note)}`;
+      await this.deps.slack.postBlocks(channel, said, suggestionBlocks(said, noteDecisionValue(workerId, s.id)), threadTs);
+    }
   }
 
   /// Check the work being followed; post what's finished.
@@ -2477,6 +2524,7 @@ export class FrontDoor {
         }
         await this.notify(f.channel, f.threadTs, f.workerName, res.reply);
         await this.offer(f.channel, f.threadTs, f.workerName, res.choices);
+        if (f.workerId) await this.offerKeep(f.channel, f.threadTs, f.workerId, f.workerName, res.suggested);
         return;
       }
       this.deps.log(`Front door: ${f.workerName} could not finish up: ${res.error}`);

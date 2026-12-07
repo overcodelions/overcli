@@ -443,6 +443,22 @@ export const fileTuningWatchStart: TuningWatchStartStore = {
   },
 };
 
+/// When each worker's conversations were last looked back over (lookBack.ts).
+export interface LookBackStore {
+  get(): Record<string, number>;
+  set(at: Record<string, number>): void;
+}
+
+export const fileLookBackStore: LookBackStore = {
+  get() {
+    const raw = readJson(path.join(orgDir(), 'look-back.json')) as Record<string, unknown> | null;
+    return Object.fromEntries(Object.entries(raw ?? {}).filter((e): e is [string, number] => typeof e[1] === 'number'));
+  },
+  set(at) {
+    writeAtomic(path.join(orgDir(), 'look-back.json'), at);
+  },
+};
+
 export const fileWorkerReviewStore: WorkerReviewStore = {
   list() {
     const raw = readJson(path.join(orgDir(), 'worker-reviews.json'));
