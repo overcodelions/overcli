@@ -18720,7 +18720,7 @@ export const CONSOLE_JS = String.raw`
   // The old Rules tab's address opens its first page.
   var SETUP_OLD = { rules: 'general' };
   var SETUP_RULES = { general: 1, teams: 1, signin: 1, records: 1, hiring: 1, roles: 1, spending: 1, capacity: 1, servers: 1, redaction: 1, models: 1, permissions: 1 };
-  var SETUP_LEARN = { move: 'setup--move-org', offers: 'setup--from-desktops', ready: 'setup--readiness', tools: 'setup--tools', repos: 'setup--repos', databases: 'setup--databases', apis: 'setup--apis', systems: 'setup--apps-to-test', secrets: 'setup--secrets', toolchains: 'setup--toolchains', handbook: 'setup--handbook', capacity: 'setup--capacity', people: 'people', permissions: 'setup--permissions', redaction: 'setup--data-protection', models: 'setup--models' };
+  var SETUP_LEARN = { history: 'setup--history', move: 'setup--move-org',offers: 'setup--from-desktops', ready: 'setup--readiness', tools: 'setup--tools', repos: 'setup--repos', databases: 'setup--databases', apis: 'setup--apis', systems: 'setup--apps-to-test', secrets: 'setup--secrets', toolchains: 'setup--toolchains', handbook: 'setup--handbook', capacity: 'setup--capacity', people: 'people', permissions: 'setup--permissions', redaction: 'setup--data-protection', models: 'setup--models' };
   /// Words people search for that a Setup page's own title and blurb don't
   /// say, so the finder takes "concurrency" to Capacity.
   var SETUP_WORDS = {
@@ -18730,6 +18730,7 @@ export const CONSOLE_JS = String.raw`
     signin: 'sso okta entra google oidc openid login single sign-on',
     records: 'retention history audit log delete keep days',
     move: 'migrate migration export import transfer backup new server cloud bundle',
+    history: 'versions version control git commits changes diff difference audit who changed undo restore rollback roll back revert backup remote repository disaster recovery',
     hiring: 'hire approve approval allowance web pages fetch browsing urls',
     roles: 'roles catalog templates jobs starter',
     tuning: 'tune improve refused blocked approvals approval waiting problems fix patterns health',
