@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ORG_BUNDLE_FORMAT, ORG_BUNDLE_VERSION, type OrgBundle } from './orgBundle';
-import { HISTORY_SETTLE_MS, OrgHistory, OrgHistoryRepo, bundleFromFiles, historyFiles } from './orgHistory';
+import { HISTORY_SETTLE_MS, OrgHistory, OrgHistoryRepo, bundleFromFiles, historyFiles, runGit, type BackupLogin } from './orgHistory';
 
 const hasGit = (() => {
   try {
@@ -44,6 +44,14 @@ describe('the org as files', () => {
     // No date in any of them: exporting later is not a change.
     expect(historyFiles({ ...bundle({ teams: [{ sourceId: 't1', name: 'Launch Crew', budgetUSDPerTask: 5, members: [] }] }), exportedAt: 99 })).toEqual(files);
     expect(JSON.parse(files[`workers/${ID}--${ID}.json`])).toEqual({ trust: 'trusted', enabled: true, manager: { name: 'Pat' } });
+  });
+
+  it('doesn\u2019t count the port a local tool got at this start as a change', () => {
+    const at = (port: number) => historyFiles(bundle({ yaml: `tools:\n  - name: acme-graph\n    url: http://127.0.0.1:${port}/t/acme-graph\n    docs: https://example.com:8443/x\n` }));
+    expect(at(39171)).toEqual(at(39421));
+    expect(at(39171)[`workers/${ID}--${ID}.yaml`]).toContain('http://127.0.0.1:0/t/acme-graph');
+    // Anywhere else keeps its port.
+    expect(at(39171)[`workers/${ID}--${ID}.yaml`]).toContain('https://example.com:8443/x');
   });
 
   it('goes back into an org file', () => {
@@ -91,7 +99,12 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     let now: OrgBundle = bundle();
     const timers: Array<{ fn: () => void; ms: number }> = [];
     const set: unknown[] = [];
-    const repo = new OrgHistoryRepo(tmp());
+    const pushes: Array<{ args: string[]; env?: Record<string, string> }> = [];
+    const repo = new OrgHistoryRepo(tmp(), (dir, args, opts) => {
+      if (args.includes('push')) pushes.push({ args, ...(opts?.env ? { env: opts.env } : {}) });
+      return runGit(dir, args, opts);
+    });
+    let kept: BackupLogin | null = null;
     let at = 1_700_000_000_000;
     const history = new OrgHistory({
       repo,
@@ -102,8 +115,9 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
       ruleLabel: (k) => ({ timezone: 'Time zone', orgBudgetUSD: 'Monthly org budget' } as Record<string, string>)[k] ?? k,
       now: () => (at += 60_000),
       setTimeout: (fn, ms) => timers.push({ fn, ms }),
+      login: { get: async () => kept, set: async (l) => ((kept = l), true), remove: async () => ((kept = null), true) },
     });
-    return { history, repo, timers, set, change: (b: OrgBundle) => (now = b) };
+    return { history, repo, timers, set, pushes, kept: () => kept, change: (b: OrgBundle) => (now = b) };
   };
   const pat = { name: 'Pat', admin: true };
 
@@ -151,7 +165,69 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     expect(history.restore(pat, 'abc', 'rules', false)).toMatchObject({ ok: false });
   });
 
-  it('is for admins only', () => {
+  it('pushes each commit to its backup, says why when it can\u2019t, and tries again at the next look', async () => {
+    const { history, repo, change } = keeper();
+    history.save(true);
+    const remote = path.join(path.dirname(repo.dir), 'backup.git');
+    execFileSync('git', ['init', '-q', '--bare', remote]);
+    const there = () => execFileSync('git', ['-C', remote, 'log', '--format=%s', 'main'], { encoding: 'utf8' }).trim().split('\n');
+    // The page's own door takes an https address only.
+    for (const url of [remote, 'ext::sh -c id', 'ssh://git@example.com/acme/org.git', 'https://pat:secret@example.com/acme/org.git', 'not an address']) expect(await history.setBackup(pat, { url })).toMatchObject({ ok: false });
+    expect(repo.hasBackup()).toBe(false);
+    repo.setBackup(`file://${remote}`);
+    expect(history.pushNow(pat)).toEqual({ ok: true, pushed: true });
+    expect(there()).toEqual(['Started keeping history: the org as it is now.']);
+    change(bundle({ handbook: 'New.' }));
+    history.note({ by: 'Pat', what: 'Changed the handbook.' });
+    history.save();
+    expect(there()[0]).toBe('Changed the handbook.');
+    expect(history.list(pat)).toMatchObject({ backup: { set: true, url: `file://${remote}`, ok: true } });
+    // The backup goes away: the next commit says so, and the look after it catches up.
+    fs.renameSync(remote, `${remote}.gone`);
+    change(bundle({ handbook: 'Newer.' }));
+    history.save();
+    expect(history.list(pat)).toMatchObject({ backup: { set: true, ok: false, why: 'The server couldn\u2019t reach a repository at that address.' } });
+    fs.renameSync(`${remote}.gone`, remote);
+    history.save();
+    expect(history.list(pat)).toMatchObject({ backup: { ok: true } });
+    expect(there()).toHaveLength(3);
+    expect(await history.removeBackup(pat)).toEqual({ ok: true });
+    expect(history.list(pat)).toMatchObject({ backup: { set: false } });
+    expect(history.pushNow(pat)).toMatchObject({ ok: false });
+    // Two dozen git runs: slow on a busy machine.
+  }, 30_000);
+
+  it('keeps the backup\u2019s token in the secrets store, and hands it to git for the push alone', async () => {
+    const { history, repo, pushes, kept } = keeper();
+    history.save(true);
+    // Nothing answers at this address: what matters is where the token went.
+    const res = await history.setBackup(pat, { url: 'https://localhost:1/acme/org.git', username: 'bot', token: 'tok-acme-1' });
+    expect(res).toMatchObject({ ok: true, pushed: false });
+    expect(kept()).toEqual({ host: 'localhost:1', username: 'bot', token: 'tok-acme-1' });
+    expect(pushes.at(-1)!.env).toEqual({ OVERGO_BACKUP_USER: 'bot', OVERGO_BACKUP_TOKEN: 'tok-acme-1' });
+    expect(pushes.at(-1)!.args.join(' ')).not.toContain('tok-acme-1');
+    // Not in the repository's config, not in a file beside it.
+    const onDisk = (dir: string): string => fs.readdirSync(dir, { withFileTypes: true }).map((e) => (e.isDirectory() ? onDisk(path.join(dir, e.name)) : e.name === 'index' || /^[0-9a-f]{38}$/.test(e.name) ? '' : fs.readFileSync(path.join(dir, e.name), 'utf8'))).join('\n');
+    expect(onDisk(repo.dir)).not.toContain('tok-acme-1');
+    expect(JSON.stringify(history.list(pat))).not.toContain('tok-acme-1');
+    // Another host with the token box left blank: the old token stays home.
+    await history.setBackup(pat, { url: 'https://localhost:2/acme/org.git' });
+    expect(pushes.at(-1)!.env).toBeUndefined();
+    expect(await history.removeBackup(pat)).toEqual({ ok: true });
+    expect(kept()).toBeNull();
+  }, 30_000);
+
+  it('says \u201cstarted\u201d once: a later start is a change since it last ran', () => {
+    const { history, change } = keeper();
+    history.save(true);
+    change(bundle({ handbook: 'New.' }));
+    history.save(true);
+    const listed = history.list(pat);
+    if (!listed.ok) throw new Error(listed.error);
+    expect(listed.entries.map((e) => e.what)).toEqual(['Changed since the server last ran.', 'Started keeping history: the org as it is now.']);
+  });
+
+  it('is for admins only', async () => {
     const { history } = keeper({ admin: false });
     const first = history.save(true)!;
     const sam = { name: 'Sam', admin: false };
@@ -159,6 +235,9 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     expect(history.show(sam, first.hash)).toMatchObject({ ok: false });
     expect(history.exportAt(sam, first.hash)).toMatchObject({ ok: false });
     expect(history.restore(sam, first.hash, 'rules', false)).toMatchObject({ ok: false });
+    expect(await history.setBackup(sam, { url: 'https://example.com/acme/org.git' })).toMatchObject({ ok: false });
+    expect(await history.removeBackup(sam)).toMatchObject({ ok: false });
+    expect(history.pushNow(sam)).toMatchObject({ ok: false });
   });
 
   it('turns itself off, once, when git can’t be run, and the org carries on', () => {

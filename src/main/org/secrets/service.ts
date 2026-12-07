@@ -150,7 +150,9 @@ const KNOWN = new Set(KNOWN_SECRETS.map((s) => s.name));
 /// Secrets overcli keeps for itself in the same store, never set in the
 /// environment (a worker could read them there) and not on the Secrets page:
 /// the key people's connected accounts are encrypted with.
-export const PRIVATE_SECRETS = new Set(['OVERCLI_CONNECTIONS_KEY']);
+/// And the sign-in for where the org's history is backed up (orgHistory.ts).
+export const HISTORY_BACKUP_SECRET = 'OVERCLI_HISTORY_BACKUP_LOGIN';
+export const PRIVATE_SECRETS = new Set(['OVERCLI_CONNECTIONS_KEY', HISTORY_BACKUP_SECRET]);
 const CREDENTIAL_SHAPE = /^[A-Z][A-Z0-9_]{1,62}_(?:TOKEN|API_KEY|KEY|SECRET|PASSWORD)$/;
 const RESERVED = /^(?:OVERCLI_|ANTHROPIC_|CLAUDE_|OPENAI_|CODEX_|AWS_|GOOGLE_|GCP_|GIT_|GH_|NODE_|NPM_|LD_|DYLD_|SSH_)/;
 const MAX_VALUE = 16_000;
@@ -355,6 +357,19 @@ export class SecretsService {
       return true;
     } catch (err) {
       this.deps.log(`secrets: could not keep ${name} in ${this.deps.store.where}: ${err instanceof Error ? err.message : String(err)}`);
+      return false;
+    }
+  }
+
+  /// Forget one of overcli's own secrets that it can do without. Never the
+  /// connections key: without it every connected account is unreadable.
+  async removePrivate(name: string): Promise<boolean> {
+    if (name !== HISTORY_BACKUP_SECRET || this.deps.store.readOnly) return false;
+    try {
+      await this.deps.store.remove(name);
+      return true;
+    } catch (err) {
+      this.deps.log(`secrets: could not remove ${name} from ${this.deps.store.where}: ${err instanceof Error ? err.message : String(err)}`);
       return false;
     }
   }

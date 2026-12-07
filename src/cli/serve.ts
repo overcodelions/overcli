@@ -27,7 +27,8 @@ import { forgetWorkLogRuns } from '../main/work/workLog';
 import { deleteWorkerJournalEntries, loadWorkerJournal } from '../main/flows/workerJournal';
 import { deleteWorkerFile, listWorkerFiles } from '../main/flows/workerFiles';
 import { isAdmin, type OrgCaller } from '../shared/org/policy';
-import { OrgHistory, OrgHistoryRepo } from '../main/org/orgHistory';
+import { OrgHistory, OrgHistoryRepo, type BackupLogin } from '../main/org/orgHistory';
+import { HISTORY_BACKUP_SECRET } from '../main/org/secrets/service';
 import { RULE_LABEL, exportOrgBundle } from '../main/org/orgMigrate';
 import { createControlPlane, listenControlPlane } from './controlPlane';
 import { createMetricsServer, type MetricsStatus } from './metricsServer';
@@ -329,13 +330,25 @@ export function startDaemon(
           setRules: engines.access ? (c, patch) => engines.access!.setRules(c, patch) : undefined,
           setHandbook: (c, text) => engines.org.setHandbook(c, text),
           ruleLabel: (k) => RULE_LABEL[k] ?? k,
+          login: secrets
+            ? {
+                get: async () => {
+                  const raw = await secrets.getPrivate(HISTORY_BACKUP_SECRET);
+                  const v = raw ? (JSON.parse(raw) as Partial<BackupLogin>) : null;
+                  return v && typeof v.host === 'string' && typeof v.username === 'string' && typeof v.token === 'string' ? { host: v.host, username: v.username, token: v.token } : null;
+                },
+                set: (login) => secrets.setPrivate(HISTORY_BACKUP_SECRET, JSON.stringify(login)),
+                remove: () => secrets.removePrivate(HISTORY_BACKUP_SECRET),
+              }
+            : undefined,
+          record: (c, what) => fileAuditStore.append({ at: Date.now(), by: c.name, ...(c.slackUserId ? { slackUserId: c.slackUserId } : {}), what }),
           now: () => Date.now(),
           log: deps.out,
         });
   if (orgHistory) engines.org.setOnRecorded((e) => orgHistory.note(e));
   // The org as it is at start, then a look every ten minutes for anything
   // changed that nothing recorded.
-  const historyStart = orgHistory ? setTimeout(() => orgHistory.save(true), 20_000) : null;
+  const historyStart = orgHistory ? setTimeout(() => void orgHistory.start().then(() => orgHistory.save(true)), 20_000) : null;
   historyStart?.unref?.();
   const historySweep = orgHistory ? setInterval(() => orgHistory.save(), 10 * 60_000) : null;
   historySweep?.unref?.();

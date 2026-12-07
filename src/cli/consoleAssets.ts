@@ -15212,6 +15212,40 @@ export const CONSOLE_JS = String.raw`
   // Every change to the org as a commit: who, what, the difference, the org
   // as it was then as a file, and its rules or handbook put back.
 
+  /// A commit's difference, a block per file: what it is in plain words,
+  /// lines added in green and taken out in red, git's own headers left out.
+  function historyDiff(diff, files) {
+    var KIND = { workers: 'Worker', teams: 'Team', processes: 'Process' };
+    var SETUP_NAME = { 'setup/rules.json': 'Rules', 'setup/handbook.md': 'Handbook', 'setup/tools.json': 'Tools', 'setup/repos.json': 'Repos', 'setup/workspaces.json': 'Workspaces', 'setup/databases.json': 'Databases', 'setup/apis.json': 'APIs', 'org.json': 'The org' };
+    var title = function (path) {
+      if (SETUP_NAME[path]) return SETUP_NAME[path];
+      var m = /^(workers|teams|processes)\/(.+)--[A-Za-z0-9_-]+\.(yaml|json)$/.exec(path);
+      if (!m) return path;
+      return KIND[m[1]] + ' ' + m[2] + (m[1] === 'workers' ? (m[3] === 'json' ? ' · trust, manager and who it reports to' : ' · job, tools and notes') : '');
+    };
+    var changeOf = {};
+    (files || []).forEach(function (f) { changeOf[f.path] = f.change; });
+    var parts = (diff || '').split(/^diff --git /m).filter(function (p) { return p.trim(); });
+    if (!parts.length) return h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'No text changed.' });
+    return h('div', { class: 'stack', style: 'gap:8px' }, parts.map(function (part, i) {
+      var lines = part.split('\n');
+      var path = (/ b\/(.+)$/.exec(lines[0]) || [])[1] || lines[0];
+      var add = 0, del = 0;
+      var body = [];
+      lines.slice(1).forEach(function (l) {
+        if (/^(index |--- |\+\+\+ |new file mode|deleted file mode|similarity index|rename from|rename to|\\ No newline)/.test(l)) return;
+        if (l.indexOf('@@') === 0) { if (body.length) body.push(h('div', { class: 'faint', style: 'padding:2px 10px;font-size:11px', text: '⋯' })); return; }
+        var sign = l.charAt(0);
+        if (sign === '+') add++; else if (sign === '-') del++;
+        body.push(h('div', { style: 'padding:0 10px;white-space:pre-wrap;overflow-wrap:anywhere;' + (sign === '+' ? 'background:rgba(46,160,67,.2)' : sign === '-' ? 'background:rgba(248,81,73,.2)' : 'opacity:.75'), text: (sign === '+' ? '+ ' : sign === '-' ? '− ' : '  ') + l.slice(1) }));
+      });
+      return h('details', { open: i < 3, style: 'border:1px solid rgba(127,127,127,.25);border-radius:8px;overflow:hidden' },
+        h('summary', { style: 'padding:8px 10px;cursor:pointer;font-size:13px' }, h('b', { style: 'font-weight:600', text: title(path) }),
+          h('span', { class: 'faint', style: 'font-size:12.5px', text: ' · ' + (changeOf[path] || 'changed') + (add || del ? ' · ' + add + ' added, ' + del + ' removed' : '') })),
+        h('div', { style: 'font-family:var(--mono, monospace);font-size:12px;line-height:1.55;max-height:360px;overflow:auto;padding:4px 0' }, body));
+    }));
+  }
+
   function viewOrgHistory() {
     var PAGE = 50, offset = 0;
     var list = h('div', { 'aria-live': 'polite' }, thinking('Loading…'));
@@ -15255,18 +15289,64 @@ export const CONSOLE_JS = String.raw`
           return b;
         };
         fill(slot, h('div', { class: 'stack', style: 'gap:10px' },
-          h('ul', { style: 'margin:0;padding-left:18px;font-size:12.5px' }, x.entry.files.map(function (f) { return h('li', { class: 'faint', text: f.path + ' · ' + f.change }); })),
-          h('div', { class: 'code' }, h('pre', { style: 'max-height:420px;overflow:auto;font-size:12px', text: x.diff || 'No text changed.' })),
+          historyDiff(x.diff, x.entry.files),
           x.cut ? h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'The difference is long: this is the start of it.' }) : null,
           h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, download, put('rules', 'the rules', 'they were'), put('handbook', 'the handbook', 'it was')),
           h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'A worker goes back from its own History tab.' }),
           result));
       });
     };
+    // Backup: a copy of every commit in a repository somewhere else.
+    var bkState = h('p', { style: 'font-size:13.5px;margin:0' });
+    var bkOut = h('div', { 'aria-live': 'polite' });
+    var bkUrl = h('input', { type: 'url', placeholder: 'https://host/owner/repository.git', 'aria-label': 'Repository address', autocomplete: 'off', style: 'flex:2 1 320px' });
+    var bkUser = h('input', { type: 'text', placeholder: 'Name (optional)', 'aria-label': 'Sign-in name', autocomplete: 'off', style: 'flex:0 1 150px' });
+    var bkToken = h('input', { type: 'password', placeholder: 'Token that can write to it', 'aria-label': 'Token', autocomplete: 'off', 'data-1p-ignore': 'true', 'data-lpignore': 'true', style: 'flex:1 1 220px' });
+    var bkSave = h('button', { class: 'btn go', text: 'Save and push' });
+    var bkPush = h('button', { class: 'btn small', text: 'Push now' });
+    var bkStop = h('button', { class: 'btn small quiet', text: 'Stop backing up…' });
+    var pushed = function (r, done) { return msg(r, r.pushed ? done : 'Saved, but the push didn’t go through. ' + (r.why || '') + ' It is tried again within ten minutes and at the next change.'); };
+    var drawBackup = function (b) {
+      bkState.textContent = !b.set ? 'Not backed up. The history is on this server’s disk only: a copy somewhere else is what survives losing it.'
+        : 'Backed up to ' + b.url + '.' + (b.at ? (b.ok ? ' Last pushed ' + ago(b.at) + '.' : ' The last push failed ' + ago(b.at) + ': ' + (b.why || '') + ' It is tried again within ten minutes.') : ' Not pushed yet since the server started.');
+      bkPush.hidden = !b.set; bkStop.hidden = !b.set;
+      bkSave.textContent = b.set ? 'Change and push' : 'Save and push';
+      if (b.set && !bkUrl.value) bkUrl.value = b.url;
+    };
+    bkSave.onclick = function () {
+      if (!bkUrl.value.trim()) { bkUrl.focus(); return; }
+      var restore = busy(bkSave, 'Pushing…');
+      api('POST', '/api/admin/history/backup', { url: bkUrl.value, username: bkUser.value, token: bkToken.value }).then(function (r) {
+        restore();
+        fill(bkOut, r.ok === false ? msg(r) : pushed(r, 'Saved and pushed. Every change goes there from now on.'));
+        if (r.ok !== false) { bkToken.value = ''; load(); }
+      });
+    };
+    bkPush.onclick = function () {
+      var restore = busy(bkPush, 'Pushing…');
+      api('POST', '/api/admin/history/backup/push', {}).then(function (r) {
+        restore();
+        fill(bkOut, r.ok === false ? msg(r) : pushed(r, 'Pushed.'));
+        if (r.ok !== false) load();
+      });
+    };
+    bkStop.onclick = function () {
+      if (!window.confirm('Stop backing up the org’s history? The address and token are forgotten here. What was already pushed stays where it is.')) return;
+      var restore = busy(bkStop, 'Stopping…');
+      api('POST', '/api/admin/history/backup/remove', {}).then(function (r) {
+        restore();
+        fill(bkOut, msg(r, 'Stopped. Nothing more is pushed.'));
+        if (r.ok !== false) { bkUrl.value = ''; load(); }
+      });
+    };
+    var backupBox = card('ohbackup', 'Backup', null, [h('div', { class: 'stack', style: 'gap:10px' }, bkState,
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, bkUrl, bkUser, bkToken),
+      h('p', { class: 'faint', style: 'font-size:12.5px;margin:0', text: 'An empty private repository, by its https address, and a token that can write to that one repository. The token is kept in this server’s secrets store and is never part of what is pushed. Leave the token blank to keep the one already saved for that host. Keep the repository private: it holds every worker’s job and notes.' }),
+      h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' }, bkSave, bkPush, bkStop), bkOut)]);
     var draw = function (x) {
       status.textContent = x.keeping === false ? 'History is off on this server: git couldn’t be run. The server’s log says why.'
-        : x.backup && x.backup.set ? 'Each change is committed on this server and pushed to its backup remote.' + (x.backup.at ? (x.backup.ok ? ' Last pushed ' : ' The last push failed, ') + ago(x.backup.at) + '.' : '')
-        : 'Each change is committed to a git repository on this server (org-history, beside its data). Add a remote named backup there and every change is pushed to it too.';
+        : 'Each change is committed to a git repository on this server (org-history, beside its data).';
+      drawBackup(x.backup || {});
       if (!x.entries.length) { fill(list, h('p', { class: 'muted', text: 'Nothing kept yet. The first version is saved a moment after the server starts.' })); }
       else fill(list, x.entries.map(function (e) {
         var slot = h('div');
@@ -15308,6 +15388,7 @@ export const CONSOLE_JS = String.raw`
     };
     load();
     return Promise.resolve([head('History', 'Every change to the org, and the org as it was then.'),
+      backupBox,
       h('section', { class: 'panel pad stack' }, status, h('div', { class: 'row', style: 'gap:10px;align-items:center;flex-wrap:wrap' }, save, h('span', { style: 'flex:1' }), prev, next, range), out, list)]);
   }
 

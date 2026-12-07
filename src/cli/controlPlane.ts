@@ -1200,6 +1200,10 @@ function historyRoutes(history?: OrgHistory): Array<{ method: string; path: RegE
     },
     // Commit the org as it is now, without waiting for the next change.
     { method: 'POST', path: /^\/api\/admin\/history\/save$/, handle: (c) => (!history ? off : !isAdmin(loadOrgPolicy().policy, c) ? { ok: false, error: 'Only admins can do that.' } : { ok: true, saved: !!history.save() }) },
+    // Where a copy of every commit goes: an https address and a token for it.
+    { method: 'POST', path: /^\/api\/admin\/history\/backup$/, handle: (c, b) => (history ? history.setBackup(c, { url: b.url, username: b.username, token: b.token }) : off) },
+    { method: 'POST', path: /^\/api\/admin\/history\/backup\/remove$/, handle: (c) => (history ? history.removeBackup(c) : off) },
+    { method: 'POST', path: /^\/api\/admin\/history\/backup\/push$/, handle: (c) => (history ? history.pushNow(c) : off) },
     { method: 'GET', path: /^\/api\/admin\/history\/([0-9a-f]{7,40})$/, handle: (c, _b, [hash]) => (history ? history.show(c, hash) : off) },
     { method: 'GET', path: /^\/api\/admin\/history\/([0-9a-f]{7,40})\/export$/, handle: (c, _b, [hash]) => (history ? history.exportAt(c, hash) : off) },
     { method: 'POST', path: /^\/api\/admin\/history\/([0-9a-f]{7,40})\/restore$/, handle: (c, b, [hash]) => (history ? history.restore(c, hash, typeof b.part === 'string' ? b.part : '', b.dryRun === true) : off) },
