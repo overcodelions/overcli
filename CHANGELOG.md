@@ -4,6 +4,12 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **`get_run` says where a run's money went (org server).** It now gives the run's cost split by model, and each step's tokens summed over its tries: `input`, `output`, `cacheRead` and `cacheWrite`. Cache reads far above input mean prompt caching is working. The server already kept all of it; the report left it out. (#1506)
+
+### Fixed
+- **An HTML step's report is the page it wrote, not its summary of it.** A step that wrote `report.html` and then typed "report written, 37 issues" into its inline output block left the run holding that summary under the page's name. When the inline body has no HTML at all and the step wrote the file this attempt, the file is used. (#1505)
+
 ## [0.28.8] - 2026-12-07
 
 ### Added

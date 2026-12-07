@@ -570,7 +570,8 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
     'get_run',
     {
       description:
-        'Why a run did what it did: its worker, flow and state (and why it is paused), each step with how long it took, the text of what it wrote ' +
+        'Why a run did what it did: its worker, flow and state (and why it is paused), its cost split by model, each step with how long it took ' +
+        'and its tokens (input, output, cacheRead, cacheWrite; cacheRead far above input means prompt caching is working), the text of what it wrote ' +
         '(plan, pull request, what was pushed, review, CI, replies to review comments, ticket update; each clipped to a few thousand characters, marked when clipped), ' +
         'its `answer` once it ends (what the run found or wrote, such as an analysis\'s answer.md, the same as the worker\'s page shows), ' +
         'and, for a run that added to a pushed branch, whether it was told of conflicts, a merged default branch or why the build failed. ' +

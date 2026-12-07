@@ -1737,6 +1737,47 @@ describe('a run’s answer, for a client off the console', () => {
   });
 });
 
+describe('a run’s tokens and cost by model, in its report', () => {
+  const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
+  const usage = (input: number, output: number, cacheRead: number, cacheWrite: number) => ({
+    inputTokens: input, outputTokens: output, cacheReadInputTokens: cacheRead, cacheCreationInputTokens: cacheWrite,
+  });
+  const run = (over: Record<string, unknown> = {}) =>
+    ({
+      id: 'r3', workerId: 'open', flowId: 'solve', createdAt: 1000, state: { kind: 'done', success: true }, artifacts: {},
+      flowSnapshot: { name: 'Solve', steps: [{ id: 'plan', output: 'plan.md' }, { id: 'build', output: 'diff' }] },
+      attempts: [
+        { stepId: 'plan', startedAt: 1000, endedAt: 2000, outcome: 'success', usage: usage(10, 200, 9000, 1500) },
+        { stepId: 'build', startedAt: 2000, endedAt: 3000, outcome: 'error', usage: usage(5, 50, 4000, 100) },
+        { stepId: 'build', startedAt: 3000, endedAt: 4000, outcome: 'success', usage: usage(5, 60, 4100, 0) },
+      ],
+      costUSD: 1.5,
+      costByModel: { 'claude-opus-5-5': 1.2, 'claude-sonnet-5-5': 0.3 },
+      ...over,
+    }) as unknown as FlowRun;
+
+  it('sums each step’s tokens over its tries and splits the cost by model', () => {
+    const { svc } = harness({ roster, runs: [run()] });
+    const rep = svc.runReport(pat, 'r3' as never);
+    expect(rep).toMatchObject({
+      ok: true,
+      run: { costUSD: 1.5, costByModel: { 'claude-opus-5-5': 1.2, 'claude-sonnet-5-5': 0.3 } },
+      steps: [
+        { step: 'plan', tokens: { input: 10, output: 200, cacheRead: 9000, cacheWrite: 1500 } },
+        { step: 'build', tries: 2, tokens: { input: 10, output: 110, cacheRead: 8100, cacheWrite: 100 } },
+      ],
+    });
+  });
+
+  it('leaves both out for a run that recorded neither', () => {
+    const { svc } = harness({ roster, runs: [run({ attempts: [{ stepId: 'plan', startedAt: 1000, endedAt: 2000, outcome: 'success' }], costByModel: undefined })] });
+    const rep = svc.runReport(pat, 'r3' as never);
+    if (!rep.ok) throw new Error(rep.error);
+    expect(rep.run.costByModel).toBeUndefined();
+    expect(rep.steps.every((s) => s.tokens === undefined)).toBe(true);
+  });
+});
+
 describe('a run’s answer that the report lists already', () => {
   it('stays in the artifacts, not repeated as the answer', () => {
     const roster = [worker('open', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' })];
