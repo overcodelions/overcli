@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CiWatcher, FIX_ASK_MS, FIX_WAIT_MS, NO_CI_MS, UNREACHABLE_CHECKS, continueBranchOf, lineSplitter, readVerdict, type CiDeps, type CiState, type CiWatch } from './ciWatch';
+import { CiWatcher, FIX_ASK_MS, keeperOf, FIX_WAIT_MS, NO_CI_MS, UNREACHABLE_CHECKS, continueBranchOf, lineSplitter, readVerdict, type CiDeps, type CiState, type CiWatch } from './ciWatch';
 import type { ConnectedRepo } from './repos';
 
 const bb: ConnectedRepo = { name: 'billing', url: 'https://bitbucket.org/acme/billing.git', path: '/data/repos/billing', defaultBranch: 'main', host: 'bitbucket', addedBy: 'Pat', at: 1 };
@@ -27,7 +27,7 @@ const bitbucket = (states: string[], seen: Array<Record<string, string>> = []) =
     return undefined;
   });
 
-function harness(opts: { fetchImpl: typeof fetch; rounds?: number; env?: Record<string, string>; tail?: CiDeps['tail']; settled?: CiDeps['settled'] }) {
+function harness(opts: { fetchImpl: typeof fetch; rounds?: number; env?: Record<string, string>; tail?: CiDeps['tail']; settled?: CiDeps['settled']; keeper?: CiDeps['keeper'] }) {
   let state: CiState = { watches: [] };
   const saves: number[] = [];
   let onAsk: (() => void) | undefined;
@@ -55,6 +55,7 @@ function harness(opts: { fetchImpl: typeof fetch; rounds?: number; env?: Record<
     },
     ...(opts.tail ? { tail: opts.tail } : {}),
     ...(opts.settled ? { settled: opts.settled } : {}),
+    ...(opts.keeper ? { keeper: opts.keeper } : {}),
     tell: async (_w, text) => {
       told.push(text);
       return true;
@@ -63,7 +64,7 @@ function harness(opts: { fetchImpl: typeof fetch; rounds?: number; env?: Record<
     log: () => {},
     now: () => now,
   });
-  const watch = (repo = 'billing', sha = SHA) => ci.watch({ runId: 'run-1', workerId: 'triage', workerName: 'Triage', flowId: 'solve-ticket', title: 'ACME-9: fix translations', repo, branch: 'feature/acme-9', sha })!;
+  const watch = (repo = 'billing', sha = SHA, prUrl?: string) => ci.watch({ runId: 'run-1', workerId: 'triage', workerName: 'Triage', flowId: 'solve-ticket', title: 'ACME-9: fix translations', repo, branch: 'feature/acme-9', sha, ...(prUrl ? { prUrl } : {}) })!;
   return { ci, watch, asked, told, attached, saves, all: () => state.watches, advance: (ms: number) => (now += ms), onAsk: (f: () => void) => (onAsk = f) };
 }
 
@@ -377,6 +378,36 @@ describe('closing the loop', () => {
     await h.ci.poll();
     expect(h.all()[0]).toMatchObject({ status: 'unreadable', summary: expect.stringContaining("didn't answer for 30 minutes") });
     expect(h.told).toHaveLength(1);
+  });
+});
+
+describe('a worker that looks after the pull requests', () => {
+  const pip = { id: 'pip', name: 'Pip' };
+  const PR = 'https://bitbucket.org/acme/billing/pull-requests/7';
+
+  it('leaves a red build on its pull request to it: no fix asked of the pusher, no manager told', async () => {
+    const h = harness({ fetchImpl: bitbucket(['FAILED']), keeper: (repo) => (repo === 'billing' ? pip : null) });
+    h.watch('billing', SHA, PR);
+    await h.ci.poll();
+    expect(h.asked).toEqual([]);
+    expect(h.told).toEqual([]);
+    expect(h.all()[0]).toMatchObject({ status: 'left', leftTo: 'Pip' });
+    expect(h.all()[0].fixDue).toBeUndefined();
+    expect(h.attached.join('\n')).toContain('left to Pip');
+  });
+
+  it('still hands back a push with no pull request, a repo it doesn\u2019t look after, and its own pushes', async () => {
+    const noPr = harness({ fetchImpl: bitbucket(['FAILED']), keeper: () => pip });
+    noPr.watch('billing', SHA);
+    await noPr.ci.poll();
+    expect(noPr.asked).toHaveLength(1);
+    const elsewhere = harness({ fetchImpl: bitbucket(['FAILED']), keeper: () => null });
+    elsewhere.watch('billing', SHA, PR);
+    await elsewhere.ci.poll();
+    expect(elsewhere.asked).toHaveLength(1);
+    expect(keeperOf({ repo: 'billing', prUrl: PR, workerId: 'pip' }, () => pip)).toBeNull();
+    expect(keeperOf({ repo: 'billing', prUrl: PR, workerId: 'triage' }, () => pip)).toEqual(pip);
+    expect(keeperOf({ repo: 'billing', prUrl: PR, workerId: 'triage' }, undefined)).toBeNull();
   });
 });
 

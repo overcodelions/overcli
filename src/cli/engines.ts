@@ -75,7 +75,7 @@ import { execFile } from 'node:child_process';
 import { setSafeFetch } from '../main/safeFetch';
 import { setWebReadsTrusted } from '../main/flows/trustedCommands';
 import { loadOrgPolicy, orgDir, fileHandbook, jsonOrgStore } from '../main/org/orgStores';
-import { CiWatcher, continueBranchOf, readFailure, type CiWatch } from '../main/org/ciWatch';
+import { CiWatcher, continueBranchOf, keeperOf, readFailure, type CiWatch } from '../main/org/ciWatch';
 import { buildStatus, runReach } from '../main/org/buildStatus';
 import { editPullRequest } from '../main/org/prEdit';
 import { continueBranchFor } from '../main/org/continueBranch';
@@ -83,7 +83,7 @@ import { findOpenPullRequest, openGatedPullRequest, raiseIfNowHighRisk, raiseOnc
 import { PrGate, coverageTooLow, type PrOwners } from '../main/org/prGate';
 import { gitHostOf, prTargetOf, prTargetsOf, repliesCallAllowed, repliesFlowId, repliesFlowYaml, repliesPrompt } from '../main/org/prReplies';
 import type { PrTarget } from '../shared/flows/orchestration';
-import { PrWatcher, prHostFor, type PrWatchState } from '../main/org/prWatch';
+import { PrWatcher, prHostFor, prKeepers, type PrWatchState } from '../main/org/prWatch';
 import { TicketWatcher, githubHostFor, jiraHostFor, linearHostFor, ticketAsker, ticketConversation, ticketReplyText, ticketWatchersOf, type TicketHost, type TicketWatchState, type Tracker } from '../main/org/ticketWatch';
 import { openIm, postMessage } from '../main/slack/slackApi';
 import { guardCredentials } from '../main/org/credentialGuard';
@@ -938,11 +938,16 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     const run = runId ? flowRuntime.getRun(runId) : undefined;
     return prGate.whose(repo, branch, { ...(run?.workerId ? { workerId: run.workerId } : {}), ...(run?.continues ? { continues: run.continues } : {}) });
   };
+  // Who looks after each repo's pull requests: a red build on one is theirs
+  // to fix, not the pushing worker's (Repos → When CI fails). Only on pull
+  // requests opened for review: the pull request watcher skips drafts.
+  const prKeeper = (repo: string) => (org.prMode() === 'open' ? prKeepers(workerEngine.roster(), reposAt)[repo] ?? null : null);
   const ci = new CiWatcher({
     store: jsonOrgStore<{ watches: CiWatch[] }>('ci-watches.json', () => ({ watches: [] })),
     repo: (name) => connectedRepos().find((r) => r.name === name),
     env: (name) => process.env[name],
     rounds: () => org.ciRounds(),
+    keeper: prKeeper,
     followUp: ({ workerId, flowId, title, prompt, prLinks }) => workerEngine.followUp(workerId, { title, prompt, flowId, kind: 'ci', ...(prLinks?.length ? { prLinks } : {}) }),
     tail: (args) => tailRun(args),
     tell: tellManager,
@@ -986,7 +991,9 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     // Planning what it was handed, or its runs still going: the rest wait.
     busy: (workerId) => !!workerEngine.planning(workerId) || flowRuntime.listRuns().some((r) => r.workerId === workerId && r.state.kind === 'running'),
     host: (repo) => prHostFor(repo, { env: (n) => process.env[n], git: gitCode }),
-    ownPush: (repo, branch, head) => !!head && ci.list().some((w) => w.repo === repo.name && w.branch === branch && (w.sha.startsWith(head) || head.startsWith(w.sha))),
+    // A push the CI watcher leaves to whoever looks after the pull request
+    // (keeperOf) is theirs to hear about here, not the watcher's business.
+    ownPush: (repo, branch, head) => !!head && ci.list().some((w) => w.repo === repo.name && w.branch === branch && (w.sha.startsWith(head) || head.startsWith(w.sha)) && !keeperOf(w, prKeeper)),
     // Each wake names its pull requests in full: planned in a session of its
     // own, not the desk's, or every wake re-reads every wake before it.
     wake: (workerId, text, prs) => workerEngine.runErrand(workerId, text, undefined, { prLinks: prs, standalone: true }),

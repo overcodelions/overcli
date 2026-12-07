@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ConnectedRepo } from './repos';
-import { changesIn, FORGET_GONE_MS, gitConflicted, markTold, MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, nextLink, OWN_MARK, prHostFor, PrWatcher, QUIET_MS, wakeText, wantsOf, type BuildState, type GitRun, type OpenPr, type PrHost, type PrWatchState } from './prWatch';
+import { changesIn, FORGET_GONE_MS, gitConflicted, markTold, MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, nextLink, OWN_MARK, prHostFor, prKeepers, PrWatcher, QUIET_MS, wakeText, wantsOf, type BuildState, type GitRun, type OpenPr, type PrHost, type PrWatchState } from './prWatch';
 
 const REPO = { name: 'acme-web', url: 'https://bitbucket.org/acme/acme-web.git', host: 'bitbucket', defaultBranch: 'main', path: '/data/repos/acme-web' } as ConnectedRepo;
 const pr = (over: Partial<OpenPr> = {}): OpenPr => ({ id: '42', url: 'https://bitbucket.org/acme/acme-web/pull-requests/42', title: 'Sort by date', branch: 'feature/ACME-9-sort', head: 'abc123', updatedAt: 't1', draft: false, author: ['Dana Reviewer', 'dana'], ...over });
@@ -104,6 +104,23 @@ describe('changesIn', () => {
     const draft = fakeHost({ prs: [pr({ draft: true })], conflicted: true });
     const d = await watch(draft, 0);
     expect((await watch(draft, QUIET_MS, d.now)).changes).toEqual([]);
+  });
+});
+
+describe('prKeepers', () => {
+  const w = (name: string, projectPath: string, caps: { continueOpenPrs?: boolean; prAuthors?: string[] }, enabled = true) => ({ id: name.toLowerCase(), name, enabled, projectPath, caps });
+  const reposAt = (p: string) => (p === '/ws/acme' ? [{ name: 'billing' }, { name: 'web' }] : p === '/repos/api' ? [{ name: 'api' }] : []);
+
+  it('maps each repo to the worker that takes everyone\u2019s pull requests there, first by name', () => {
+    expect(prKeepers([w('Zed', '/ws/acme', { continueOpenPrs: true }), w('Pip', '/ws/acme', { continueOpenPrs: true }), w('Ana', '/repos/api', {})], reposAt)).toEqual({
+      billing: { id: 'pip', name: 'Pip' },
+      web: { id: 'pip', name: 'Pip' },
+    });
+  });
+
+  it('skips one switched off, or narrowed to some people\u2019s pull requests', () => {
+    expect(prKeepers([w('Pip', '/ws/acme', { continueOpenPrs: true }, false), w('Ana', '/repos/api', { continueOpenPrs: true, prAuthors: ['Pat'] })], reposAt)).toEqual({});
+    expect(prKeepers([w('Ana', '/repos/api', { continueOpenPrs: true, prAuthors: [' '] })], reposAt)).toEqual({ api: { id: 'ana', name: 'Ana' } });
   });
 });
 

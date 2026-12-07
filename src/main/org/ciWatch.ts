@@ -34,7 +34,10 @@ export interface CiWatch {
   prUrl?: string;
   /// 0 for the worker's own push; each fix after a red build adds one.
   round: number;
-  status: 'waiting' | 'passed' | 'failed' | 'gave-up' | 'no-ci' | 'timed-out' | 'unreadable';
+  /// `left`: red on a pull request another worker looks after (`leftTo`),
+  /// so it is theirs to fix, not this worker's (CiDeps.keeper).
+  status: 'waiting' | 'passed' | 'failed' | 'gave-up' | 'left' | 'no-ci' | 'timed-out' | 'unreadable';
+  leftTo?: string;
   startedAt: number;
   checkedAt?: number;
   /// The failing checks, for the run's record.
@@ -88,6 +91,9 @@ export interface CiDeps {
   tail?(args: { runId: string; prompt: string; round: number; repos: Array<{ repo: string; branch: string }> }): Promise<Result>;
   /// Tell whoever answers for the worker. False: no one to tell.
   tell(workerId: string, text: string): Promise<boolean>;
+  /// The worker that looks after this repo's pull requests (prKeepers), if
+  /// any: a red build on a pull request there is left to it (keeperOf).
+  keeper?(repo: string): { id: string; name: string } | null;
   attach?(runId: string, name: string, body: string): void;
   /// CI finished on a pushed commit, red or green: the coverage rule hangs off this.
   settled?(w: CiWatch, verdict: CiVerdict): void;
@@ -115,7 +121,17 @@ const LOG_READ_MS = 30_000;
 const KEEP = 500;
 export const CI_ARTIFACT = 'ci.md';
 
-/// The marker a fix's prompt carries: the orchestrator starts it on this
+/// Who a red build on this push is left to: the worker that looks after its
+/// repo's pull requests, when the push went to one and that worker isn't the
+/// one that pushed. It is woken by the pull request watcher (prWatch.ts), so
+/// the pusher isn't handed it as well. Its own pushes stay its own to fix.
+export function keeperOf(w: Pick<CiWatch, 'repo' | 'prUrl' | 'workerId'>, keeper: CiDeps['keeper']): { id: string; name: string } | null {
+  if (!w.prUrl || !keeper) return null;
+  const k = keeper(w.repo);
+  return k && k.id !== w.workerId ? k : null;
+}
+
+/// The marker a fix's prompt carries:the orchestrator starts it on this
 /// branch, so the push adds to the same pull request.
 export const continueBranchOf = (prompt: string): string | null => /\[continue-branch: ([^\]\s]+)\]/.exec(prompt)?.[1] ?? null;
 
@@ -678,7 +694,22 @@ export class CiWatcher {
     const runs = [...new Set(all.filter((w) => w.fixDue).map((w) => w.runId))];
     for (const runId of runs) {
       if (all.some((w) => w.runId === runId && w.status === 'waiting')) continue;
-      const group = all.filter((w) => w.runId === runId && w.fixDue);
+      const due = all.filter((w) => w.runId === runId && w.fixDue);
+      // A pull request another worker looks after: theirs to fix, woken by
+      // the pull request watcher, not the worker that pushed or its manager.
+      const left = due.flatMap((w) => {
+        const k = keeperOf(w, this.deps.keeper);
+        return k ? [{ w, k }] : [];
+      });
+      for (const { w, k } of left) {
+        const { fixDue: _due, detail: _detail, ...rest } = w;
+        this.put({ ...rest, status: 'left', leftTo: k.name });
+        this.record(w, [`Failed; left to ${k.name}, who looks after the pull requests in ${w.repo}.`, '', ...(w.failing ?? []).map((c) => `- FAILED: ${c.name}${c.url ? ` (${c.url})` : ''}`)]);
+        this.deps.log(`CI failed on ${w.repo} \`${w.branch}\` for "${w.title}"; left to ${k.name}, who looks after its pull requests.`);
+      }
+      if (left.length) this.flush();
+      const group = due.filter((w) => !left.some((x) => x.w === w));
+      if (!group.length) continue;
       const first = group[0];
       const round = Math.max(...group.map((w) => w.round));
       const rounds = this.deps.rounds();

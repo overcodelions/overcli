@@ -19908,7 +19908,15 @@ export const CONSOLE_JS = String.raw`
         var said = h('div', { 'aria-live': 'polite', style: 'font-size:12.5px' });
         var saved = function (x, text) { said.textContent = ''; said.appendChild(msg(x, text)); if (x.ok !== false) setTimeout(render, 700); };
         var prLabel = { draft: 'opened as drafts', open: 'opened for review', link: 'link only' }[data.prMode] || '';
-        var ciLabel = data.ciRounds === undefined ? '' : data.ciRounds ? 'worker fixes, up to ' + data.ciRounds : 'manager told';
+        // Who looks after the team's pull requests: CI failures on them are
+        // left to that worker, while pull requests are opened for review (the
+        // pull request watcher skips drafts).
+        var keepers = data.prKeepers || [];
+        var keptRepos = keepers.reduce(function (acc, k) { return acc.concat(k.repos); }, []);
+        var keepWho = keepers.map(function (k) { return k.name; }).join(' and ');
+        var keepLive = !!keepers.length && data.prMode === 'open';
+        var allKept = !!keepers.length && repos.every(function (r) { return keptRepos.indexOf(r.name) >= 0; });
+        var ciLabel = data.ciRounds === undefined ? '' : keepLive && allKept ? 'left to ' + keepWho : data.ciRounds ? 'worker fixes, up to ' + data.ciRounds : 'manager told';
         var originLabel = 'origin followed hourly' + (data.lastRefreshedAt ? ', last ' + ago(data.lastRefreshedAt) : '');
         var bit = function (label, value) { return value ? h('span', null, h('span', { class: 'faint', text: label + ' ' }), h('b', { style: 'font-weight:600', text: value })) : null; };
         var dot = function () { return h('span', { class: 'faint', 'aria-hidden': 'true', text: '·' }); };
@@ -19997,7 +20005,24 @@ export const CONSOLE_JS = String.raw`
           if (data.ciRounds !== undefined) {
             var ci = h('select', { 'aria-label': 'When CI fails', onchange: function () { ci.disabled = true; api('POST', '/api/repos/ci-rounds', { rounds: Number(ci.value) }).then(function (x) { ci.disabled = false; saved(x, 'Saved.'); }); } },
               [3, 1, 2, 5, 0].map(function (n) { return h('option', { value: String(n), text: n ? 'The worker fixes it, up to ' + n + (n === 1 ? ' time' : ' times') : 'Tell the manager straight away', selected: data.ciRounds === n }); }));
-            row('When CI fails', ci, 'overcli reads the repo’s own CI result for each pushed commit. A failure goes back to the same worker with the failing tests and log, to fix on the same branch; after that, its manager hears in Slack.');
+            var ciHelp = 'overcli reads the repo’s own CI result for each pushed commit. A failure goes back to the same worker with the failing tests and log, to fix on the same branch; after that, its manager hears in Slack.';
+            var keptOne = keepers.length === 1;
+            if (keepLive && allKept) {
+              ci.style.width = '320px';
+              row('When CI fails',
+                h('div', { style: 'display:grid;gap:10px' },
+                  h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap;align-items:center' },
+                    h('span', { text: 'Left to' }),
+                    keepers.map(function (k) { return workerChip(k.id, k.name); }),
+                    h('span', { class: 'faint', text: '· ' + (keptOne ? 'looks' : 'look') + ' after the team’s pull requests' })),
+                  h('label', { class: 'row', style: 'gap:10px;align-items:center' }, h('span', { class: 'faint', text: 'Otherwise' }), ci)),
+                'A failed build on a pull request goes to ' + keepWho + ', not the worker that pushed, and no manager is told. “Otherwise” covers ' + keepWho + '’s own pushes and any push that got no pull request.');
+            } else {
+              var keepNote = !keepers.length ? null
+                : keepLive ? h('div', { class: 'msg warn', text: keepWho + ' ' + (keptOne ? 'looks' : 'look') + ' after the pull requests in ' + keptRepos.join(', ') + ', so a failed build there is left to ' + (keptOne ? keepWho : 'them') + ', not the worker that pushed. This covers the other repos.' })
+                : h('div', { class: 'msg warn', text: keepWho + ' ' + (keptOne ? 'looks' : 'look') + ' after pull requests, but not ' + (data.prMode === 'draft' ? 'drafts' : 'branches with no pull request') + ', so for now the worker that pushed fixes its own failures too. Set Pull requests to “Open for review” to leave them to ' + (keptOne ? keepWho : 'them') + '.' });
+              row('When CI fails', keepNote ? h('div', { style: 'display:grid;gap:8px' }, keepNote, h('div', null, ci)) : ci, ciHelp);
+            }
           }
           row('Origin', h('div', { class: 'row', style: 'gap:10px' }, h('span', { text: originLabel.charAt(0).toUpperCase() + originLabel.slice(1) }), refresh), 'Every branch is fetched before each run, so workers start from origin as it is.');
         }

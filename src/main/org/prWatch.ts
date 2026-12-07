@@ -204,6 +204,24 @@ export interface PrWatcherOf {
   perWake?: number;
 }
 
+/// Who looks after each repo's pull requests, by repo name: an enabled worker
+/// on the team's (WorkerCaps.continueOpenPrs) with whose not narrowed
+/// (prAuthors), so it takes the ones workers open too, the server's token
+/// opening them all. A red build on one is that worker's to fix, not the
+/// worker's that pushed (ciWatch.ts keeperOf; Repos → When CI fails).
+/// Two on one repo: the first by name, so it's always the same one.
+export function prKeepers(
+  roster: ReadonlyArray<{ id: string; name: string; enabled: boolean; projectPath: string; caps: { continueOpenPrs?: boolean; prAuthors?: string[] } }>,
+  reposAt: (projectPath: string) => ReadonlyArray<{ name: string }>,
+): Record<string, { id: string; name: string }> {
+  const out: Record<string, { id: string; name: string }> = {};
+  const keepers = roster
+    .filter((w) => w.enabled && w.caps.continueOpenPrs === true && !(w.caps.prAuthors ?? []).some((a) => a.trim()))
+    .sort((a, b) => a.name.localeCompare(b.name));
+  for (const w of keepers) for (const r of reposAt(w.projectPath)) out[r.name] ??= { id: w.id, name: w.name };
+  return out;
+}
+
 export interface PrWatchDeps {
   store: { load(): PrWatchState; save(value: PrWatchState): void };
   watchers(): PrWatcherOf[];

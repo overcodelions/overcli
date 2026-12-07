@@ -109,7 +109,7 @@ import { escapeMrkdwn } from '../slack/slackApi';
 import { TRIGGER_STARTS } from './askPreface';
 import { outcomeOf } from './outcome';
 import { buildPeopleDirectory, withoutEmails, type DirectoryPerson, type PersonSighting } from './peopleDirectory';
-import { MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, prWatchSummary, type PrWatchPr, type PrWatchState } from './prWatch';
+import { MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, prKeepers, prWatchSummary, type PrWatchPr, type PrWatchState } from './prWatch';
 import { MAX_DESKTOP_RESULT_CHARS, MAX_DESKTOP_TASK_CHARS, MAX_OPEN_DESKTOP_TASKS, tidyDesktopTasks, type DesktopTask, type DesktopTaskKind, type DesktopTaskStore } from './desktopTasks';
 import { BUILD_FAILED_HEADING, CONFLICTS_HEADING, MERGED_HEADING } from '../flows/mergeOnConflict';
 
@@ -8291,7 +8291,7 @@ export class OrgService {
   // ---- REPOS ------------------------------------------------------------
 
   /// Connected repos, and who works in each.
-  repoList(caller: OrgCaller): Result<{ repos: Array<ConnectedRepo & { workers: string[]; canPush: boolean; tokenEnv?: string; toolchainGaps?: KitUse[]; checkTrial?: { ok?: boolean; finishedAt: number } }>; workspaces: Array<OrgWorkspace & { workers: string[] }>; testsOff?: string; ciRounds?: number; prMode?: 'link' | 'draft' | 'open'; prLimits?: PrLimits; riskRules?: RiskRules; coverageRule?: CoverageRule | null; ticketStatus?: string; branchPrefix?: string; lastRefreshedAt?: number; checksWarning?: string }> {
+  repoList(caller: OrgCaller): Result<{ repos: Array<ConnectedRepo & { workers: string[]; canPush: boolean; tokenEnv?: string; toolchainGaps?: KitUse[]; checkTrial?: { ok?: boolean; finishedAt: number } }>; workspaces: Array<OrgWorkspace & { workers: string[] }>; testsOff?: string; ciRounds?: number; prMode?: 'link' | 'draft' | 'open'; prLimits?: PrLimits; riskRules?: RiskRules; coverageRule?: CoverageRule | null; ticketStatus?: string; branchPrefix?: string; lastRefreshedAt?: number; checksWarning?: string; prKeepers?: Array<{ id: string; name: string; repos: string[] }> }> {
     if (!this.deps.repos) return { ok: false, error: 'Repos are not available on this server.' };
     if (!canHire(this.policy(), caller)) return { ok: false, error: 'Only people who may hire workers can see the repos.' };
     const roster = this.deps.workers.roster();
@@ -8302,9 +8302,23 @@ export class OrgService {
     // Standing, not only on the save that set them: checks run the repo's
     // own scripts, which a worker that isn't its own user can edit and run.
     const checksWarning = checkGrantWarning(repos.list());
+    // Who looks after each repo's pull requests: CI failures there are left
+    // to them (Repos → When CI fails), so the page says so.
+    const spaces = repos.workspaces();
+    const kept = prKeepers(roster, (projectPath) => {
+      const ws = spaces.find((w) => w.rootPath === projectPath);
+      return ws ? repos.list().filter((r) => ws.repos.includes(r.name)) : repos.list().filter((r) => r.path === projectPath);
+    });
+    const keepers = Object.entries(kept).reduce<Array<{ id: string; name: string; repos: string[] }>>((acc, [repo, k]) => {
+      const at = acc.find((x) => x.id === k.id);
+      if (at) at.repos.push(repo);
+      else acc.push({ id: k.id, name: k.name, repos: [repo] });
+      return acc;
+    }, []);
     return {
       ok: true,
       ...(checksWarning ? { checksWarning } : {}),
+      ...(keepers.length ? { prKeepers: keepers } : {}),
       repos: repos.list().map((r) => {
         const tokenEnv = repos.tokenFor(r);
         const trial = repos.checkTrial?.(r.name);
