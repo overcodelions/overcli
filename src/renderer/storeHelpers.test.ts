@@ -196,8 +196,8 @@ describe('withResponseMode', () => {
 
   it('maps Warp to each hosted backend fast-tier model', () => {
     expect(withFastestPreset(conversation, 'codex')).toMatchObject({
-      codexModel: 'gpt-5.6-luna',
-      currentModel: 'gpt-5.6-luna',
+      codexModel: 'gpt-6-luna',
+      currentModel: 'gpt-6-luna',
       responseMode: 'warp',
     });
     expect(withFastestPreset(conversation, 'gemini')).toMatchObject({

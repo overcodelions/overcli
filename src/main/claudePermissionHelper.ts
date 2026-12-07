@@ -5,6 +5,7 @@
 
 import net from 'node:net';
 import { randomUUID } from 'node:crypto';
+import { slimDecision, type Decision } from './permissionDecision';
 
 const PORT = Number(process.env.OVERCLI_PERM_PORT || '0');
 const TOKEN = process.env.OVERCLI_PERM_TOKEN || '';
@@ -17,7 +18,6 @@ if (!PORT || !TOKEN || !CONV_ID) {
 }
 
 type Pending = { resolve: (decision: Decision) => void; reject: (err: Error) => void };
-type Decision = { behavior: 'allow'; updatedInput: unknown } | { behavior: 'deny'; message: string };
 
 const pending = new Map<string, Pending>();
 let socket: net.Socket | null = null;
@@ -135,16 +135,17 @@ async function handleRpc(msg: any): Promise<void> {
         send({ jsonrpc: '2.0', id, error: { code: -32601, message: `Unknown tool: ${name}` } });
         return;
       }
+      const input = args.input ?? {};
       const decision = await askOvercli(
         String(args.tool_name ?? 'tool'),
-        args.input ?? {},
+        input,
         String(args.tool_use_id ?? ''),
       );
       send({
         jsonrpc: '2.0',
         id,
         result: {
-          content: [{ type: 'text', text: JSON.stringify(decision) }],
+          content: [{ type: 'text', text: JSON.stringify(slimDecision(decision, input)) }],
         },
       });
       return;

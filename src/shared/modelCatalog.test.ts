@@ -286,6 +286,7 @@ describe('modelSpeed', () => {
     ['gpt-5.6-sol', 'thinking'],
     ['gpt-6.1-terra', 'standard'],
     ['gpt-5.6-terra', 'standard'],
+    ['gpt-6-luna', 'fast'],
     ['gpt-5.6-luna', 'fast'],
     ['gpt-5.5', 'thinking'],
     ['gpt-5.4', 'standard'],
@@ -357,7 +358,7 @@ describe('latestAtTier', () => {
     expect(latestAtTier('claude', 'fast')).toBe('claude-sonnet-5-5');
     expect(latestAtTier('claude', 'frontier')).toBe('claude-fable-5-2');
     expect(latestAtTier('codex', 'thinking')).toBe('gpt-6.2-sol');
-    expect(latestAtTier('codex', 'fast')).toBe('gpt-5.6-luna');
+    expect(latestAtTier('codex', 'fast')).toBe('gpt-6-luna');
     expect(latestAtTier('codex', 'frontier')).toBe('gpt-6.2-astra');
     expect(latestAtTier('gemini', 'standard')).toBe('gemini-3.7-flash');
   });
@@ -427,7 +428,7 @@ describe('snapToTierDefault', () => {
   it('moves a stale-but-supported id onto its tier default', () => {
     // The exact pair that shipped in a drafted flow: both ids validate, both
     // are a generation behind.
-    expect(snapToTierDefault('codex', 'gpt-5.4-mini')).toBe('gpt-5.6-luna');
+    expect(snapToTierDefault('codex', 'gpt-5.4-mini')).toBe('gpt-6-luna');
     expect(snapToTierDefault('claude', 'claude-opus-4-8')).toBe('claude-opus-5-5');
     expect(snapToTierDefault('claude', 'claude-opus-5')).toBe('claude-opus-5-5');
   });

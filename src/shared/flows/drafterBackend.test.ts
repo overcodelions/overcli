@@ -84,12 +84,12 @@ describe('drafterModelHints', () => {
       fast: 'claude-sonnet-5-5',
     });
     // codex: GPT-6.1 Sol reasons, GPT-6.1 Terra is the middle tier and
-    // GPT-5.6 Luna the cheap one — so no tier has to degrade into a
+    // GPT-6 Luna the cheap one — so no tier has to degrade into a
     // neighbour or into a legacy gpt-5.x id.
     expect(drafterModelHints('codex')).toEqual({
       thinking: 'gpt-6.2-sol',
       standard: 'gpt-6.1-terra',
-      fast: 'gpt-5.6-luna',
+      fast: 'gpt-6-luna',
     });
   });
 
@@ -118,7 +118,7 @@ describe('drafterModelHints — user pins', () => {
     expect(drafterModelHints('codex', { codex: { standard: 'gpt-5.4' } })).toEqual({
       thinking: 'gpt-6.2-sol',
       standard: 'gpt-5.4',
-      fast: 'gpt-5.6-luna',
+      fast: 'gpt-6-luna',
     });
   });
 
@@ -157,7 +157,7 @@ describe('resolveProducerModel', () => {
     // The reported failure: a worker hired while Claude was the default keeps
     // planning after the user switches to Codex, instead of dying with
     // "Model claude-sonnet-5 is not supported for backend codex".
-    expect(resolveProducerModel('codex', 'claude-sonnet-5')).toBe('gpt-5.6-luna');
+    expect(resolveProducerModel('codex', 'claude-sonnet-5')).toBe('gpt-6-luna');
     // ...and the reverse direction, at the tier the pin actually named.
     expect(resolveProducerModel('claude', 'gpt-5.6-sol')).toBe('claude-opus-5-5');
   });
@@ -166,7 +166,7 @@ describe('resolveProducerModel', () => {
     // A heartbeat is "the cheap shift-planning turn"; translating it onto the
     // flagship would quietly multiply the worker's monthly spend.
     const translated = resolveProducerModel('codex', 'claude-haiku-4-5');
-    expect(translated).toBe('gpt-5.6-luna');
+    expect(translated).toBe('gpt-6-luna');
     expect(modelSpeed(translated)).toBe('fast');
   });
 
@@ -226,11 +226,11 @@ describe('resolveWorkerModel', () => {
   it('gives a worker with no planning model the fast tier, not the flagship', () => {
     expect(resolveWorkerModel('claude', undefined)).toBe('claude-sonnet-5-5');
     expect(resolveWorkerModel('claude', '  ')).toBe('claude-sonnet-5-5');
-    expect(resolveWorkerModel('codex', '')).toBe('gpt-5.6-luna');
+    expect(resolveWorkerModel('codex', '')).toBe('gpt-6-luna');
   });
 
   it('keeps a pinned model, and translates one from another backend', () => {
     expect(resolveWorkerModel('claude', 'claude-opus-5-5')).toBe('claude-opus-5-5');
-    expect(resolveWorkerModel('codex', 'claude-sonnet-5')).toBe('gpt-5.6-luna');
+    expect(resolveWorkerModel('codex', 'claude-sonnet-5')).toBe('gpt-6-luna');
   });
 });

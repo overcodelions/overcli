@@ -34,7 +34,7 @@ function run(workerId: string, costUSD: number, at = NOW - 60_000): WorkerRunFac
   return { workerId, completed: true, turns: 1, inputTokens: 10, outputTokens: 5, costUSD, wallClockMs: 120_000, terminalAt: at };
 }
 
-function harness(opts: { withReport?: boolean; facts?: WorkerRunFact[]; flowRuns?: FlowRun[]; summaries?: OrgServiceDeps['runSummaries'] } = {}) {
+function harness(opts: { withReport?: boolean; facts?: WorkerRunFact[]; flowRuns?: FlowRun[]; summaries?: OrgServiceDeps['runSummaries']; runCost?: OrgServiceDeps['runCost'] } = {}) {
   const roster = [
     worker('ana', { manager: { name: 'Pat', slackUserId: PAT }, budgetUSDPerMonth: 15 }),
     worker('ben', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'org' }),
@@ -60,6 +60,7 @@ function harness(opts: { withReport?: boolean; facts?: WorkerRunFact[]; flowRuns
     },
     runs: { listRuns: () => opts.flowRuns ?? [], getRun: () => null, steerRun: () => ({ ok: true }), resumeRun: () => ({ ok: true }) },
     ...(opts.summaries ? { runSummaries: opts.summaries } : {}),
+    ...(opts.runCost ? { runCost: opts.runCost } : {}),
     rejectRun: () => ({ ok: true }),
     policy: () => ({ ...DEFAULT_ORG_POLICY }),
     draft: async () => ({ ok: false, error: 'not in this test' }),
@@ -117,6 +118,29 @@ describe('OrgService.report', () => {
     expect(all.ok && all.report.totals.pullRequests).toBe(7);
   });
 
+  it('costs a pull request by the runs that opened it, not by all the spend', () => {
+    const run = (id: string, createdAt: number, costUSD: number, body = '') =>
+      ({ id, workerId: 'ana', createdAt, costUSD, state: { kind: 'done', success: true }, attempts: [], flowSnapshot: { name: 'f', steps: [] }, artifacts: body ? { 'pull-requests.md': { name: 'pull-requests.md', body, producedAt: createdAt } } : {} }) as unknown as FlowRun;
+    const open = (n: number) => `- Opened a pull request for acme-api: https://bitbucket.org/acme/acme-api/pull-requests/${n} (branch fix/acme-${n})`;
+    const { svc } = harness({
+      flowRuns: [
+        run('p1', NOW - 3_600_000, 4, open(1)),
+        run('p2', NOW - 7_200_000, 2, [open(2), open(3)].join('\n')),
+        // Triage and review jobs that opened nothing: not part of the PR cost.
+        run('t1', NOW - 3_600_000, 50),
+        run('t2', NOW - 3_600_000, 50),
+      ],
+      // Evicted from the runtime: its cost comes from the run log.
+      summaries: () => [{ id: 'p0', workerId: 'ana', createdAt: NOW - 86_400_000, terminalAt: NOW - 86_400_000, wallClockMs: 60_000, pullRequestsOpened: 1 }],
+      runCost: (id: string) => (id === 'p0' ? 3 : undefined),
+    });
+    const res = svc.report(pat, 30);
+    if (!res.ok) throw new Error(res.error);
+    const ana = res.report.byWorker.find((r) => r.workerId === 'ana')!;
+    expect([ana.pullRequests, ana.prCostUSD]).toEqual([4, 9]);
+    expect(res.report.totals.prCostUSD).toBe(9);
+  });
+
   it('counts time saved at 1.5× agent time, and a run that opened a pull request at 6× or 1 hour, whichever is more', () => {
     const minute = 60_000;
     const pr = (id: string, workerId: string, ms: number) =>
@@ -145,8 +169,8 @@ describe('OrgService.report', () => {
       ],
     });
     const ana = svc.listWorkers(admin).find((w) => w.id === 'ana')!;
-    expect(ana.month).toEqual({ runs: 3, failed: 1, pullRequests: 1 });
-    expect(svc.listWorkers(admin).find((w) => w.id === 'ben')!.month).toEqual({ runs: 0, failed: 0, pullRequests: 0 });
+    expect(ana.month).toEqual({ runs: 3, failed: 1, pullRequests: 1, prCostUSD: 0 });
+    expect(svc.listWorkers(admin).find((w) => w.id === 'ben')!.month).toEqual({ runs: 0, failed: 0, pullRequests: 0, prCostUSD: 0 });
   });
 
   it('gives each worker its last 30 days: jobs ended, failed, the 30 before, and its newest run', () => {
