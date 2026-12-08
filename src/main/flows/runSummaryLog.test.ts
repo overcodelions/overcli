@@ -228,3 +228,50 @@ describe('spend by the day it was spent', () => {
     expect(rows).toMatchObject([{ kind: 'run', name: 'Triage', costUSD: 4, models: { 'ergo-1.0': 1, 'claude-opus-4-7': 3 } }]);
   });
 });
+
+describe('a day of worker runs, by the hour', () => {
+  const local = (d: number, h: number, m = 0) => new Date(2026, 11, d, h, m).getTime();
+  const from = local(7, 0), to = local(8, 0);
+
+  it('gives cost kept by hour exactly, and the time the run worked', async () => {
+    const store = await freshStore();
+    const h14 = new Date(local(7, 14)).toISOString().slice(0, 13), h15 = new Date(local(7, 15)).toISOString().slice(0, 13);
+    store.appendRunSummary(makeRun({
+      id: 'r', workerId: 'w1', createdAt: local(7, 14), costUSD: 4,
+      costByHour: { [h14]: 3, [h15]: 1 },
+      attempts: [{ stepId: 'a', startedAt: local(7, 14), endedAt: local(7, 14, 30) }, { stepId: 'b', startedAt: local(7, 14, 30, ), endedAt: local(7, 15, 30) }],
+    } as unknown as Partial<FlowRun>));
+    const { runs } = store.workerDayActivity(from, to);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({ id: 'r', name: 'Review flow', completed: true, totalUSD: 4, spans: [[local(7, 14), local(7, 15, 30)]] });
+    expect(runs[0].costs).toEqual([
+      { at: Date.parse(`${h14}:30:00Z`), costUSD: 3, exact: true },
+      { at: Date.parse(`${h15}:30:00Z`), costUSD: 1, exact: true },
+    ]);
+  });
+
+  it('spreads cost from before hours were kept over the time the run worked that day', async () => {
+    const store = await freshStore();
+    store.appendRunSummary(makeRun({
+      id: 'old', workerId: 'w1', createdAt: local(7, 10), costUSD: 2, costByDay: { '2026-12-07': 2 },
+      attempts: [{ stepId: 's', startedAt: local(7, 10), endedAt: local(7, 11) }],
+    } as unknown as Partial<FlowRun>));
+    const costs = store.workerDayActivity(from, to).runs[0].costs;
+    expect(costs.every((c) => !c.exact && c.at >= local(7, 10) && c.at < local(7, 11))).toBe(true);
+    expect(costs.reduce((n, c) => n + c.costUSD, 0)).toBeCloseTo(2);
+  });
+
+  it('puts a day’s cost the run didn’t work for at noon, and leaves out other days’ runs', async () => {
+    const store = await freshStore();
+    // Ended on the 5th, a follow-up spent $1 on the 7th.
+    store.appendRunSummary(makeRun({
+      id: 'follow', workerId: 'w1', createdAt: local(5, 9), costUSD: 3, costByDay: { '2026-12-05': 2, '2026-12-07': 1 },
+      attempts: [{ stepId: 's', startedAt: local(5, 9), endedAt: local(5, 10) }],
+    } as unknown as Partial<FlowRun>));
+    store.appendRunSummary(makeRun({ id: 'gone', workerId: 'w1', createdAt: local(3, 9), costUSD: 5, costByDay: { '2026-12-03': 5 }, attempts: [{ stepId: 's', startedAt: local(3, 9), endedAt: local(3, 10) }] } as unknown as Partial<FlowRun>));
+    const { runs } = store.workerDayActivity(from, to);
+    expect(runs.map((r) => r.id)).toEqual(['follow']);
+    expect(runs[0].costs).toEqual([{ at: local(7, 12), costUSD: 1, exact: false }]);
+    expect(runs[0].spans).toEqual([]);
+  });
+});

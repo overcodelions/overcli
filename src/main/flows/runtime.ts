@@ -117,6 +117,7 @@ import { notifyWatch } from './watch/notify';
 import './watch/generic';
 import type { AdoptedWorktrees, FlowRunTeam, WatchState, WatchTickLogEntry } from '../../shared/flows/schema';
 import { addCostToDay } from '../../shared/flows/costDays';
+import { addCostToHour } from '../../shared/flows/costHours';
 import { scanStepRisks } from '../../shared/flows/riskScan';
 import { hasEverydayMarker } from '../everydayProject';
 
@@ -2836,7 +2837,11 @@ export class FlowRuntimeImpl {
         run.costByDay = addCostToDay(undefined, lastWorked, run.costUSD!);
       }
       run.costUSD = (run.costUSD ?? 0) + delta;
-      run.costByDay = addCostToDay(run.costByDay, Date.now(), delta);
+      const now = Date.now();
+      run.costByDay = addCostToDay(run.costByDay, now, delta);
+      // And by the hour, for the Day view. Earlier cost isn't guessed into
+      // an hour here: the reader spreads it over the run's working time.
+      run.costByHour = addCostToHour(run.costByHour, now, delta);
       // And by the model it went on: Reports splits spend by model. Cost
       // from before models were kept stays out of the split.
       const model = this.convModel.get(convId);

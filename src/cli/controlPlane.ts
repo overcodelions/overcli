@@ -1528,6 +1528,14 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
         return org.spendDaysView(c, { all: q.get('all') === '1', from: q.get('from') ?? '', to: q.get('to') ?? '', tzOffsetMin: Number(q.get('tz') ?? '0'), ...(q.get('worker') ? { workerId: q.get('worker')! } : {}) });
       },
     },
+    {
+      method: 'GET',
+      path: /^\/api\/spend\/day$/,
+      handle: (c, _b, _p, url) => {
+        const q = url.searchParams;
+        return org.spendDayView(c, { all: q.get('all') === '1', date: q.get('date') ?? '', tzOffsetMin: Number(q.get('tz') ?? '0'), ...(q.get('worker') ? { workerId: q.get('worker')! } : {}), ...(q.get('hour') ? { hour: Number(q.get('hour')) } : {}) });
+      },
+    },
     { method: 'GET', path: /^\/api\/teams\/runs$/, handle: (c) => ({ ok: true, runs: org.teamRunsFor(c) }) },
     { method: 'GET', path: /^\/api\/teams\/runs\/([^/]+)$/, handle: (c, _b, [id]) => org.teamRun(c, decodeURIComponent(id)) },
     { method: 'POST', path: /^\/api\/teams\/runs\/([^/]+)\/retry$/, handle: (c, b, [id]) => org.retryTeamRunHire(c, decodeURIComponent(id), str(b.key)) },

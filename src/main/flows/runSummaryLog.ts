@@ -20,7 +20,9 @@ import { log } from '../diagnostics';
 import { flowRunOwnerPath, type FlowRun } from '../../shared/flows/schema';
 import { LANDED_ARTIFACT, pullRequestsOpened } from '../org/landBranches';
 import { workerTurnCostsBetween } from './turnCostLog';
-import { costDaysBetween, type CostByDay } from '../../shared/flows/costDays';
+import { costDayEnd, costDaysBetween, type CostByDay } from '../../shared/flows/costDays';
+import { activeSpans, clipSpans, costHoursBetween, spreadOverSpans, type CostByHour, type Span } from '../../shared/flows/costHours';
+import type { DayActivity, DayRun } from '../../shared/org/dayView';
 
 export interface RunSummary {
   id: string;
@@ -59,6 +61,11 @@ export interface RunSummary {
   costByDay?: CostByDay;
   /// `costUSD` by model (`FlowRun.costByModel`). Absent before it was kept.
   costByModel?: Record<string, number>;
+  /// `costUSD` by UTC hour (`FlowRun.costByHour`). Absent before it was kept.
+  costByHour?: CostByHour;
+  /// When its steps were working (`costHours.activeSpans`): the Day view's
+  /// busy hours, and where cost from before hours were kept is spread.
+  activeSpans?: Span[];
 }
 
 const COMPACT_BYTES = 1024 * 1024;
@@ -129,6 +136,7 @@ export function summarizeRun(run: FlowRun): RunSummary | null {
   // whatever that conversation spent before this run if it was resumed, so
   // the max of those is only the fallback for runs that predate the field.
   if (typeof run.costUSD === 'number' && run.costUSD > 0) costUSD = run.costUSD;
+  const spans = activeSpans(run.attempts ?? []);
   return {
     id: run.id,
     flowId,
@@ -147,6 +155,8 @@ export function summarizeRun(run: FlowRun): RunSummary | null {
     pullRequestsOpened: openedBy(run),
     ...(run.costByDay && Object.keys(run.costByDay).length ? { costByDay: { ...run.costByDay } } : {}),
     ...(run.costByModel && Object.keys(run.costByModel).length ? { costByModel: { ...run.costByModel } } : {}),
+    ...(run.costByHour && Object.keys(run.costByHour).length ? { costByHour: { ...run.costByHour } } : {}),
+    ...(spans.length ? { activeSpans: spans } : {}),
   };
 }
 
@@ -277,6 +287,60 @@ function runCostsOf(summaries: RunSummary[], fromMs: number, toMs: number): Date
     name: t.kind,
     ...(t.model || t.backend ? { models: { [t.model || t.backend]: t.costUSD } } : {}),
   })));
+}
+
+/// Every worker run and turn that touched [fromMs, toMs): the Reports Day
+/// view. A run comes back when it started, ended, worked or spent inside
+/// the window, with its cost there by hour. Cost kept by hour is exact; the
+/// rest (spent before hours were kept) is spread over the run's working
+/// time on the day it was spent, and marked as estimated.
+export function workerDayActivity(fromMs: number, toMs: number): DayActivity {
+  const runs: DayRun[] = [];
+  for (const s of loadRunSummaries()) {
+    if (!s.workerId) continue;
+    const spans = s.activeSpans?.length ? s.activeSpans : s.createdAt && s.terminalAt > s.createdAt ? [[s.createdAt, s.terminalAt] as Span] : [];
+    const costs = chargedByHour(s, spans, fromMs, toMs);
+    const inside = clipSpans(spans, fromMs, toMs);
+    const started = s.createdAt !== undefined && s.createdAt >= fromMs && s.createdAt < toMs;
+    const ended = s.terminalAt >= fromMs && s.terminalAt < toMs;
+    if (!costs.length && !inside.length && !started && !ended) continue;
+    runs.push({
+      id: s.id,
+      workerId: s.workerId,
+      name: s.flowName,
+      ...(s.createdAt ? { startedAt: s.createdAt } : {}),
+      endedAt: s.terminalAt,
+      completed: s.completed,
+      totalUSD: s.costUSD,
+      pullRequests: s.pullRequestsOpened ?? 0,
+      ...(s.parentOrchestrationId ? { parentOrchestrationId: s.parentOrchestrationId } : {}),
+      spans: inside,
+      costs,
+    });
+  }
+  const turns = workerTurnCostsBetween(fromMs, toMs).map((t) => ({ id: `turn:${t.id}`, workerId: t.workerId!, kind: t.kind, at: t.at, costUSD: t.costUSD }));
+  return { runs, turns };
+}
+
+/// A run's cost in [fromMs, toMs), by when it was spent.
+function chargedByHour(s: RunSummary, spans: readonly Span[], fromMs: number, toMs: number): DayRun['costs'] {
+  const exact = s.costByHour ? costHoursBetween(s.costByHour, fromMs, toMs).map((c) => ({ at: c.at + 1_800_000, costUSD: c.costUSD, exact: true })) : [];
+  const kept = s.costByHour ? Object.values(s.costByHour).reduce((n, v) => n + v, 0) : 0;
+  const rest = s.costUSD - kept;
+  if (!(rest > 0.000_001)) return exact;
+  const guess = (usd: number, within: readonly Span[], fallbackAt: number) => {
+    const spread = spreadOverSpans(usd, within, fromMs, toMs);
+    if (spread.length || within.some(([a, b]) => b > a)) return spread;
+    return fallbackAt >= fromMs && fallbackAt < toMs ? [{ at: fallbackAt, costUSD: usd }] : [];
+  };
+  let est: Array<{ at: number; costUSD: number }>;
+  if (s.costByDay && Object.keys(s.costByDay).length && !kept) {
+    // Each day's cost over the time the run worked that day, else at noon.
+    est = costDaysBetween(s.costByDay, fromMs, toMs).flatMap((d) => guess(d.costUSD, clipSpans(spans, d.at, costDayEnd(d.day)), d.at + 43_200_000));
+  } else {
+    est = guess(rest, spans, s.terminalAt);
+  }
+  return exact.concat(est.map((c) => ({ ...c, exact: false })));
 }
 
 /// A row's cost split the way its run's kept cost by model splits.

@@ -13,6 +13,7 @@ import type { CheckTrial } from './repoSetup';
 import { collectKnownSecretValues, redactSecrets, scrubOutbound } from '../secretScrub';
 import type { LoginResult } from './toolLogin';
 import { draftPrompt, generalize, readDraft, readShape, readToolCall, setupPrompt } from './watchSetup';
+import { summarizeDay, type DayActivity, type DaySummary } from '../../shared/org/dayView';
 import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendBreakdown, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendBreakdown, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
 import { randomUUID } from 'node:crypto';
 import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
@@ -1008,6 +1009,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     /// `runCostsBetween` for several ranges from one read of the run log.
     /// Absent: each range is read on its own.
     runCostsIn?(ranges: ReadonlyArray<readonly [number, number]>): DatedRunCost[][];
+    /// Every worker run and turn that touched [fromMs, toMs), with its cost
+    /// by hour (`runSummaryLog.workerDayActivity`). Absent: no Day view.
+    dayActivity?(fromMs: number, toMs: number): DayActivity;
     /// One worker's spend in [fromMs, toMs), run by run and turn by turn
     /// (`runSummaryLog.workerSpendItems`). Absent: no itemised spend.
     spendItems?(workerId: UUID, fromMs: number, toMs?: number): WorkerSpendItem[];
@@ -2667,6 +2671,53 @@ export class OrgService {
       workers: shown.map((w) => ({ id: w.id, name: w.name })).sort((a, b) => a.name.localeCompare(b.name)),
       breakdown: { ...split, byModel: split.byModel.map((m) => ({ ...m, label: spendModelLabel(m.key) })) },
       previous: { from: ymdOf(win.fromMs - span), to: ymdOf(win.fromMs - 1), totalUSD: before.reduce((n, r) => n + r.costUSD, 0) },
+    };
+  }
+
+  /// One of the viewer's days, hour by hour, for the same workers the spend
+  /// page shows, or just one of them: what it cost and when, the busiest and
+  /// costliest hours, and what happened in order. Beside it, the day before
+  /// and the same weekday over the four weeks before, for comparison.
+  /// With `hour`, the list is that hour's every row (the page's "Show more").
+  spendDayView(caller: OrgCaller, opts: { all?: boolean; date: string; tzOffsetMin: number; workerId?: string; hour?: number }): Result<DaySummary & {
+    scope: 'mine' | 'all';
+    workers: Array<{ id: UUID; name: string }>;
+    /// The day before.
+    previous: { date: string; totalUSD: number };
+    /// The same weekday in each of the four weeks before, averaged; null
+    /// when none of them spent anything.
+    usual: { totalUSD: number; weeks: number } | null;
+  }> {
+    const win = spendDayWindow(opts.date, opts.date, opts.tzOffsetMin);
+    if (!win) return { ok: false, error: 'Pick a day.' };
+    if (opts.hour !== undefined && !(Number.isInteger(opts.hour) && opts.hour >= 0 && opts.hour < 25)) return { ok: false, error: 'Pick an hour of the day.' };
+    const read = this.deps.workers.dayActivity;
+    if (!read) return { ok: false, error: 'The day view isn’t available on this server.' };
+    const { all, shown } = this.spendScope(caller, !!opts.all);
+    if (opts.workerId && !shown.some((w) => w.id === opts.workerId)) return { ok: false, error: 'That worker isn’t one of the ones shown here.' };
+    const ids = new Set(opts.workerId ? [opts.workerId] : shown.map((w) => w.id));
+    const { asks, teamRuns } = this.spendTrace();
+    const trace = runTracer(asks, teamRuns);
+    const dayAsks = this.allAsks()
+      .filter((a) => a.at >= win.fromMs && a.at < win.toMs)
+      .map((a) => ({ workerId: a.workerId, by: a.by, text: a.text, at: a.at, ...(a.via ? { via: a.via } : {}), ...(a.status === 'failed' ? { failed: true } : {}) }));
+    const day = summarizeDay(read(win.fromMs, win.toMs), dayAsks, { date: opts.date, tzOffsetMin: opts.tzOffsetMin, trace, include: (id) => ids.has(id), now: this.now(), ...(opts.hour !== undefined ? { onlyHour: opts.hour } : {}) });
+    if (!day) return { ok: false, error: 'Pick a day.' };
+    // The day before, then the same weekday one to four weeks back.
+    const DAY = 86_400_000;
+    const ranges = [1, 7, 14, 21, 28].map((d) => [win.fromMs - d * DAY, win.toMs - d * DAY] as const);
+    const readCosts = this.deps.workers.runCostsBetween;
+    const got = this.deps.workers.runCostsIn?.(ranges) ?? (readCosts ? ranges.map(([f, t]) => readCosts(f, t)) : ranges.map(() => []));
+    const totals = got.map((rows) => rows.filter((r) => ids.has(r.workerId)).reduce((n, r) => n + r.costUSD, 0));
+    const weeks = totals.slice(1);
+    const usualUSD = weeks.reduce((n, v) => n + v, 0) / weeks.length;
+    return {
+      ok: true,
+      ...day,
+      scope: all ? 'all' : 'mine',
+      workers: shown.map((w) => ({ id: w.id, name: w.name })).sort((a, b) => a.name.localeCompare(b.name)),
+      previous: { date: new Date(win.fromMs - DAY - opts.tzOffsetMin * 60_000).toISOString().slice(0, 10), totalUSD: totals[0] },
+      usual: usualUSD >= 0.005 ? { totalUSD: usualUSD, weeks: weeks.length } : null,
     };
   }
 

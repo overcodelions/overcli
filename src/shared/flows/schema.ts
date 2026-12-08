@@ -488,6 +488,10 @@ export interface FlowRun {
   /// so a monthly budget counts only what was spent that month. Absent on
   /// runs that predate the field.
   costByDay?: Record<string, number>;
+  /// The same dollars by the UTC hour they were spent (`costHours.ts`), for
+  /// the Reports Day view. Absent on runs from before it was kept, and short
+  /// of `costUSD` by what was spent before then.
+  costByHour?: Record<string, number>;
   /// `costUSD` by the model it went on (the model id, or the backend for its
   /// default), for Reports. Absent on runs from before it was kept, and short
   /// of `costUSD` by what was spent before then.
