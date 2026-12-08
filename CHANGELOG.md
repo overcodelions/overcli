@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.9] - 2026-12-07
+
 ### Added
 - **`get_run` says where a run's money went (org server).** It now gives the run's cost split by model, and each step's tokens summed over its tries: `input`, `output`, `cacheRead` and `cacheWrite`. Cache reads far above input mean prompt caching is working. The server already kept all of it; the report left it out. (#1506)
 - **Reports → Day: one day, hour by hour (org server).** Pick a day and see what it cost against a usual same weekday, its busiest hour (most agent time) and its costliest hour, which often differ. A chart shows each hour's spend split by where it came from, with agent time on its own minutes scale, and picking an hour narrows the page to it. Below, what happened in order, grouped by hour: one row a run with its start, end and duration, asks and answers, filtered by All, Runs, Asks, Answers or Failed, then the day's costliest runs and each worker. The scope and worker picker are Spend's. Runs now record their cost by the hour it was spent; a day before this release has its runs' cost spread over the time they were working, and the page says how much. Also `GET /api/spend/day`. Reports opens on the tab last picked there, and the Today page has **Today hour by hour**. (#1523)
@@ -1776,7 +1778,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.8...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.9...HEAD
+[0.28.9]: https://github.com/overcodelions/overcli/compare/v0.28.8...v0.28.9
 [0.28.8]: https://github.com/overcodelions/overcli/compare/v0.28.7...v0.28.8
 [0.28.7]: https://github.com/overcodelions/overcli/compare/v0.28.6...v0.28.7
 [0.28.6]: https://github.com/overcodelions/overcli/compare/v0.28.5...v0.28.6
