@@ -2113,6 +2113,19 @@ dl.rules dt { color: var(--muted); } dl.rules dd { margin: 0; text-align: right;
 /* ---- people ---- */
 .people-grid { display: grid; grid-template-columns: minmax(0, 2.4fr) minmax(300px, 1fr); gap: 20px; align-items: start; }
 .people-grid > aside.stack { gap: 16px; }
+/* The table needs ~1150px for every column; below that much room beside the
+   side panels, the panels go under it, side by side. */
+@media (max-width: 1640px) {
+  .people-grid { grid-template-columns: minmax(0, 1fr); }
+  .people-grid > aside.stack { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); align-items: start; }
+}
+/* When the table still scrolls sideways, View as and Manage stay on screen. */
+.ppl-table td:last-child, .ppl-table th:last-child { position: sticky; right: 0; z-index: 1; background: var(--panel); box-shadow: -10px 0 12px -10px rgba(0, 0, 0, 0.35); }
+.ppl-table tr.row-stopped > td:last-child { background: linear-gradient(var(--need-soft), var(--need-soft)), var(--panel); }
+.ppl-table tr.manage > td:last-child, .ppl-table tr.ppl-none > td { position: static; box-shadow: none; background: var(--panel-2); }
+.ppl-table tr.filtered { display: none; }
+.ppl-none td { padding: 18px; font-size: 13.5px; }
+.sec-head .ppl-find { width: 240px; min-height: 32px; padding: 5px 11px; font-size: 13px; }
 .person-cell { display: flex; align-items: center; gap: 10px; }
 .manage { background: var(--panel-2); }
 .manage td { padding: 14px 18px 18px; }
@@ -13979,9 +13992,37 @@ export const CONSOLE_JS = String.raw`
         }, function () { openToggle.disabled = false; openToggle.checked = !want; openNote.textContent = 'That didn’t save. Try again.'; });
       };
 
-      var table = h('div', { class: 'tscroll' }, h('table', { class: 'data' },
+      // Each person's two rows (theirs and the Manage row under it), with
+      // what a search matches: name, Slack ID, role, where they sign in and
+      // which workers they've asked.
+      var pairs = ppl.people.map(function (p) {
+        var rows = personRows(p, ppl.people, D);
+        var hay = [p.name, p.slackUserId, p.role, (p.devices || []).map(function (d) { return d.where; }).join(' '), (p.askedOf || []).join(' ')].join(' ').toLowerCase();
+        return { rows: rows, hay: hay };
+      });
+      var none = h('tr', { class: 'ppl-none', hidden: true }, h('td', { colspan: '5', class: 'muted' }));
+      var countLabel = h('h2', { id: 'ppl', class: 'label', text: plural(ppl.people.length, 'person', 'people') });
+      var find = h('input', { type: 'search', class: 'ppl-find', placeholder: 'Search people', 'aria-label': 'Search people', autocomplete: 'off', value: state.peopleQuery || '' });
+      var filter = function () {
+        var raw = find.value.trim();
+        state.peopleQuery = raw;
+        var words = raw.toLowerCase().split(/\s+/).filter(Boolean);
+        var n = 0;
+        pairs.forEach(function (x) {
+          var hit = words.every(function (w) { return x.hay.indexOf(w) !== -1; });
+          if (hit) n++;
+          x.rows.forEach(function (r) { r.classList.toggle('filtered', !hit); });
+        });
+        countLabel.textContent = words.length ? n + ' of ' + plural(ppl.people.length, 'person', 'people') : plural(ppl.people.length, 'person', 'people');
+        none.hidden = !!n || !words.length;
+        none.firstChild.textContent = 'Nobody matches “' + raw + '”.';
+      };
+      find.oninput = filter;
+      find.onkeydown = function (e) { if (e.key === 'Escape' && find.value) { find.value = ''; filter(); } };
+      var table = h('div', { class: 'tscroll' }, h('table', { class: 'data ppl-table' },
         h('thead', null, h('tr', null, ['Person', 'Can', 'Own workers', 'Others’ workers', ''].map(function (t) { return h('th', { scope: 'col', text: t }); }))),
-        h('tbody', null, ppl.people.map(function (p) { return personRows(p, ppl.people, D); }))));
+        h('tbody', null, pairs.map(function (x) { return x.rows; }), none)));
+      filter();
       var orgLimitText = D.otherLimitUSD == null ? 'no limit' : money(D.otherLimitUSD) + ' a worker a month';
       var legend = h('div', { class: 'ppl-legend' },
         h('span', null, h('b', { text: 'Own workers' }), ': what their workers are budgeted, against what they may budget before a hire needs approval (default ' + money(D.allowanceUSD) + ').'),
@@ -13990,7 +14031,7 @@ export const CONSOLE_JS = String.raw`
       if (strip) nodes.push(strip);
 
       nodes.push(h('div', { class: 'people-grid' },
-        h('section', { class: 'tcard', 'aria-labelledby': 'ppl' }, h('div', { class: 'sec-head' }, h('h2', { id: 'ppl', class: 'label', text: plural(ppl.people.length, 'person', 'people') })), legend, table),
+        h('section', { class: 'tcard', 'aria-labelledby': 'ppl' }, h('div', { class: 'sec-head' }, countLabel, find), legend, table),
         h('aside', { class: 'stack' },
           h('section', { class: 'panel pad stack', style: 'gap:10px', 'aria-labelledby': 'pend' },
             h('h2', { id: 'pend', class: 'section-title', text: 'Invites not yet used' }),
@@ -14089,10 +14130,14 @@ export const CONSOLE_JS = String.raw`
     var box = h('span', { class: 'inl' });
     var link = h('button', { type: 'button', class: 'linkish inl-link', text: o.linkText || 'Change', title: o.label, 'aria-expanded': 'false' });
     // A popover pinned under the link: the row keeps its height, and a table
-    // that scrolls sideways can't clip it. Anything outside, a scroll or Esc closes it.
-    var away = null;
+    // that scrolls sideways can't clip it. A click outside or Esc closes it.
+    // A scroll moves it with the link rather than closing it: focusing the
+    // box, the table's sideways scroll or the page settling all fire scroll
+    // events, and closing on those shut it the moment it opened. It closes
+    // only once the link has scrolled out of sight.
+    var away = null, follow = null;
     var shut = function () {
-      if (away) { document.removeEventListener('mousedown', away); window.removeEventListener('scroll', shut, true); away = null; }
+      if (away) { document.removeEventListener('mousedown', away); window.removeEventListener('scroll', follow, true); window.removeEventListener('resize', follow); away = null; follow = null; }
       box.className = 'inl'; link.setAttribute('aria-expanded', 'false');
       fill(box, [link]);
     };
@@ -14124,14 +14169,20 @@ export const CONSOLE_JS = String.raw`
         out);
       fill(box, [link, pop]);
       box.className = 'inl open'; link.setAttribute('aria-expanded', 'true');
-      var r = link.getBoundingClientRect();
-      pop.style.top = Math.round(r.bottom + 6) + 'px';
-      pop.style.left = Math.round(Math.max(8, Math.min(r.left - 12, window.innerWidth - 308))) + 'px';
-      // No room below: open upward instead.
-      if (r.bottom + 6 + pop.offsetHeight > window.innerHeight - 8) pop.style.top = Math.round(Math.max(8, r.top - 6 - pop.offsetHeight)) + 'px';
+      var place = function () {
+        var r = link.getBoundingClientRect();
+        if (r.bottom < 0 || r.top > window.innerHeight) { shut(); return; }
+        pop.style.top = Math.round(r.bottom + 6) + 'px';
+        pop.style.left = Math.round(Math.max(8, Math.min(r.left - 12, window.innerWidth - 308))) + 'px';
+        // No room below: open upward instead.
+        if (r.bottom + 6 + pop.offsetHeight > window.innerHeight - 8) pop.style.top = Math.round(Math.max(8, r.top - 6 - pop.offsetHeight)) + 'px';
+      };
+      place();
       away = function (e) { if (!box.contains(e.target)) shut(); };
-      setTimeout(function () { if (away) { document.addEventListener('mousedown', away); window.addEventListener('scroll', shut, true); } }, 0);
-      input.focus(); input.select();
+      follow = function () { if (away) place(); };
+      setTimeout(function () { if (away) { document.addEventListener('mousedown', away); window.addEventListener('scroll', follow, true); window.addEventListener('resize', follow); } }, 0);
+      try { input.focus({ preventScroll: true }); } catch (e) { input.focus(); }
+      input.select();
     };
     shut();
     return box;

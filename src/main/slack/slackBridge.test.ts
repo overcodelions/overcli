@@ -511,6 +511,15 @@ describe('a reply in the channel thread of a team’s task', () => {
     expect(t.toDoor[0].mentioned).toBeUndefined();
   });
 
+  it('leaves a reply that opens by naming someone else to them', async () => {
+    const t = await setUp(false, false);
+    await t.h.bridge.onEnvelope(said('<@U0ACMEZED> you should have access now'));
+    await t.h.bridge.onEnvelope(said('<!subteam^S0QA|@qa> can someone check?'));
+    expect(t.toDoor).toEqual([]);
+    await t.h.bridge.onEnvelope(said('thanks <@U0ACMEZED>, can you also check the logs?'));
+    expect(t.toDoor.map((r) => r.text)).toEqual(['thanks <@U0ACMEZED>, can you also check the logs?']);
+  });
+
   it('takes the mention off a reply that names the bot, once, and says it was a mention', async () => {
     const t = await setUp(false, false);
     await t.h.bridge.onEnvelope(said('<@U0BOT> nevermind'));
