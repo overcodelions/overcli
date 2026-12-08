@@ -586,6 +586,12 @@ export class SlackBridge {
         route('the front door (a mention)');
         return this.toFrontDoor(ev, false);
       }
+      // "@Sam you should have access now", in a thread a worker is on: said
+      // to Sam, not the worker. It speaks up again when someone talks to it.
+      if (ev.thread_ts && /^\s*<(?:@[UW][A-Z0-9]+|!subteam\^[A-Z0-9]+)[^>]*>/.test(ev.text ?? '')) {
+        route('nothing: a reply to someone else in the thread');
+        return;
+      }
       // A plain reply in a thread the door started carries on that request.
       if (ev.type === 'message' && ev.thread_ts && ev.channel && this.frontDoor?.owns(ev.channel, ev.thread_ts)) {
         route('the front door (its thread)');
