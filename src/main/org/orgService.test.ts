@@ -1606,6 +1606,60 @@ describe('spend on a worker, and who it went on', () => {
   });
 });
 
+describe('one day, hour by hour', () => {
+  const pat: OrgCaller = { slackUserId: PAT, name: 'Pat', admin: false };
+  const boss: OrgCaller = { slackUserId: 'U0ACMEBOSS', name: 'Bo', admin: true };
+  const at = (iso: string) => Date.parse(iso);
+  const dayRun = (id: string, workerId: string, usd: number, iso: string) => ({
+    id, workerId, name: 'Fix', startedAt: at(iso), endedAt: at(iso) + 600_000, completed: true, totalUSD: usd, pullRequests: 0,
+    spans: [[at(iso), at(iso) + 600_000]] as Array<[number, number]>, costs: [{ at: at(iso), costUSD: usd, exact: true }],
+  });
+  const setUp = () => {
+    const h = harness({
+      roster: [worker('a', { manager: { name: 'Pat', slackUserId: PAT } }), worker('c', { manager: { name: 'Someone' } })],
+      policy: { admins: ['U0ACMEBOSS'] },
+    });
+    const deps = (h.svc as unknown as { deps: { workers: Record<string, unknown> } }).deps.workers;
+    deps.dayActivity = () => ({ runs: [dayRun('r1', 'a', 2, '2026-12-07T09:10:00Z'), dayRun('r2', 'c', 5, '2026-12-07T14:10:00Z')], turns: [] });
+    // A week back spent $4 on 'a', two weeks back $8; the day before, $1.
+    deps.runCostsBetween = (fromMs: number) => {
+      const back = Math.round((at('2026-12-07T00:00:00Z') - fromMs) / 86_400_000);
+      return back === 7 ? [{ workerId: 'a', costUSD: 4, at: fromMs + 1 }] : back === 14 ? [{ workerId: 'a', costUSD: 8, at: fromMs + 1 }] : back === 1 ? [{ workerId: 'a', costUSD: 1, at: fromMs + 1 }] : [];
+    };
+    return h;
+  };
+  const day = { date: '2026-12-07', tzOffsetMin: 0 };
+
+  it('shows a manager only their own workers’ day, with the day before and a usual weekday', () => {
+    const view = setUp().svc.spendDayView(pat, day);
+    if (!view.ok) throw new Error(view.error);
+    expect(view).toMatchObject({ scope: 'mine', totalUSD: 2, costliest: 9, busiest: 9, previous: { date: '2026-12-06', totalUSD: 1 }, usual: { totalUSD: 3, weeks: 4 } });
+    expect(view.workers.map((w) => w.id)).toEqual(['a']);
+    expect(view.events.map((e) => [e.kind, e.runId])).toEqual([['finished', 'r1']]);
+  });
+
+  it('sends one hour’s whole list on asking, and turns down an hour that isn’t one', () => {
+    const h = setUp();
+    const one = h.svc.spendDayView(boss, { ...day, all: true, hour: 14 });
+    if (!one.ok) throw new Error(one.error);
+    expect(one.events.map((e) => e.runId)).toEqual(['r2']);
+    expect(h.svc.spendDayView(boss, { ...day, all: true, hour: 30 }).ok).toBe(false);
+    expect(h.svc.spendDayView(boss, { ...day, all: true, hour: 1.5 }).ok).toBe(false);
+  });
+
+  it('shows an admin everyone’s day, or one worker’s', () => {
+    const h = setUp();
+    expect(h.svc.spendDayView(boss, { ...day, all: true })).toMatchObject({ ok: true, scope: 'all', totalUSD: 7, costliest: 14 });
+    expect(h.svc.spendDayView(boss, { ...day, all: true, workerId: 'c' })).toMatchObject({ ok: true, totalUSD: 5, usual: null });
+  });
+
+  it('won’t show a worker that isn’t theirs, or a day that isn’t one', () => {
+    const h = setUp();
+    expect(h.svc.spendDayView(pat, { ...day, workerId: 'c' }).ok).toBe(false);
+    expect(h.svc.spendDayView(pat, { ...day, date: '2026-13-01' }).ok).toBe(false);
+  });
+});
+
 describe('spend by day', () => {
   const pat: OrgCaller = { slackUserId: PAT, name: 'Pat', admin: false };
   const boss: OrgCaller = { slackUserId: 'U0ACMEBOSS', name: 'Bo', admin: true };

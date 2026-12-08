@@ -1788,6 +1788,50 @@ table.sp-split td.r { text-align: right; font-family: var(--mono); font-size: 12
 .sd-table { width: 100%; font-size: 13px; }
 .sd-table td, .sd-table th { padding: 4px 8px; text-align: left; }
 .sd-table td.num, .sd-table th.num { text-align: right; font-variant-numeric: tabular-nums; }
+/* ---- Reports: Day ---- */
+.dv-nav { display: flex; align-items: center; gap: 6px; margin: 0 6px; }
+.dv-nav .btn { min-width: 34px; padding: 0 12px; justify-content: center; }
+.dv-date { height: 32px; padding: 0 8px; font-size: 13px; }
+.dv-scroll { overflow-x: auto; padding-top: 4px; }
+.dv-wrap { min-width: 600px; margin-top: 26px; padding-right: 52px; }
+.dv-wrap .dv-ylab-r { left: auto; right: -52px; text-align: left; }
+.dv-plot { position: relative; height: 200px; display: flex; align-items: stretch; gap: 3px; border-bottom: 1px solid var(--line-2); }
+.dv-col { position: relative; z-index: 1; flex: 1 1 0; min-width: 0; padding: 0; border: 0; border-radius: 4px 4px 0 0; background: transparent; display: flex; align-items: flex-end; cursor: pointer; color: inherit; }
+.dv-col:hover:not(:disabled), .dv-col[aria-pressed="true"] { background: var(--go-soft); }
+.dv-col:disabled { cursor: default; opacity: 0.35; }
+.dv-plot.picked .dv-col:not([aria-pressed="true"]) .dv-bar { opacity: 0.45; }
+.dv-bar { display: flex; flex-direction: column-reverse; width: 100%; max-width: 30px; margin: 0 auto; border-radius: 3px 3px 0 0; overflow: hidden; }
+.dv-bar > i { display: block; flex: none; width: 100%; }
+.dv-act { position: absolute; left: 15%; right: 15%; height: 2px; border-radius: 1px; background: var(--ink); opacity: 0.8; pointer-events: none; }
+.dv-tag { position: absolute; left: 50%; transform: translateX(-50%); padding: 0 5px; border-radius: 3px; background: var(--panel-2); border: 1px solid var(--line-2); font-size: 10.5px; font-weight: 700; white-space: nowrap; pointer-events: none; }
+.dv-x { display: flex; gap: 3px; margin-top: 6px; font-size: 11.5px; color: var(--faint); }
+.dv-x span { flex: 1 1 0; min-width: 0; text-align: center; }
+.dv-key-line { display: inline-block; width: 14px; height: 2px; background: var(--ink); }
+.dv-sel { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; margin-top: 16px; padding: 10px 12px; border-radius: var(--r); background: var(--panel-2); font-size: 13px; }
+.dv-sel .btn { margin-left: auto; }
+.dv-cols { display: flex; flex-wrap: wrap; gap: 16px; align-items: flex-start; }
+.dv-main { flex: 999 1 560px; min-width: 0; }
+.dv-side { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 16px; }
+.dv-ev { list-style: none; margin: 0; padding: 4px 0; }
+.dv-ev li { display: grid; grid-template-columns: 46px 12px minmax(0, 1fr) auto; gap: 10px; align-items: start; padding: 9px 18px; }
+.dv-ev li + li { border-top: 1px solid var(--line); }
+.dv-ev li.dv-none { display: block; }
+.dv-ev time { padding-top: 1px; font: 12.5px var(--mono); color: var(--faint); }
+.dv-dot { width: 10px; height: 10px; margin-top: 5px; border-radius: 50%; }
+.dv-ev .t { display: block; padding: 0; font-weight: 600; text-align: left; overflow-wrap: anywhere; }
+.dv-ev .t.bad { color: var(--bad); }
+.dv-ev .m { font-size: 12.5px; color: var(--muted); overflow-wrap: anywhere; }
+.dv-ev .c { font-size: 13px; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dv-list { list-style: none; margin: 0; padding: 6px 0; }
+.dv-list li { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 18px; }
+.dv-list li.dv-wk { flex-direction: column; align-items: stretch; gap: 6px; }
+.dv-whathead { flex-wrap: wrap; gap: 8px 12px; }
+.dv-hour + .dv-hour { border-top: 1px solid var(--line); }
+.dv-hhead { display: flex; align-items: baseline; gap: 10px; width: 100%; padding: 10px 18px; border: 0; background: var(--panel-2); color: inherit; font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; }
+.dv-hhead:hover:not(:disabled) { background: var(--go-soft); }
+.dv-hhead:disabled { cursor: default; }
+.dv-chev { width: 10px; color: var(--faint); }
+.dv-more { padding: 4px 18px 12px 86px; }
 /* Reports */
 .rp-page { display: flex; flex-direction: column; gap: 22px; transition: opacity 0.15s; }
 .rp-page.rp-busy { opacity: 0.55; pointer-events: none; }
@@ -3130,6 +3174,8 @@ export const CONSOLE_JS = String.raw`
   var THEME_KEY = 'overcli-org-theme';
   var SVG = 'http://www.w3.org/2000/svg';
   var state = { tab: 'today', me: null, counts: { today: 0 }, hire: null, workerId: null, workMine: true };
+  // Reports opens on the tab last picked there, Workers the first time.
+  (function () { var v = read('overgo-report-view'); if (['workers', 'spend', 'day', 'slack', 'watching'].indexOf(v) >= 0) state.reportView = v; })();
   var app = document.getElementById('app');
 
   // The page you're on lives in the address (#reports, #worker/<id>/triggers,
@@ -5095,8 +5141,10 @@ export const CONSOLE_JS = String.raw`
         : needs ? 'Nothing new came in since yesterday.' : 'All quiet. Ask a worker for something, or check back after its next run.';
       var date = new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' });
       // The day's numbers, spend included, are in the row of figures below.
+      // The day hour by hour is a report; open it on today from here.
+      var dayLink = h('button', { class: 'btn small', onclick: function () { state.reportView = 'day'; state.dayDate = null; state.dayHour = null; go('reports'); } }, icon('chart', 16), 'Today hour by hour');
       var nodes = [h('header', { class: 'page-head' },
-        h('div', null, h('div', { class: 'eyebrow', text: date }), h('h1', { class: 'page-title', text: title }), h('p', { class: 'page-sub', text: sub })))];
+        h('div', null, h('div', { class: 'eyebrow', text: date }), h('h1', { class: 'page-title', text: title }), h('p', { class: 'page-sub', text: sub })), dayLink)];
       var ask = quickAsk(workers);
       var upcoming = t.crew.filter(function (w) { return w.nextShiftAt; }).sort(function (a, b) { return a.nextShiftAt - b.nextShiftAt; }).slice(0, 4);
       // Everything in flight, from workers, teams and processes, in one list;
@@ -16870,8 +16918,9 @@ export const CONSOLE_JS = String.raw`
   /// Workers or Slack: which report the Reports page shows.
   function reportSwitch() {
     var on = state.reportView || 'workers';
-    return h('div', { class: 'seg', role: 'group', 'aria-label': 'Report' }, [['workers', 'Workers'], ['spend', 'Spend'], ['slack', 'Slack'], ['watching', 'Watching']].map(function (o) {
-      return h('button', { 'aria-pressed': on === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.reportView = o[0]; pressSeg(e.currentTarget); reportsRedraw(); } });
+    return h('div', { class: 'seg', role: 'group', 'aria-label': 'Report' }, [['workers', 'Workers'], ['spend', 'Spend'], ['day', 'Day'], ['slack', 'Slack'], ['watching', 'Watching']].map(function (o) {
+      // The tab picked here is the one Reports opens on next time.
+      return h('button', { 'aria-pressed': on === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.reportView = o[0]; store('overgo-report-view', o[0]); pressSeg(e.currentTarget); reportsRedraw(); } });
     }));
   }
   /// 7 days, 30 days or all time, for the Workers and Slack reports.
@@ -17387,6 +17436,239 @@ export const CONSOLE_JS = String.raw`
     });
   }
 
+  function hourSpan(hr) { return pad2(hr) + ':00–' + pad2((hr + 1) % 24) + ':00'; }
+  function clockOf(ms) { var d = new Date(ms); return pad2(d.getHours()) + ':' + pad2(d.getMinutes()); }
+  function shiftDay(s, n) { var p = s.split('-'); return ymd(new Date(+p[0], +p[1] - 1, +p[2] + n)); }
+  function weekdayOf(s) { var p = s.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString(undefined, { weekday: 'long' }); }
+
+  /// One of the viewer's days, hour by hour (/api/spend/day): what it cost
+  /// against a usual one, the busiest and costliest hours, a chart of spend
+  /// by source with agent time over it, what happened in order, the dearest
+  /// runs and each worker. Picking an hour narrows the strip and the list to
+  /// it without asking the server again.
+  function viewDay() {
+    var today = ymd(new Date());
+    var date = state.dayDate && state.dayDate < today ? state.dayDate : today;
+    var all = !!state.spendAll;
+    var tz = new Date(date + 'T12:00:00').getTimezoneOffset();
+    var q = '?date=' + date + '&tz=' + tz + (all ? '&all=1' : '') + (state.spendWorker ? '&worker=' + encodeURIComponent(state.spendWorker) : '');
+    return Promise.all([api('GET', '/api/spend' + (all ? '?all=1' : '')), api('GET', '/api/spend/day' + q)]).then(function (got) {
+      var s = got[0], d = got[1];
+      var isOrg = s.scope === 'all';
+      var isToday = date === today;
+      var pick = function (v) { state.dayDate = v; state.dayHour = null; reportsRedraw(); };
+      var dateIn = h('input', { type: 'date', value: date, max: today, 'aria-label': 'Day', class: 'dv-date' });
+      dateIn.onchange = function () { if (dateIn.value && dateIn.value <= today) pick(dateIn.value); };
+      var next = h('button', { class: 'btn small', 'aria-label': 'Next day', text: '→', onclick: function () { pick(shiftDay(date, 1)); } });
+      next.disabled = isToday;
+      var actions = function (workers) {
+        return h('div', { class: 'page-actions' }, reportSwitch(),
+          h('div', { class: 'dv-nav' },
+            h('button', { class: 'btn small', 'aria-label': 'Previous day', text: '←', onclick: function () { pick(shiftDay(date, -1)); } }),
+            dateIn, next,
+            isToday ? null : h('button', { class: 'btn small', text: 'Today', onclick: function () { pick(today); } })),
+          s.canSeeAll ? h('div', { class: 'seg', role: 'group', 'aria-label': 'Whose workers' }, [[false, 'My workers'], [true, 'Everyone’s']].map(function (o) {
+            return h('button', { 'aria-pressed': isOrg === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.spendAll = o[0]; state.spendWorker = ''; pressSeg(e.currentTarget); reportsRedraw(); } });
+          })) : null,
+          workers ? spendWorkerPick(isOrg, workers) : null);
+      };
+      var sub = 'One day, hour by hour: what ran, who asked, and where the money went.';
+      var top = function (workers) { return head('Reports', sub, actions(workers), 'Workspace'); };
+      if (s.ok === false) return [top(null), msg(s)];
+      if (d.ok === false && state.spendWorker) { state.spendWorker = ''; return viewDay(); }
+      if (d.ok === false) return [top(s.workers), msg(d)];
+
+      var names = {};
+      d.workers.forEach(function (w) { names[w.id] = w.name; });
+      var nameOf = function (id) { return names[id] || 'A worker no longer here'; };
+      var hours = d.hours, n = hours.length;
+      var nowHour = isToday ? new Date().getHours() : n;
+      var dayWord = isToday ? 'today' : 'on ' + spendDay(date);
+      var going = function (x) { return x.runsStarted + x.runsEnded + x.turns + x.asks; };
+
+      // The tiles: the day against a usual one, then its two peaks, then what ran.
+      var usual = d.usual ? d.usual.totalUSD : null;
+      var vs = usual != null && d.totalUSD < 0.005 ? 'Nothing spent; a usual ' + weekdayOf(date) + ' is ' + money(usual)
+        : usual != null
+        ? (Math.abs(d.totalUSD - usual) / usual < 0.005 ? 'Same as' : ((d.totalUSD > usual ? '▲ ' : '▼ ') + Math.round(Math.abs(d.totalUSD - usual) / usual * 100) + '% on')) + ' a usual ' + weekdayOf(date) + ' (' + money(usual) + ')'
+        : (d.previous.totalUSD >= 0.005 ? money(d.previous.totalUSD) + ' the day before' : 'Nothing to compare it with yet');
+      var bz = d.busiest != null ? hours[d.busiest] : null;
+      var cz = d.costliest != null ? hours[d.costliest] : null;
+      var czTop = cz && cz.byWorker[0];
+      var c = d.counts;
+      var kpis = h('div', { class: 'kpis' },
+        h('div', { class: 'kpi' }, kpiIcon('bars'), h('span', { class: 'k', text: 'Spent ' + (isToday ? 'today' : 'that day') }), h('span', { class: 'v', text: money(d.totalUSD) }), h('span', { class: 'n', text: vs })),
+        h('div', { class: 'kpi' }, kpiIcon('clock'), h('span', { class: 'k', text: 'Busiest hour' }), h('span', { class: 'v', text: bz ? hourSpan(bz.hour) : '—' }),
+          h('span', { class: 'n', text: bz ? [bz.activeMs ? workedTime(bz.activeMs) + ' of agent time' : null, plural(going(bz), 'thing happened', 'things happened')].filter(Boolean).join(' · ') : 'Nothing has happened ' + dayWord })),
+        h('div', { class: 'kpi' }, kpiIcon('up'), h('span', { class: 'k', text: 'Costliest hour' }), h('span', { class: 'v', text: cz ? hourSpan(cz.hour) : '—' }),
+          h('span', { class: 'n', text: cz ? money(cz.costUSD) + (czTop && d.workers.length > 1 ? ' · ' + shareText(czTop.costUSD, cz.costUSD) + ' of it ' + nameOf(czTop.workerId) : '') : 'Nothing spent ' + dayWord })),
+        h('div', { class: 'kpi' }, kpiIcon('bolt'), h('span', { class: 'k', text: 'Runs, answers and asks' }), h('span', { class: 'v', text: String(c.runs + c.turns + c.asks) }),
+          h('span', { class: 'n', text: [plural(c.runs, 'run', 'runs'), plural(c.turns, 'answer', 'answers'), plural(c.asks, 'ask', 'asks'), c.pullRequests ? plural(c.pullRequests, 'PR', 'PRs') : null, c.failed ? c.failed + ' failed' : null].filter(Boolean).join(' · ') })));
+
+      // The chart: a button an hour, its bar split by source, a tick for agent time.
+      var sel = state.dayHour != null && state.dayHour < n ? state.dayHour : null;
+      var peakUSD = niceMax(Math.max.apply(null, hours.map(function (x) { return x.costUSD; }).concat([0])));
+      // Agent time has its own scale, on the right, in round minutes.
+      var maxMin = Math.max.apply(null, hours.map(function (x) { return x.activeMs / 60000; }).concat([0]));
+      var peakMs = ([5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 960, 1440].filter(function (m) { return m >= maxMin; })[0] || Math.ceil(maxMin / 60) * 60) * 60000;
+      var plot = h('div', { class: 'dv-plot', role: 'group', 'aria-label': 'Spend and agent time by hour. Pick an hour to see just that hour.' });
+      [0, 0.5, 1].forEach(function (f) {
+        plot.appendChild(h('div', { class: 'sd-grid', style: 'bottom:' + (f * 100) + '%' }));
+        plot.appendChild(h('span', { class: 'sd-ylab', style: 'top:' + ((1 - f) * 100) + '%', text: money(peakUSD * f) }));
+        plot.appendChild(h('span', { class: 'sd-ylab dv-ylab-r', style: 'top:' + ((1 - f) * 100) + '%', text: f ? workedTime(peakMs * f) : '0m' }));
+      });
+      var cols = hours.map(function (x) {
+        var pct = x.costUSD >= 0.005 ? Math.max(1.5, (x.costUSD / peakUSD) * 100) : 0;
+        var later = x.hour > nowHour;
+        var tag = x.hour === d.busiest && x.hour === d.costliest ? 'Busiest, costliest' : x.hour === d.busiest ? 'Busiest' : x.hour === d.costliest ? 'Costliest' : null;
+        var col = h('button', { class: 'dv-col' + (later ? ' later' : ''), 'aria-pressed': 'false',
+          'aria-label': hourSpan(x.hour) + ': ' + money(x.costUSD) + ', ' + workedTime(x.activeMs) + ' of agent time' + (tag ? ', ' + tag.toLowerCase() : ''),
+          onclick: function () { if (!later) { sel = state.dayHour = sel === x.hour ? null : x.hour; drawSel(); } } },
+          h('span', { class: 'dv-bar', style: 'height:' + pct.toFixed(2) + '%' }, x.bySource.map(function (y) {
+            return h('i', { style: 'height:' + (x.costUSD ? (y.costUSD / x.costUSD) * 100 : 0).toFixed(2) + '%;background:' + SPEND_SOURCE[y.source][1] });
+          })),
+          x.activeMs ? h('i', { class: 'dv-act', 'aria-hidden': 'true', style: 'bottom:' + Math.min(99, (x.activeMs / peakMs) * 100).toFixed(2) + '%' }) : null,
+          tag ? h('span', { class: 'dv-tag', 'aria-hidden': 'true', style: 'bottom:calc(' + Math.max(pct, x.activeMs ? (x.activeMs / peakMs) * 100 : 0).toFixed(2) + '% + 6px)', text: tag }) : null);
+        col.disabled = later;
+        plot.appendChild(col);
+        return col;
+      });
+      var xs = h('div', { class: 'dv-x', 'aria-hidden': 'true' }, hours.map(function (x) { return h('span', { text: x.hour % 3 ? '' : pad2(x.hour) }); }));
+      var srcKeys = SPEND_SOURCE_ORDER.filter(function (k) { return hours.some(function (x) { return x.bySource.some(function (y) { return y.source === k; }); }); });
+      var legend = h('div', { class: 'sd-legend' }, srcKeys.map(function (k) { return h('span', null, h('i', { class: 'sd-key', style: 'background:' + SPEND_SOURCE[k][1] }), SPEND_SOURCE[k][0]); }),
+        h('span', null, h('i', { class: 'dv-key-line' }), 'Agent time (right scale)'));
+      var table = h('details', null, h('summary', { class: 'faint', style: 'cursor:pointer;font-size:13px;margin-top:12px', text: 'Show as a table' }),
+        h('table', { class: 'sd-table' }, h('thead', null, h('tr', null, h('th', { text: 'Hour' }), h('th', { class: 'num', text: 'Spend' }), h('th', { class: 'num', text: 'Agent time' }), h('th', { class: 'num', text: 'Runs started' }), h('th', { class: 'num', text: 'Runs ended' }), h('th', { class: 'num', text: 'Answers' }), h('th', { class: 'num', text: 'Asks' }))),
+          h('tbody', null, hours.filter(function (x) { return x.hour <= nowHour; }).map(function (x) {
+            return h('tr', null, h('td', { text: hourSpan(x.hour) }), h('td', { class: 'num', text: money(x.costUSD) }), h('td', { class: 'num', text: x.activeMs ? workedTime(x.activeMs) : '–' }),
+              h('td', { class: 'num', text: String(x.runsStarted) }), h('td', { class: 'num', text: String(x.runsEnded) }), h('td', { class: 'num', text: String(x.turns) }), h('td', { class: 'num', text: String(x.asks) }));
+          }))));
+      var strip = h('div', { class: 'dv-sel', 'aria-live': 'polite' });
+
+      // What happened, by hour: all day or the picked hour, filtered by
+      // kind. Each hour shows its first rows; "Show more" shows the rest,
+      // fetching the hour whole when the server sent only its first rows.
+      var evList = h('div', { class: 'dv-groups' });
+      var evCount = h('span', { class: 'faint' });
+      var hourOfAt = function (at) { return Math.min(n - 1, Math.floor((at - d.fromMs) / 3600000)); };
+      var byHour = {}, whole = {}, showN = {}, openHours = {};
+      d.events.forEach(function (e) { var k = hourOfAt(e.at); (byHour[k] = byHour[k] || []).push(e); });
+      var dayRows = hours.reduce(function (t, x) { return t + x.events.total; }, 0);
+      // A busy day opens on its hours' headings; a light one shows everything.
+      var crowded = dayRows > 60;
+      var FIRST = 20;
+      var filter = function () { return state.dayFilter || 'all'; };
+      var groupOf = function (e) { return e.kind === 'asked' ? 'asks' : e.kind === 'turns' ? 'answers' : 'runs'; };
+      var matches = function (e) { var f = filter(); return f === 'all' || (f === 'failed' ? e.kind === 'failed' || !!e.failed : groupOf(e) === f); };
+      var countIn = function (x) { return x.events[filter() === 'all' ? 'total' : filter()]; };
+      var span = function (a, b) { var m = Math.round((b - a) / 60000); return m < 60 ? m + 'm' : Math.floor(m / 60) + 'h ' + pad2(m % 60) + 'm'; };
+      var evRow = function (e) {
+        var who = nameOf(e.workerId), src = SPEND_SOURCE[e.source][0];
+        var how = [e.by ? 'asked by ' + e.by : null, e.source !== 'other' ? src : null].filter(Boolean).join(' · ');
+        var when = e.startedAt != null ? (e.startedAt < d.fromMs ? 'from the day before' : clockOf(e.startedAt) + '–' + clockOf(e.at)) + ', ' + span(e.startedAt, e.at) : null;
+        var title, meta, bad = false;
+        if (e.kind === 'started') { title = who + ' started ' + e.title; meta = ['Still going at midnight', how].filter(Boolean).join(' · '); }
+        else if (e.kind === 'finished') { title = who + ' finished ' + e.title; meta = [when, e.pullRequests ? 'opened ' + plural(e.pullRequests, 'pull request', 'pull requests') : null, how || 'its schedule or own work'].filter(Boolean).join(' · '); }
+        else if (e.kind === 'failed') { title = who + ' stopped: ' + e.title; meta = ['Didn’t finish', when, how].filter(Boolean).join(' · '); bad = true; }
+        else if (e.kind === 'asked') { title = e.by + ' asked ' + who; meta = '“' + e.title + '”' + (e.via ? ' · ' + src : '') + (e.failed ? ' · couldn’t answer' : ''); bad = !!e.failed; }
+        else { title = who + ' answered or planned ' + plural(e.count, 'time', 'times'); meta = 'Answers and planning, outside a run'; }
+        var t = e.runId ? h('button', { class: 'linkish t' + (bad ? ' bad' : ''), text: title, onclick: function () { openRun(e.runId); } }) : h('div', { class: 't' + (bad ? ' bad' : ''), text: title });
+        return h('li', null, h('time', { text: clockOf(e.at) }), h('i', { class: 'dv-dot', 'aria-hidden': 'true', style: 'background:' + SPEND_SOURCE[e.source][1] }),
+          h('div', { style: 'min-width:0' }, t, h('div', { class: 'm', text: meta })),
+          h('span', { class: 'c', text: e.costUSD >= 0.005 ? money(e.costUSD) : '' }));
+      };
+      var quietText = !d.quiet ? null : d.quiet.from === 0 && d.quiet.to >= n ? 'quiet all day'
+        : 'quiet from ' + pad2(d.quiet.from) + ':00 to ' + (d.quiet.to >= n ? 'midnight' : pad2(d.quiet.to) + ':00');
+      var drawSel = function () {
+        plot.classList.toggle('picked', sel != null);
+        cols.forEach(function (col, i) { col.setAttribute('aria-pressed', sel === i ? 'true' : 'false'); });
+        if (sel == null) {
+          var active = hours.reduce(function (t, x) { return t + x.activeMs; }, 0);
+          fill(strip, [h('b', { text: isToday ? 'Today so far' : 'Whole day' }),
+            h('span', { class: 'muted', text: [money(d.totalUSD), active ? workedTime(active) + ' of agent time' : null, quietText, 'pick an hour to see just that hour'].filter(Boolean).join(' · ') })]);
+        } else {
+          var x = hours[sel];
+          fill(strip, [h('b', { text: hourSpan(sel) }),
+            h('span', { class: 'muted', text: [money(x.costUSD) + spendSourcesText(Object.fromEntries(x.bySource.map(function (y) { return [y.source, y.costUSD]; })), x.costUSD),
+              x.activeMs ? workedTime(x.activeMs) + ' of agent time' : null,
+              x.byWorker.slice(0, 3).map(function (w) { return nameOf(w.workerId) + ' ' + money(w.costUSD); }).join(', ') || null].filter(Boolean).join(' · ') }),
+            h('button', { class: 'btn small', text: isToday ? 'Today so far' : 'Whole day', onclick: function () { sel = state.dayHour = null; drawSel(); } })]);
+        }
+        drawList();
+      };
+      var more = function (x, button) {
+        showN[x.hour] = Infinity;
+        if (whole[x.hour] || (byHour[x.hour] || []).length >= x.events.total) { drawList(); return; }
+        var restore = busy(button, 'Loading…');
+        api('GET', '/api/spend/day' + q + '&hour=' + x.hour).then(function (r) {
+          restore();
+          if (r.ok === false) { fill(button.parentNode, [msg(r)]); return; }
+          byHour[x.hour] = r.events.filter(function (e) { return hourOfAt(e.at) === x.hour; });
+          whole[x.hour] = true;
+          drawList();
+        }, function (e) { restore(); fill(button.parentNode, [msg({ ok: false, error: String((e && e.message) || e) })]); });
+      };
+      var hourGroup = function (x) {
+        var c = countIn(x);
+        var open = sel != null || (x.hour in openHours ? openHours[x.hour] : !crowded);
+        var headBtn = h('button', { class: 'dv-hhead', 'aria-expanded': open ? 'true' : 'false', onclick: function () { openHours[x.hour] = !open; drawList(); } },
+          h('span', { class: 'dv-chev', 'aria-hidden': 'true', text: open ? '▾' : '▸' }),
+          h('b', { text: hourSpan(x.hour) }),
+          h('span', { class: 'faint', text: [plural(c, 'thing', 'things'), x.costUSD >= 0.005 ? money(x.costUSD) : null, x.hour === d.busiest ? 'busiest' : null, x.hour === d.costliest ? 'costliest' : null].filter(Boolean).join(' · ') }));
+        if (sel != null) headBtn.disabled = true;
+        if (!open) return h('section', { class: 'dv-hour' }, headBtn);
+        var rows = (byHour[x.hour] || []).filter(matches);
+        var shown = rows.slice(0, showN[x.hour] || FIRST);
+        var left = c - shown.length;
+        var moreBtn = left > 0 ? h('button', { class: 'btn small', text: 'Show ' + left + ' more', onclick: function () { more(x, moreBtn); } }) : null;
+        return h('section', { class: 'dv-hour' }, headBtn, h('ol', { class: 'dv-ev' }, shown.map(evRow)), moreBtn ? h('div', { class: 'dv-more' }, moreBtn) : null);
+      };
+      var drawList = function () {
+        var hrs = (sel == null ? hours : [hours[sel]]).filter(function (x) { return countIn(x) > 0; });
+        var total = hrs.reduce(function (t, x) { return t + countIn(x); }, 0);
+        evCount.textContent = plural(total, 'thing', 'things') + (sel == null ? '' : ' in this hour') + (sel == null && crowded ? ' · open an hour to see it' : '');
+        fill(evList, hrs.length ? hrs.map(hourGroup) : [h('p', { class: 'muted', style: 'padding:14px 18px;margin:0', text: filter() !== 'all' ? 'Nothing of that kind ' + (sel == null ? dayWord : 'in this hour') + '.' : sel == null ? 'Nothing happened ' + dayWord + '.' : 'A quiet hour: nothing started, finished or was asked.' })]);
+      };
+      var chips = h('div', { class: 'seg', role: 'group', 'aria-label': 'Show' }, [['all', 'All'], ['runs', 'Runs'], ['asks', 'Asks'], ['answers', 'Answers'], ['failed', 'Failed']].map(function (o) {
+        return h('button', { 'aria-pressed': filter() === o[0] ? 'true' : 'false', text: o[1], onclick: function (e) { state.dayFilter = o[0]; pressSeg(e.currentTarget); drawList(); } });
+      }));
+      drawSel();
+
+      var chart = h('section', { class: 'sec', 'aria-labelledby': 'dvhours' },
+        h('div', { class: 'sec-head' }, h('h2', { id: 'dvhours', class: 'label', text: 'By hour' }), legend),
+        h('div', { class: 'sec-body' }, h('div', { class: 'dv-scroll' }, h('div', { class: 'sd-wrap dv-wrap' }, plot, xs)), strip, table));
+
+      var runs = d.topRuns.length ? h('ol', { class: 'dv-list' }, d.topRuns.map(function (r) {
+        return h('li', null, h('div', { style: 'min-width:0' }, h('button', { class: 'linkish', style: 'font-weight:600', text: r.name || 'A process no longer here', onclick: function () { openRun(r.id); } }),
+          h('div', { class: 'faint', style: 'font-size:12.5px', text: [nameOf(r.workerId), clockOf(r.at), r.by || null].filter(Boolean).join(' · ') })), h('span', { text: money(r.costUSD) }));
+      })) : h('p', { class: 'muted', style: 'padding:12px 18px;margin:0', text: 'No runs spent anything ' + dayWord + '.' });
+      // Each worker, the top eight until asked for the rest.
+      var topW = d.byWorker.length ? Math.max(d.byWorker[0].costUSD, 0.0001) : 1;
+      var TOP_W = 8;
+      var wkRow = function (w) {
+        return h('li', { class: 'dv-wk' },
+          h('div', { class: 'row', style: 'justify-content:space-between;gap:8px' }, h('div', { class: 'who' }, avatar(w.workerId, nameOf(w.workerId), 's'), h('b', { text: nameOf(w.workerId) })),
+            h('span', null, money(w.costUSD), h('span', { class: 'faint', text: ' · ' + (w.activeMs ? workedTime(w.activeMs) : plural(w.runs + w.turns, 'thing', 'things')) }))),
+          h('div', { class: 'meter' }, h('span', { style: 'width:' + Math.min(100, (w.costUSD / topW) * 100).toFixed(0) + '%' })));
+      };
+      var wkList = h('ul', { class: 'dv-list' });
+      var drawWk = function (everyone) {
+        var rest = d.byWorker.length - TOP_W;
+        fill(wkList, (everyone ? d.byWorker : d.byWorker.slice(0, TOP_W)).map(wkRow).concat(rest > 0 ? [h('li', null,
+          h('button', { class: 'btn small', text: everyone ? 'Show the top ' + TOP_W : 'Show all ' + d.byWorker.length, onclick: function () { drawWk(!everyone); } }))] : []));
+      };
+      drawWk(false);
+      var people = d.byWorker.length ? wkList : h('p', { class: 'muted', style: 'padding:12px 18px;margin:0', text: 'No worker did anything ' + dayWord + '.' });
+
+      return [top(d.workers), kpis, chart,
+        h('div', { class: 'dv-cols' },
+          h('section', { class: 'sec dv-main', 'aria-labelledby': 'dvwhat' }, h('div', { class: 'sec-head dv-whathead' }, h('div', { class: 'row', style: 'gap:10px;align-items:baseline;flex-wrap:wrap' }, h('h2', { id: 'dvwhat', class: 'label', text: 'What happened' }), evCount), chips), h('div', { class: 'sec-body flush' }, evList)),
+          h('div', { class: 'dv-side' }, card('dvruns', 'Costliest runs ' + (isToday ? 'today' : 'that day'), null, runs, true), card('dvwho', 'By worker', null, people, true))),
+        h('p', { class: 'faint', text: 'Spend is each run’s model cost in the hour it was spent, charged to the worker that did it. Agent time adds up every worker’s, so an hour can hold more than an hour of it.' +
+          (d.estimatedUSD >= 0.005 ? ' ' + money(d.estimatedUSD) + ' of this day’s spend is from before hours were recorded, so it’s spread over the time each run was working.' : '') })];
+    });
+  }
+
   function viewReports() {
     var host = reportsHost = h('div', { class: 'rp-page' });
     return reportPage().then(function (nodes) { fill(host, nodes); return [host]; });
@@ -17406,6 +17688,8 @@ export const CONSOLE_JS = String.raw`
   function reportPage() {
     var days = state.reportDays == null ? 30 : state.reportDays;
     if (state.reportView === 'spend') return viewSpend(days);
+    // One day, picked on the page: the range doesn't apply.
+    if (state.reportView === 'day') return viewDay();
     // Slack counts whole days back from today: this month is the date's worth.
     if (state.reportView === 'slack') return viewSlackReport(days === 'month' ? new Date().getDate() : days, days);
     // Built at once, its rows filled as they load; handed back like the rest.
