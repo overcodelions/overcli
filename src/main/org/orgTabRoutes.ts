@@ -8,7 +8,7 @@
 const ID = '[^/?#]+';
 const ROUTES: Array<{ method: 'GET' | 'POST'; path: RegExp }> = [
   // Who you are, the inbox and the roster.
-  ...['/api/whoami', '/api/waiting', '/api/workers', '/api/proposals', '/api/today', '/api/roles', '/api/directory', '/api/hires', '/api/inflight', '/api/work'].map((p) => ({ method: 'GET' as const, path: new RegExp(`^${p}$`) })),
+  ...['/api/whoami', '/api/waiting', '/api/workers', '/api/proposals', '/api/today', '/api/roles', '/api/directory', '/api/hires', '/api/inflight', '/api/work', '/api/report'].map((p) => ({ method: 'GET' as const, path: new RegExp(`^${p}$`) })),
   // One worker, its runs and its history.
   ...['detail', 'runs', 'threads', 'journal', 'triggers', 'shifts', 'feed', 'history', 'tuning', 'how-it-works'].map((p) => ({ method: 'GET' as const, path: new RegExp(`^/api/workers/${ID}/${p}$`) })),
   { method: 'GET', path: new RegExp(`^/api/workers/${ID}$`) },

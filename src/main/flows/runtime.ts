@@ -34,7 +34,7 @@ import { inToolScope, mcpServerKey, scopeDenies, scopeRefusal, type ToolScopes }
 import { knownMcpTools } from './mcpToolCache';
 import { randomUUID } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { basename, isAbsolute, join, resolve, sep } from 'node:path';
 import { log } from '../diagnostics';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
@@ -80,6 +80,7 @@ import {
   isWorkerRun,
 } from '../../shared/flows/schema';
 import { ROLE_PROMPTS, resolveSystemPrompt } from '../../shared/flows/roles';
+import { flowSandboxed, flowWritableDirs } from '../../shared/flows/sandboxOverrides';
 import { extractWorkerQuestion } from '../../shared/flows/workerQuestion';
 import type { RunnerManager } from '../runner';
 import { loadAllFlows } from './storage';
@@ -2391,7 +2392,7 @@ export class FlowRuntimeImpl {
       displayText: flowNote(`Finalizing ${prior.output} before continuing…`),
       backend: participant.backend,
       cwd: run.projectPath,
-      sandboxFsWrites: this.sandboxFlowWrites(),
+      sandboxFsWrites: this.sandboxFlowWrites(run),
       allowedDirs: this.runAllowedDirs(run),
       model: effectiveParticipantModel(run, prior.participantId),
       permissionMode: 'default',
@@ -3343,6 +3344,7 @@ export class FlowRuntimeImpl {
       backend: participant.backend,
       cwd: run.projectPath,
       allowedDirs: this.runAllowedDirs(run),
+      sandboxed: this.sandboxFlowWrites(run),
       model: detectModel,
       prompt,
       displayText: flowNote(`Watching ${w.binding || 'follow-ups'} — checking for new comments…`),
@@ -3390,6 +3392,7 @@ export class FlowRuntimeImpl {
       backend: participant.backend,
       cwd: run.projectPath,
       allowedDirs: this.runAllowedDirs(run),
+      sandboxed: this.sandboxFlowWrites(run),
       model: effectiveParticipantModel(run, w.participantId),
       prompt,
       displayText: flowNote(`Answering on ${w.binding || 'the watched item'}…`),
@@ -3417,6 +3420,7 @@ export class FlowRuntimeImpl {
     backend: Backend;
     cwd: string;
     allowedDirs: string[];
+    sandboxed: boolean;
     model: string;
     prompt: string;
     displayText: string;
@@ -3428,7 +3432,7 @@ export class FlowRuntimeImpl {
       displayText: args.displayText,
       backend: args.backend,
       cwd: args.cwd,
-      sandboxFsWrites: this.sandboxFlowWrites(),
+      sandboxFsWrites: args.sandboxed,
       allowedDirs: args.allowedDirs,
       model: args.model,
       permissionMode: 'bypassPermissions',
@@ -3766,7 +3770,7 @@ export class FlowRuntimeImpl {
       attachments: args.attachments,
       backend: participant.backend,
       cwd: run.projectPath,
-      sandboxFsWrites: this.sandboxFlowWrites(),
+      sandboxFsWrites: this.sandboxFlowWrites(run),
       allowedDirs: this.runAllowedDirs(run),
       model: effectiveParticipantModel(run, participantId),
       permissionMode: this.resolvePermissionMode(run, step, participant.backend),
@@ -3961,7 +3965,7 @@ export class FlowRuntimeImpl {
       attachments,
       backend: stepModel.backend,
       cwd: run.projectPath,
-      sandboxFsWrites: this.sandboxFlowWrites(),
+      sandboxFsWrites: this.sandboxFlowWrites(run),
       allowedDirs: this.runAllowedDirs(run),
       model: stepModel.model,
       permissionMode: this.resolvePermissionMode(run, step),
@@ -4075,7 +4079,7 @@ export class FlowRuntimeImpl {
       prompt: '',
       backend: stepModel.backend,
       cwd: run.projectPath,
-      sandboxFsWrites: this.sandboxFlowWrites(),
+      sandboxFsWrites: this.sandboxFlowWrites(run),
       allowedDirs: this.runAllowedDirs(run),
       model: stepModel.model,
       permissionMode: this.resolvePermissionMode(run, next),
@@ -4634,7 +4638,7 @@ export class FlowRuntimeImpl {
       ),
       backend: stepModel.backend,
       cwd: run.projectPath,
-      sandboxFsWrites: this.sandboxFlowWrites(),
+      sandboxFsWrites: this.sandboxFlowWrites(run),
       allowedDirs: this.runAllowedDirs(run),
       model: stepModel.model,
       permissionMode: this.resolvePermissionMode(run, step),
@@ -4777,13 +4781,16 @@ export class FlowRuntimeImpl {
     } catch {
       shared = [];
     }
+    // Folders the user allowed this flow in Settings → Flows (e.g. ~/.gradle,
+    // without which a jailed Gradle build fails on its lock file).
+    const flowDirs = run.flowSnapshot ? flowWritableDirs(run.flowSnapshot, this.getSettings(), homedir()) : [];
     try {
-      return [ensureAttachmentDir(run.id), ...worktrees, ...shared];
+      return [ensureAttachmentDir(run.id), ...worktrees, ...shared, ...flowDirs];
     } catch (err) {
       // Can't create the dir — attachment writes will fail too and
       // `buildStepPrompt` falls back to inlining, so the step still runs.
       log('warn', 'flows.attachmentDir', `attachment dir unavailable for run ${run.id}`, err);
-      return [...worktrees, ...shared];
+      return [...worktrees, ...shared, ...flowDirs];
     }
   }
 
@@ -5138,12 +5145,14 @@ export class FlowRuntimeImpl {
     return parts.join('\n\n');
   }
 
-  /// Whether flow-owned backend processes run inside the OS write jail
-  /// (`AppSettings.sandboxFlowWrites`, on unless explicitly false). Applied
+  /// Whether this run's backend processes run inside the OS write jail:
+  /// `AppSettings.sandboxFlowWrites` (on unless explicitly false), unless the
+  /// user switched it off for this flow (see flowSandboxed). Applied
   /// to every send and prewarm the runtime makes; a prewarm that disagreed
   /// with its step's send would be reused unjailed. See runner.shouldSandboxSpawn.
-  private sandboxFlowWrites(): boolean {
-    return this.getSettings().sandboxFlowWrites !== false;
+  private sandboxFlowWrites(run: FlowRun): boolean {
+    const settings = this.getSettings();
+    return run.flowSnapshot ? flowSandboxed(run.flowSnapshot, settings) : settings.sandboxFlowWrites !== false;
   }
 
   /// Whether a send browses: Claude in Chrome on claude, network access in

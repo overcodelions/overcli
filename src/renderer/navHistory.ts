@@ -410,7 +410,7 @@ export function describeLocation(loc: NavLocation): string {
       if (loc.workersView === 'funds') return 'funds';
       if (loc.workersView === 'report') return 'a shift report';
       if (loc.workersView === 'org') return 'the org chart';
-      if (loc.workersView === 'orgServers') return 'the Org tab';
+      if (loc.workersView === 'orgServers') return 'overgo';
       if (loc.workersView === 'team') return 'a team';
       if (loc.workersView === 'processes') return loc.selectedProcessId ? 'a process' : 'processes';
       return "a worker's desk";

@@ -195,6 +195,11 @@ export interface Flow {
   /// The file stays on disk and runs that reference it still resolve —
   /// archiving is shelving, not deleting.
   archived?: boolean;
+  /// Resolved at load time: sha256 of the file's bytes as read. A sandbox
+  /// exception the user grants is pinned to it (shared/flows/sandboxOverrides.ts),
+  /// so any rewrite of the file, by a step, a pull or the user, lapses it.
+  /// Never written back to YAML.
+  contentHash?: string;
   /// Resolved at load time — where this flow was read from.
   ///
   /// `generated` is machinery a worker drafted to answer one errand, not

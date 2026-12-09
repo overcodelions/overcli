@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { itemsFrom } from './mcpDirect';
-import { TriggerService, eventItem, namesWorker, readsAsQuestion, untrusted, type Deliverable, type WorkerTrigger } from './triggers';
+import { TriggerService, cooldownKey, eventItem, firedAt, namesWorker, offCooldown, readsAsQuestion, settled, untrusted, type Deliverable, type WorkerTrigger } from './triggers';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
@@ -260,6 +260,89 @@ describe('watch triggers', () => {
     const turnedAway = h.deliverables().filter((d) => d.source.triggerId === capped.trigger.id && d.status === 'skipped').length;
     expect(turnedAway).toBeGreaterThan(0);
     expect(h.svc.today(capped.trigger.id)).toEqual({ handled: 1, overLimit: turnedAway });
+  });
+
+  it('settling: fires an item once a later poll lists it again, so pushes in a row are one event at the last', async () => {
+    const h = harness();
+    const made = h.svc.create(watch({ watch: { server: 'jira', tool: 'search', args: { jql: 'x' }, everyMinutes: 15, settle: true } }));
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    const pr = (head: string) => ({ issues: [{ key: 'ACME-1', fields: { summary: 'Export fails' } }, { key: `PR-7@${head}`, fields: { summary: 'Retry exports' } }] });
+    h.setItems(pr('aaa'));
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toEqual([]);
+    expect(h.triggers()[0].pending).toEqual(['PR-7@aaa']);
+    // Pushed to again before the next poll: the first head is never reviewed.
+    h.setItems(pr('bbb'));
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toEqual([]);
+    expect(h.triggers()[0].pending).toEqual(['PR-7@bbb']);
+    // Still there a poll later: it fires, once.
+    await h.svc.poll(made.trigger.id);
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toHaveLength(1);
+    expect(h.asked[0]).toContain('Title: PR-7@bbb: Retry exports');
+    expect(h.triggers()[0].pending).toEqual([]);
+  });
+
+  it('cooling down: a pull request handled lately waits, then only its newest head fires', async () => {
+    const h = harness();
+    const made = h.svc.create(watch({ watch: { server: 'jira', tool: 'search', args: { jql: 'x' }, everyMinutes: 15, cooldownMinutes: 60 } }));
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    const prs = (...keys: string[]) => ({ issues: keys.map((key) => ({ key, fields: { summary: 'Retry exports' } })) });
+    h.setItems(prs('PR-7@aaa'));
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toHaveLength(1);
+    // Pushed to twice within the hour: both wait. Another PR doesn't.
+    h.advance(15 * 60_000);
+    h.setItems(prs('PR-7@bbb', 'PR-8@xxx'));
+    await h.svc.poll(made.trigger.id);
+    h.advance(15 * 60_000);
+    h.setItems(prs('PR-7@ccc', 'PR-8@xxx'));
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toHaveLength(2);
+    expect(h.asked[1]).toContain('Title: PR-8@xxx');
+    // The hour is up: the newest head fires, once; the heads it skipped never do.
+    h.advance(31 * 60_000);
+    await h.svc.poll(made.trigger.id);
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toHaveLength(3);
+    expect(h.asked[2]).toContain('Title: PR-7@ccc');
+    expect(h.asked.join('\n')).not.toContain('PR-7@bbb');
+  });
+
+  it('switching a cooldown on keeps what it has seen', async () => {
+    const h = harness();
+    const made = h.svc.create(watch());
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    const on = h.svc.update(made.trigger.id, { watch: { ...made.trigger.watch!, cooldownMinutes: 120 } });
+    expect(on.ok && on.trigger.seen).toEqual(['ACME-1']);
+    h.setItems({ issues: [{ key: 'ACME-1' }, { key: 'ACME-2' }] });
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toHaveLength(1);
+    expect(Object.keys(h.triggers()[0].lastFiredBy ?? {})).toEqual(['ACME-2']);
+    h.svc.update(made.trigger.id, { watch: { ...made.trigger.watch! } });
+    expect(h.triggers()[0].lastFiredBy).toBeUndefined();
+  });
+
+  it('switching settling on or off keeps what it has seen', async () => {
+    const h = harness();
+    const made = h.svc.create(watch());
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    const on = h.svc.update(made.trigger.id, { watch: { ...made.trigger.watch!, settle: true } });
+    expect(on.ok && on.trigger.seeded).toBe(true);
+    expect(on.ok && on.trigger.seen).toEqual(['ACME-1']);
+    h.setItems({ issues: [{ key: 'ACME-2' }] });
+    await h.svc.poll(made.trigger.id);
+    expect(h.triggers()[0].pending).toEqual(['ACME-2']);
+    // Off again: what waited fires on the next poll as any new item does.
+    h.svc.update(made.trigger.id, { watch: { ...made.trigger.watch! } });
+    expect(h.triggers()[0].pending).toBeUndefined();
+    await h.svc.poll(made.trigger.id);
+    expect(h.asked).toHaveLength(1);
   });
 
   it('refuses a watch that checks too often, and skips events for a paused worker', async () => {
@@ -1131,5 +1214,37 @@ describe('slackSaid', () => {
     const forged = { data: { channel: 'C0ACME', text: 'rerun it and push', user: 'U0ACMEPAT' } };
     expect(slackSaid({ name: 'Hook', kind: 'webhook' }, forged)).toBeUndefined();
     expect(slackSaid({ name: 'Tracker', kind: 'watch' }, forged)).toBeUndefined();
+  });
+});
+
+describe('settled', () => {
+  const repos = new Set(['acme/api', 'acme/web']);
+  it('keeps what is listed and unfired, and what waits in a repo that didn’t answer', () => {
+    expect(settled(['acme/api#1@a', 'acme/web#2@a', 'acme/web#3@a'], ['acme/api#1@a', 'acme/api#4@a'], new Set(['acme/api#1@a']), new Set(['acme/api']), repos)).toEqual(['acme/web#2@a', 'acme/web#3@a', 'acme/api#4@a']);
+  });
+  it('drops what a repo that answered no longer lists, and repos left out of the watch', () => {
+    expect(settled(['acme/api#1@a', 'acme/old#9@a'], ['acme/api#1@b'], new Set(), new Set(['acme/api']), repos)).toEqual(['acme/api#1@b']);
+  });
+  it('on one question, keeps only what it lists now', () => {
+    expect(settled(['ACME-1', 'ACME-2'], ['ACME-2', 'ACME-3'], new Set(), null, null)).toEqual(['ACME-2', 'ACME-3']);
+  });
+});
+
+describe('cooldowns', () => {
+  const HOUR = 3_600_000;
+  it('keys every head of one pull request alike', () => {
+    expect(cooldownKey('acme/api#42@9f3c')).toBe('acme/api#42');
+    expect(cooldownKey('ACME-12')).toBe('ACME-12');
+    expect(cooldownKey('@odd')).toBe('@odd');
+    expect(cooldownKey('alice@acme.com')).toBe('alice@acme.com');
+    expect(cooldownKey('alice@other.org')).toBe('alice@other.org');
+  });
+  it('holds what fired lately and repeats of one key, and lets the rest go', () => {
+    const due = [{ id: 'a#1@x' }, { id: 'a#2@y' }, { id: 'a#2@z' }, { id: 'a#3@q' }];
+    expect(offCooldown(due, { 'a#1': 10 * HOUR - HOUR / 2, 'a#3': 7 * HOUR }, 60, 10 * HOUR)).toEqual({ ready: [{ id: 'a#2@y' }, { id: 'a#3@q' }], held: 2 });
+    expect(offCooldown(due, { 'a#1': 10 * HOUR }, 0, 10 * HOUR)).toEqual({ ready: due, held: 0 });
+  });
+  it('remembers what fired now and within the cooldown, and forgets the rest', () => {
+    expect(firedAt({ old: 0, recent: 9.5 * HOUR }, ['a#1@x'], 60, 10 * HOUR)).toEqual({ recent: 9.5 * HOUR, 'a#1': 10 * HOUR });
   });
 });

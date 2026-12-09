@@ -357,6 +357,20 @@ describe('parseClaudeLine', () => {
     });
   });
 
+  it('raises the CLI\'s list-price cost for Bedrock regional profiles', () => {
+    const result = (model: string) => kindOf(JSON.stringify({
+      type: 'result',
+      subtype: 'success',
+      total_cost_usd: 2,
+      modelUsage: { [model]: { inputTokens: 1_000_000, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } },
+    }));
+    const us = result('us.anthropic.claude-sonnet-5-5');
+    const global = result('global.anthropic.claude-sonnet-5-5');
+    if (us?.type !== 'result' || global?.type !== 'result') throw new Error('expected result');
+    expect(us.info.totalCostUSD).toBeCloseTo(2.2);
+    expect(global.info.totalCostUSD).toBe(2);
+  });
+
   it('normalizes result event modelUsage', () => {
     const line = JSON.stringify({
       type: 'result',

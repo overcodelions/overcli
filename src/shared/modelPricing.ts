@@ -20,7 +20,7 @@ export interface ModelPrice {
 /// First prefix match wins, so older, pricier ids sit above the family
 /// catch-alls (`claude-opus-4-1` before `claude-opus`).
 const PRICES: Array<[string, ModelPrice]> = [
-  ['claude-fable-5-2', { input: 10, output: 50, cacheRead: 0.25 }],
+  ['claude-fable-5-2', { input: 8, output: 40, cacheRead: 0.2 }],
   ['claude-fable-5-1', { input: 10, output: 50, cacheRead: 0.25 }],
   ['claude-fable', { input: 10, output: 50 }],
   ['claude-mythos', { input: 10, output: 50 }],
@@ -29,10 +29,13 @@ const PRICES: Array<[string, ModelPrice]> = [
   ['claude-3-opus', { input: 15, output: 75 }],
   ['claude-opus-5-5', { input: 4, output: 20, cacheRead: 0.2 }],
   ['claude-opus', { input: 5, output: 25 }],
+  ['claude-sonnet-5-5', { input: 2, output: 10, cacheRead: 0.1 }],
   ['claude-sonnet-5', { input: 2, output: 10 }],
   ['claude-sonnet', { input: 3, output: 15 }],
   ['claude-3-5-sonnet', { input: 3, output: 15 }],
   ['claude-3-7-sonnet', { input: 3, output: 15 }],
+  // Up to 100K-token prompts; longer ones cost 5× and aren't told apart here.
+  ['claude-haiku-5-5', { input: 0.1, output: 0.5 }],
   ['claude-haiku', { input: 1, output: 5 }],
   ['claude-3-5-haiku', { input: 0.8, output: 4 }],
   ['claude-3-haiku', { input: 0.25, output: 1.25 }],
@@ -47,6 +50,48 @@ export function claudeModelPrice(model: string): ModelPrice {
     if (model.startsWith(prefix)) return price;
   }
   return FALLBACK;
+}
+
+/// What Bedrock adds to list price for Claude called through a regional
+/// inference profile (`us.`, `eu.`, `apac.`…). `global.` and a bare
+/// `anthropic.` id bill at list.
+export const REGIONAL_PROFILE_PREMIUM = 0.1;
+
+/// A Bedrock id that names a regional inference profile.
+export function isRegionalBedrockId(id: string): boolean {
+  const m = /^([a-z-]+)\.anthropic\./i.exec(id.trim());
+  return !!m && m[1].toLowerCase() !== 'global';
+}
+
+/// The factor that turns the Claude CLI's `total_cost_usd` into what
+/// Bedrock bills. The CLI prices every call at Anthropic's list price
+/// whatever profile it went through, so the part of a turn's usage that
+/// went through a regional profile is raised by the premium. The split is
+/// weighted by each model's estimated cost, so a cheap background call on
+/// another profile doesn't swing it. 1 off Bedrock.
+export function bedrockCostFactor(
+  usageByModel: Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }>,
+): number {
+  const ids = Object.keys(usageByModel);
+  if (!ids.some(isRegionalBedrockId)) return 1;
+  let all = 0;
+  let regional = 0;
+  for (const id of ids) {
+    const u = usageByModel[id];
+    const base = id.replace(/^(?:[a-z-]+\.)?anthropic\./i, '');
+    const cost = estimateCost(base, {
+      input: u.inputTokens,
+      output: u.outputTokens,
+      cacheRead: u.cacheReadInputTokens,
+      cacheWrite5m: u.cacheCreationInputTokens,
+      cacheWrite1h: 0,
+    }).total;
+    all += cost;
+    if (isRegionalBedrockId(id)) regional += cost;
+  }
+  // No tokens to weigh by: the ids alone say it all went regional.
+  const share = all > 0 ? regional / all : 1;
+  return 1 + REGIONAL_PROFILE_PREMIUM * share;
 }
 
 /// Amazon Ergo on Bedrock (Dec 2026 list prices): the global inference

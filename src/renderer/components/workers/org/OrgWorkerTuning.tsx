@@ -36,6 +36,8 @@ interface Suggestion {
   speed?: boolean;
   state?: 'applied' | 'dismissed';
   appliedAt?: number;
+  /// Its job or flow was changed by hand after this was written.
+  outdated?: { at: number; by: string };
 }
 interface Review { id: string; at: number; by: string; complaint?: string; summary: string; auto?: string; suggestions: Suggestion[]; looked: { runs: number; answers: number } }
 interface TrialSide { number: number; outcome: string; minutes: number; waitedMinutes: number; refused: number; errors: number }
@@ -58,6 +60,7 @@ export function OrgWorkerTuning({ server, worker, job, can, onOpenRun, onChanged
   const [error, setError] = useState<string | null>(null);
   const [complaint, setComplaint] = useState('');
   const [reviewing, setReviewing] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const load = () => orgCall(server.id, 'GET', `/api/workers/${enc(worker.id)}/tuning`).then((r) => (r.ok ? (setT(r.data as Tuning), setError(null)) : setError(r.error)));
   useEffect(() => {
     void load();
@@ -76,7 +79,15 @@ export function OrgWorkerTuning({ server, worker, job, can, onOpenRun, onChanged
 
   if (!t) return <div className="text-sm text-ink-muted">{error ?? 'Reading how its work is going…'}</div>;
   const v = VERDICT[t.score.verdict.kind];
-  const open = t.reviews.flatMap((r) => r.suggestions.filter((s) => !s.state).map((s) => ({ r, s })));
+  const open = t.reviews.flatMap((r) => r.suggestions.filter((s) => !s.state && !s.outdated).map((s) => ({ r, s })));
+  const outdated = t.reviews.flatMap((r) => r.suggestions.filter((s) => !s.state && s.outdated).map((s) => ({ r, s })));
+  const dismissOutdated = async () => {
+    setClearing(true);
+    for (const { r, s } of outdated) await orgCall(server.id, 'POST', `/api/workers/${enc(worker.id)}/reviews/${enc(r.id)}/suggestions/${enc(s.id)}`, { state: 'dismissed' });
+    setClearing(false);
+    void load();
+    onChanged();
+  };
   const maxStep = Math.max(1, ...t.score.steps.map((s) => s.minutes));
   return (
     <div className="flex flex-col gap-5">
@@ -156,6 +167,25 @@ export function OrgWorkerTuning({ server, worker, job, can, onOpenRun, onChanged
         </section>
       )}
 
+      {outdated.length > 0 && (
+        <details className={card + ' px-5 py-3'}>
+          <summary className="cursor-pointer text-sm text-ink">
+            Written before your last change <span className="text-ink-faint">{outdated.length}</span>
+            <span className="ml-2 text-xs text-ink-faint">its job or how it works changed after these were suggested, so they may be done already</span>
+          </summary>
+          {can && (
+            <div className="mt-3">
+              <button disabled={clearing} className={btn} onClick={() => void dismissOutdated()}>{clearing ? 'Dismissing…' : 'Dismiss these'}</button>
+            </div>
+          )}
+          <div className="mt-3 flex flex-col gap-3">
+            {outdated.map(({ r, s }) => (
+              <SuggestionCard key={`${r.id}/${s.id}`} server={server} worker={worker} job={job} review={r} s={s} can={can} byNumber={byNumber} onOpenRun={onOpenRun} onDone={() => { void load(); onChanged(); }} />
+            ))}
+          </div>
+        </details>
+      )}
+
       {t.reviews.length > 0 && (
         <section className="flex flex-col gap-3">
           <h2 className="text-base font-semibold text-ink">Reviews</h2>
@@ -171,7 +201,7 @@ export function OrgWorkerTuning({ server, worker, job, can, onOpenRun, onChanged
                   <li key={s.id} className="flex flex-wrap items-center gap-2 text-xs">
                     <span className="rounded bg-card-strong px-1.5 py-0.5 text-ink-muted">{AREA[s.area]}</span>
                     <span className="text-ink">{s.title}</span>
-                    <span className="text-ink-faint">{s.state === 'applied' ? `applied ${s.appliedAt ? ago(s.appliedAt) : ''}` : s.state === 'dismissed' ? 'dismissed' : 'open'}</span>
+                    <span className="text-ink-faint">{s.state === 'applied' ? `applied ${s.appliedAt ? ago(s.appliedAt) : ''}` : s.state === 'dismissed' ? 'dismissed' : s.outdated ? `written before your change ${ago(s.outdated.at)}` : 'open'}</span>
                     {s.state && can && (
                       <button className="text-accent hover:underline" onClick={() => void orgCall(server.id, 'POST', `/api/workers/${enc(worker.id)}/reviews/${enc(r.id)}/suggestions/${enc(s.id)}/undo`, {}).then(() => { void load(); onChanged(); })}>Undo</button>
                     )}
@@ -317,7 +347,7 @@ export function improveBriefing(args: { server: OrgServerStatus; worker: { name:
   const org = server.name ?? 'the org';
   const tool = server.chatTool;
   const runs = t.score.runs.slice(0, 12).map((r) => `- #${r.number} ${r.title}: ${r.result}${r.why ? ` (${r.why})` : ''}, ${r.minutes}m`);
-  const open = t.reviews.flatMap((r) => r.suggestions.filter((x) => !x.state).map((x) => `- [${AREA[x.area]}] ${x.title}: ${x.why}`));
+  const open = t.reviews.flatMap((r) => r.suggestions.filter((x) => !x.state && !x.outdated).map((x) => `- [${AREA[x.area]}] ${x.title}: ${x.why}`));
   return [
     `Help me improve ${worker.name}, an AI worker on ${org}’s overgo server. Let’s talk it through: start by telling me what you see in how it’s doing and what you’d change first, then ask me what I want. One change at a time.`,
     '',

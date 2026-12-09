@@ -32,6 +32,7 @@ export function FlowEditor() {
   const closeEditor = useFlowsStore((s) => s.closeEditor);
   const updateDraft = useFlowsStore((s) => s.updateDraft);
   const saveDraft = useFlowsStore((s) => s.saveDraft);
+  const saveOrgDraft = useFlowsStore((s) => s.saveOrgDraft);
   const addStep = useFlowsStore((s) => s.addStep);
   const saveError = useFlowsStore((s) => s.editorSaveError);
 
@@ -49,6 +50,12 @@ export function FlowEditor() {
   const [selectedProject, setSelectedProject] = useState<string>(
     (draft ? flowProjectPath(draft) : undefined) ?? projects[0]?.path ?? '',
   );
+  // An org worker's flow lives on its server, not on this machine: Save goes
+  // there, never to a local flows dir (where it would overwrite a local flow
+  // of the same id). `everyone` changes it for every worker that runs it; off,
+  // the server copies it for this worker alone.
+  const org = editor.kind === 'org' ? editor : null;
+  const [everyone, setEveryone] = useState(false);
   const [yamlMode, setYamlMode] = useState(false);
   const [yamlText, setYamlText] = useState('');
   const [saving, setSaving] = useState(false);
@@ -81,7 +88,8 @@ export function FlowEditor() {
   async function handleSave() {
     setSaving(true);
     try {
-      await saveDraft(target, target === 'project' ? selectedProject : undefined);
+      if (org) await saveOrgDraft(everyone);
+      else await saveDraft(target, target === 'project' ? selectedProject : undefined);
       // On success the store closes the editor + sets justSaved, so this
       // component unmounts and the library shows the confirmation banner.
       // On failure the store keeps the editor open and sets editorSaveError.
@@ -136,9 +144,13 @@ export function FlowEditor() {
           ← Library
         </button>
         <div className="text-2xl font-semibold">
-          {editor.kind === 'new' ? 'New flow' : 'Edit flow'}
+          {org ? `${org.workerName}'s flow` : editor.kind === 'new' ? 'New flow' : 'Edit flow'}
         </div>
         <div className="ml-auto flex items-center gap-2">
+          {org ? (
+            <OrgSaveScope org={org} everyone={everyone} onEveryone={setEveryone} />
+          ) : (
+          <>
           <select
             value={target}
             onChange={(e) => setTarget(e.target.value as 'user' | 'project')}
@@ -159,9 +171,11 @@ export function FlowEditor() {
               ))}
             </select>
           )}
+          </>
+          )}
           <button
             onClick={handleSave}
-            disabled={saving || (target === 'project' && !selectedProject) || !validation?.ok}
+            disabled={saving || (!org && target === 'project' && !selectedProject) || !validation?.ok}
             className="text-xs px-3 py-1.5 rounded-md bg-accent text-white hover:opacity-90 disabled:opacity-50"
             title={!validation?.ok ? 'Fix validation errors before saving.' : undefined}
           >
@@ -268,6 +282,7 @@ export function FlowEditor() {
               <span className="text-[10px] uppercase tracking-wider text-ink-faint">id</span>
               <input
                 value={draft.id}
+                disabled={!!org}
                 onChange={(e) => updateDraft({ id: e.target.value })}
                 className="bg-card-strong rounded px-2 py-1 text-xs font-mono min-w-[180px] focus:outline-none"
               />
@@ -372,6 +387,28 @@ export function FlowEditor() {
 /// (`TAG_AXES`) via a datalist — free text is still allowed, but a flow
 /// tagged from the vocabulary sits under the same filter as a published
 /// one, which is the entire value of the field.
+/// Where an org flow's Save lands: this worker's copy, or (when others run
+/// it too) everyone's. The server still decides what holds, and says so.
+function OrgSaveScope({
+  org,
+  everyone,
+  onEveryone,
+}: {
+  org: Extract<ReturnType<typeof useFlowsStore.getState>['editor'], { kind: 'org' }>;
+  everyone: boolean;
+  onEveryone: (v: boolean) => void;
+}) {
+  if (org.sharedWith.length === 0) {
+    return <span className="text-[11px] text-ink-faint">Saves to {org.workerName}'s server</span>;
+  }
+  return (
+    <label className="flex items-center gap-1.5 text-[11px] text-ink-muted" title={org.othersNotYours.length > 0 ? `You don't manage ${org.othersNotYours.join(', ')}; the server will say what it did.` : undefined}>
+      <input type="checkbox" checked={everyone} onChange={(e) => onEveryone(e.target.checked)} />
+      Also change it for {org.sharedWith.join(', ')}
+    </label>
+  );
+}
+
 function TagsField({
   tags,
   onChange,

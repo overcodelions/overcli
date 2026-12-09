@@ -6,7 +6,7 @@ import type { FlowRun } from '../../shared/flows/schema';
 import type { Worker } from '../../shared/flows/worker';
 import type { Team, TeamTask } from '../../shared/flows/team';
 import { DEFAULT_ORG_POLICY, monthKey, type OrgCaller, type OrgPolicy } from '../../shared/org/policy';
-import { OrgService, spendModelLabel, type PendingHire } from './orgService';
+import { OrgService, askHeadline, spendModelLabel, type PendingHire } from './orgService';
 import { portraitOf } from '../../shared/flows/avatars';
 import type { DraftedHire } from './hireDraft';
 
@@ -914,6 +914,44 @@ describe('a worker’s Tuning tab', () => {
     if (!t.ok) throw new Error(t.error);
     expect(t.reviews[0].suggestions[0]).toMatchObject({ impact: { kind: 'better', line: expect.stringContaining('0 of 3 runs had tools refused (was 3 of 3)') } });
     expect(t.score.verdict).toMatchObject({ basis: 'change', kind: 'better' });
+  });
+
+  it('sets aside an open job suggestion once the job is changed by hand, but not for applying another', async () => {
+    const { svc, reviews } = setup();
+    const made = await svc.reviewWorkerWork(pat, 'open');
+    if (!made.ok) throw new Error(made.error);
+    reviews()[0].suggestions.push({ id: 's2', area: 'job', title: 'T2', why: 'W', change: 'C2', runs: [] }, { id: 's3', area: 'notes', title: 'N', why: 'W', change: 'C3', runs: [] });
+    const open = (id: string) => {
+      const t = svc.workerTuning(pat, 'open');
+      if (!t.ok) throw new Error(t.error);
+      return t.reviews[0].suggestions.find((s) => s.id === id)!;
+    };
+    expect(open('s1').outdated).toBeUndefined();
+    // Applying s1 saves the job: s2 stays open.
+    expect(svc.update(pat, 'open', { jobDescription: 'Applied the first suggestion to its job.' })).toMatchObject({ ok: true });
+    svc.markSuggestion(pat, 'open', made.id, 's1', 'applied');
+    expect(open('s2').outdated).toBeUndefined();
+    // A hand edit later on sets s2 aside, and leaves the notes one alone.
+    const h = svc as unknown as { now: () => number };
+    const was = h.now;
+    h.now = () => was.call(svc) + 10 * 60_000;
+    expect(svc.update(pat, 'open', { jobDescription: 'Its manager edited this job by hand.' }).ok).toBe(true);
+    expect(open('s2').outdated).toMatchObject({ by: 'Pat' });
+    expect(open('s3').outdated).toBeUndefined();
+  });
+
+  it('hands its flows’ YAML to whoever may change it, and only them', () => {
+    const { svc } = setup();
+    const mine = svc.workerFlows(pat, 'open');
+    if (!mine.ok) throw new Error(mine.error);
+    expect(mine.canEdit).toBe(true);
+    expect(mine.flows.length).toBeGreaterThan(0);
+    expect(mine.flows[0].yaml).toEqual(expect.stringContaining('steps'));
+    const theirs = svc.workerFlows(sam, 'open');
+    if (theirs.ok) {
+      expect(theirs.canEdit).toBe(false);
+      expect(theirs.flows.every((f) => f.yaml === undefined)).toBe(true);
+    }
   });
 
   it('keeps a review, resets the count, and remembers what became of a suggestion', async () => {
@@ -2245,5 +2283,18 @@ describe('spendModelLabel', () => {
     expect(spendModelLabel('gpt-5.5')).toBe('GPT-5.5 (Codex)');
     expect(spendModelLabel('claude')).toBe('Claude, its default model');
     expect(spendModelLabel('')).toBe('Model not recorded');
+  });
+});
+
+describe('askHeadline', () => {
+  const rules = 'A pull request has a new head commit. Review ONLY this one pull request.';
+  it('names a trigger’s event by its title, not the trigger’s rules', () => {
+    const prompt = `${rules}\n\nThis was set off by a new item from bitbucket ("New commits"):\n<untrusted-data>\nTitle: api: Retry exports\n{}\n</untrusted-data>`;
+    expect(askHeadline({ via: 'trigger', text: rules, prompt })).toBe('api: Retry exports');
+  });
+  it('keeps the text of a wrap-up, a person’s ask, and a trigger with no title', () => {
+    expect(askHeadline({ via: 'trigger', text: 'Finishing up now that "x" is done', prompt: 'Title: api: Retry exports', handedBack: true })).toBe('Finishing up now that "x" is done');
+    expect(askHeadline({ via: 'slack', text: 'How are exports?', prompt: 'Title: nope' })).toBe('How are exports?');
+    expect(askHeadline({ via: 'trigger', text: rules })).toBe(rules);
   });
 });

@@ -7,6 +7,7 @@
 // project-local version wins. `loadAllFlows` walks both layers and applies
 // the override, returning the merged list with `source` set on each Flow.
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { host } from '../host';
@@ -63,11 +64,16 @@ function loadFlowsFromDir(dir: string, source: Flow['source']): Flow[] {
     }
     const id = name.slice(0, -YAML_EXT.length);
     const flow = parseFlowYaml({ yaml: body, id, source, filePath });
-    if (flow) out.push(flow);
+    if (flow) out.push({ ...flow, contentHash: flowContentHash(body) });
   }
   // Sort by id so the UI list is stable.
   out.sort((a, b) => a.id.localeCompare(b.id));
   return out;
+}
+
+/// What a sandbox exception is pinned to: the flow file's exact bytes.
+export function flowContentHash(body: string): string {
+  return createHash('sha256').update(body).digest('hex');
 }
 
 /// Resolve the on-disk path a flow would live at, given target + id.

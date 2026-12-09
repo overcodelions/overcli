@@ -4,6 +4,29 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Sandbox exceptions for one flow (macOS).** In Settings you can let one flow write extra folders, such as Gradle's `~/.gradle` or Maven's `~/.m2`, or switch the sandbox off for that flow. An exception lives in your settings, never in the flow file, and is pinned to the flow's content: any change to the file pauses it, and the flow runs fully sandboxed until you allow the new version. A flow a worker drafted never gets one. (#1531)
+- **Edit an org worker's flows from the desktop.** A worker's Flows page lists each flow with its steps and tools, and **Edit** opens the server's copy in the flow builder. Save goes to the server, which says what it kept. For a flow other workers run, **Also change it for…** changes it for them too; otherwise the server copies it for this worker. (#1532)
+- **A Report page for an org.** How many workers delivered how much, what it cost and cost each, how much of it was rated useful, what failed and how many pull requests their runs opened. (#1533)
+- **overgo is a title-bar tab of its own,** with a pill showing what is waiting on you from any tab. Its rail shows the org's workers even when nobody is hired on this Mac, and replaces the Local | overgo switch. (#1534)
+- **Watches can wait for an item to settle, and cool down (org server).** With settle on, a new item is acted on only once a later check lists it again. With a cooldown, an item handled in the last so many minutes waits, and every new head of one pull request counts as the same item. (#1535)
+- **A flow's steps say which model they run on** and what kind it is (fast, standard, thinking, frontier, local). (#1538)
+- **People search (org server).** A search box over the People table: name, Slack ID, role, where they sign in and the workers they've asked. (#1525)
+
+### Changed
+- **More stays read-only in the flow sandbox (macOS).** A sandboxed step can no longer write the project's `.overcli/` folder, or build-tool config in your home folder: Gradle init scripts and `gradle.properties`, Maven `settings.xml`, `.npmrc` and `.yarnrc`. A later build outside the sandbox would have run them. (#1530)
+- **Bedrock regional profiles are recorded at what they cost.** A Claude call through a regional inference profile (`us.`, `eu.`, `apac.`) bills 10% above list price; recorded cost now includes it. `global.` profiles are unchanged. (#1536)
+- **Prices for Fable 5.2, Sonnet 5.5 and Haiku 5.5** have their own entries instead of falling back to older ones. (#1537)
+- **The org front page says each thing once:** the team as a table, deliveries close together grouped, one row per suggestion, and the long view left to the Report. (#1542)
+
+### Fixed
+- **Slack: a thread reply that opens by naming someone else is left to them** (a person or a user group) rather than routed to the worker.
+- **People (org server):** below 1640px the side panels go under the table and View as / Manage stay in reach, and the inline Change box no longer opens and shuts at once.
+- **A flow change in words says what it didn't change.** Asking it to change a step's model, directly or by moving the step to a participant on another model, is kept as it was and listed under "Not changed", with where to change a model instead. (#1538)
+- **Tuning:** an open suggestion whose job or flow was changed by hand since is marked outdated and listed apart, and the view reads the version history once rather than once per suggestion. (#1539)
+- **The Day view and work reviews show what a triggered run was about** (the event's title), not the trigger's rules. (#1540)
+- **Console:** the new-task box no longer flickers under the pointer, and a thread answer has a copy button. (#1541)
+
 ## [0.28.9] - 2026-12-07
 
 ### Added

@@ -8,6 +8,7 @@ import { create } from 'zustand';
 
 import type { Flow, FlowModelRef, FlowParticipant, FlowRun, FlowStep } from '@shared/flows/schema';
 import { flowProjectPath, flowStarKey, MAX_RUN_TITLE_LENGTH } from '@shared/flows/schema';
+import { serializeFlow } from '@shared/flows/yaml';
 import type { UUID } from '@shared/types';
 import type { FlowRiskFinding } from '@shared/flows/riskScan';
 import { applyFlowModelUpgrade, type FlowModelUpgrade } from '@shared/flows/modelUpgrade';
@@ -15,7 +16,14 @@ import { friendlyModelLabel as friendlyModelLabelImported, isSupportedPremiumMod
 
 /// Pointer to the flow currently open in the editor. `'new'` is the
 /// "blank" state (no flow yet — fields render empty/defaults).
-export type EditorTarget = { kind: 'idle' } | { kind: 'new' } | { kind: 'editing'; flowId: string };
+export type EditorTarget =
+  | { kind: 'idle' }
+  | { kind: 'new' }
+  | { kind: 'editing'; flowId: string }
+  /// One of an org worker's flows, edited here and saved to its server. The
+  /// server checks it (models kept as they are, only the worker's tools)
+  /// and, for a flow other workers run, copies it unless asked for everyone.
+  | { kind: 'org'; serverId: string; workerId: string; workerName: string; flowId: string; sharedWith: string[]; othersNotYours: string[] };
 
 interface FlowsState {
   /// Whether the library has been loaded at least once.
@@ -143,6 +151,12 @@ interface FlowsActions {
   /// synthesize one keyed by backend+model.
   setStepModel(index: number, model: FlowModelRef): void;
   saveDraft(target: 'user' | 'project', projectPath?: string): Promise<{ ok: boolean; error?: string }>;
+  /// Save an org worker's flow (`editor.kind === 'org'`) to its server, for
+  /// it alone or for every worker that runs it. Closes the editor on success.
+  saveOrgDraft(everyone: boolean): Promise<{ ok: true; said: string } | { ok: false; error: string }>;
+  /// What the server said of the last org flow saved, for its page to show.
+  orgSaved: { workerId: string; flowId: string; said: string } | null;
+  clearOrgSaved(): void;
   /// Rename a flow from the library list — display name only. The id (and
   /// therefore the file on disk, the star key, and every recorded run's
   /// `flowId`) is left alone, so a rename never orphans anything. Changing
@@ -322,6 +336,7 @@ export const useFlowsStore = create<FlowsStore>((set, get) => ({
   editor: { kind: 'idle' },
   editorDraft: null,
   editorSaveError: null,
+  orgSaved: null,
   justSaved: null,
   registryEntries: [],
   registryLoaded: false,
@@ -446,6 +461,12 @@ export const useFlowsStore = create<FlowsStore>((set, get) => ({
       // id). The user can still rename it in the editor before saving.
       flow.id = uniqueFlowId(flow.id, get().flows);
       set({ editor: target, editorDraft: flow, editorSaveError: null });
+      return;
+    }
+    if (target.kind === 'org') {
+      // The server's copy, parsed by the caller: nothing local to look up.
+      if (!blank) return;
+      set({ editor: target, editorDraft: cloneFlow(blank), editorSaveError: null, orgSaved: null });
       return;
     }
     if (target.kind === 'editing') {
@@ -587,10 +608,39 @@ export const useFlowsStore = create<FlowsStore>((set, get) => ({
     });
   },
 
+  async saveOrgDraft(everyone) {
+    const { editor, editorDraft: draft } = get();
+    if (editor.kind !== 'org' || !draft) return { ok: false as const, error: 'No org flow is open.' };
+    const res = await window.overcli.invoke('org:call', {
+      serverId: editor.serverId,
+      method: 'POST',
+      path: `/api/workers/${encodeURIComponent(editor.workerId)}/how-it-works`,
+      body: { flowId: editor.flowId, yaml: serializeFlow(draft), everyone },
+    });
+    if (!res.ok) {
+      set({ editorSaveError: res.error });
+      return { ok: false as const, error: res.error };
+    }
+    const said = typeof res.data?.said === 'string' && res.data.said ? res.data.said : 'Saved.';
+    set({ editor: { kind: 'idle' }, editorDraft: null, editorSaveError: null, orgSaved: { workerId: editor.workerId, flowId: editor.flowId, said } });
+    return { ok: true as const, said };
+  },
+
+  clearOrgSaved() {
+    set({ orgSaved: null });
+  },
+
   async saveDraft(target, projectPath) {
     const draft = get().editorDraft;
     if (!draft) return { ok: false, error: 'No draft to save.' };
     const editor = get().editor;
+    // An org worker's flow belongs to its server (saveOrgDraft). Writing it
+    // here would overwrite a local flow that shares its id.
+    if (editor.kind === 'org') {
+      const error = 'This flow belongs to an overgo server. Save it there.';
+      set({ editorSaveError: error });
+      return { ok: false, error };
+    }
     // The flow as it was before this edit, when we're editing an existing
     // one. Needed below to finish an id rename: `flows:save` writes
     // `<new-id>.yaml` but knows nothing about the file the flow used to

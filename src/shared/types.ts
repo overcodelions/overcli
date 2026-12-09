@@ -1218,6 +1218,19 @@ export interface OrgServerStatus extends OrgServerEntry {
   chatTool: string;
 }
 
+/// One flow's exception to the flow write jail (`AppSettings.flowSandboxOverrides`).
+export interface FlowSandboxOverride {
+  /// The flow file's `contentHash` when the user granted this. The grant
+  /// only holds while the file is byte-for-byte what they granted it for.
+  contentHash?: string;
+  /// Run this flow's steps outside the jail altogether.
+  off?: boolean;
+  /// Folders outside the run its steps may also write while jailed, e.g.
+  /// `~/.gradle` for a build that needs its shared cache and lock files.
+  /// `~/` is expanded at run time.
+  writableDirs?: string[];
+}
+
 export interface AppSettings {
   backendPaths: Partial<Record<Backend, string>>;
   backendDefaultModels: Partial<Record<Backend, string>>;
@@ -1261,6 +1274,11 @@ export interface AppSettings {
   /// nothing else. On by default; no effect off macOS. Interactive chat is
   /// never jailed. See src/main/sandbox/seatbeltProfile.ts.
   sandboxFlowWrites: boolean;
+  /// The user's exceptions to that jail, per flow, keyed by the flow's file
+  /// path. Kept here rather than in the flow file so a repo, a worker or the
+  /// jailed step itself cannot loosen its own jail. See
+  /// shared/flows/sandboxOverrides.ts.
+  flowSandboxOverrides?: Record<string, FlowSandboxOverride>;
   /// Whether the Services tab is available at all. Off by default: most
   /// projects have nothing to run, and a tab that is always empty is clutter
   /// for everyone it does not apply to. Turning it on is the one decision

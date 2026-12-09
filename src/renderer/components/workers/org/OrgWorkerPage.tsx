@@ -15,6 +15,7 @@ import { Markdown } from '../../Markdown';
 import { ago, enc, initials, money, orgCall, STATE_DOT, STATE_LABEL, useDirectoryData, useOrgTab, type OrgProposal, type OrgWaiting, type OrgWorker } from './orgTabStore';
 import { OrgWorkerSettings, type SettingsDetail } from './OrgWorkerSettings';
 import { OrgWorkerTuning } from './OrgWorkerTuning';
+import { OrgWorkerFlows } from './OrgWorkerFlows';
 import { DesktopTaskCard } from './DesktopTaskCard';
 import { Face, ProposalCard, WaitingCard } from './OrgPane';
 
@@ -79,7 +80,7 @@ interface Detail {
   toolProblems?: string[];
 }
 
-type Tab = 'talk' | 'runs' | 'settings' | 'tuning' | 'journal';
+type Tab = 'talk' | 'runs' | 'flows' | 'settings' | 'tuning' | 'journal';
 
 const card = 'rounded-xl border border-card bg-card';
 const label = 'text-[11px] uppercase tracking-wider text-ink-faint';
@@ -160,6 +161,7 @@ export function OrgWorkerPage({ serverId, workerId, runId, initialTab }: { serve
   const tabs: Array<{ id: Tab; label: string; count?: string }> = [
     { id: 'talk', label: 'Conversation' },
     { id: 'runs', label: 'Runs', count: String(detail.history.length + detail.now.length) },
+    { id: 'flows', label: 'How it works' },
     { id: 'settings', label: 'Settings' },
     { id: 'tuning', label: 'Tuning' },
     { id: 'journal', label: 'Journal' },
@@ -211,8 +213,9 @@ export function OrgWorkerPage({ serverId, workerId, runId, initialTab }: { serve
           {tab === 'settings' && <OrgWorkerSettings server={server} detail={detail as unknown as SettingsDetail} top={headH} onChanged={() => { void load(); void refreshAll(); }} />}
           {tab === 'tuning' && <OrgWorkerTuning server={server} worker={w} job={detail.jobDescription} can={w.youManage} onOpenRun={openRun} onChanged={() => void load()} />}
           {tab === 'journal' && <JournalTab serverId={serverId} worker={w} />}
+          {tab === 'flows' && <OrgWorkerFlows server={server} worker={w} />}
         </section>
-        {tab !== 'settings' && <Sidebar worker={w} detail={detail} onOpen={openRun} onAllRuns={() => setTab('runs')} top={headH} />}
+        {tab !== 'settings' && tab !== 'flows' && <Sidebar worker={w} detail={detail} onOpen={openRun} onAllRuns={() => setTab('runs')} top={headH} />}
       </div>
     </div>
   );

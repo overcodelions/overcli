@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { claudeModelPrice, estimateCost } from './modelPricing';
+import { bedrockCostFactor, claudeModelPrice, estimateCost, isRegionalBedrockId } from './modelPricing';
 
 describe('claudeModelPrice', () => {
   it('prices older Opus ids above the current Opus line', () => {
@@ -14,7 +14,7 @@ describe('claudeModelPrice', () => {
 
   it('separates Sonnet 5 from earlier Sonnets', () => {
     expect(claudeModelPrice('claude-sonnet-5')).toEqual({ input: 2, output: 10 });
-    expect(claudeModelPrice('claude-sonnet-5-5')).toEqual({ input: 2, output: 10 });
+    expect(claudeModelPrice('claude-sonnet-5-5')).toEqual({ input: 2, output: 10, cacheRead: 0.1 });
     expect(claudeModelPrice('claude-sonnet-4-6')).toEqual({ input: 3, output: 15 });
   });
 
@@ -60,5 +60,47 @@ describe('estimateCost — per-model cache-read rates', () => {
       cacheWrite1h: 1_000_000,
     });
     expect(c.cacheWrite).toBeCloseTo(4 * 1.25 + 4 * 2);
+  });
+});
+
+describe('current list prices', () => {
+  it('prices Fable 5.2, Sonnet 5.5 cache reads and Haiku 5.5 at their own rates', () => {
+    expect(claudeModelPrice('claude-fable-5-2')).toEqual({ input: 8, output: 40, cacheRead: 0.2 });
+    expect(claudeModelPrice('claude-fable-5-1')).toEqual({ input: 10, output: 50, cacheRead: 0.25 });
+    expect(claudeModelPrice('claude-haiku-5-5')).toEqual({ input: 0.1, output: 0.5 });
+    expect(claudeModelPrice('claude-haiku-4-5')).toEqual({ input: 1, output: 5 });
+  });
+});
+
+describe('bedrockCostFactor', () => {
+  const u = (inputTokens: number, outputTokens = 0) => ({ inputTokens, outputTokens, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 });
+
+  it('tells regional profiles from global and bare ids', () => {
+    expect(isRegionalBedrockId('us.anthropic.claude-sonnet-5-5')).toBe(true);
+    expect(isRegionalBedrockId('eu.anthropic.claude-opus-5-5')).toBe(true);
+    expect(isRegionalBedrockId('apac.anthropic.claude-opus-5-5')).toBe(true);
+    expect(isRegionalBedrockId('global.anthropic.claude-opus-5-5')).toBe(false);
+    expect(isRegionalBedrockId('anthropic.claude-opus-5-5')).toBe(false);
+    expect(isRegionalBedrockId('claude-opus-5-5')).toBe(false);
+  });
+
+  it('adds the premium to usage that went through a regional profile', () => {
+    expect(bedrockCostFactor({ 'us.anthropic.claude-sonnet-5-5': u(1_000_000) })).toBeCloseTo(1.1);
+    expect(bedrockCostFactor({ 'global.anthropic.claude-sonnet-5-5': u(1_000_000) })).toBe(1);
+    expect(bedrockCostFactor({ 'claude-sonnet-5-5': u(1_000_000) })).toBe(1);
+    expect(bedrockCostFactor({})).toBe(1);
+  });
+
+  it('weighs a mixed turn by what each model cost', () => {
+    // $2 of Sonnet regional, $2 of Opus global (0.5M input at $4): half the cost is regional.
+    const f = bedrockCostFactor({
+      'us.anthropic.claude-sonnet-5-5': u(1_000_000),
+      'global.anthropic.claude-opus-5-5': u(500_000),
+    });
+    expect(f).toBeCloseTo(1.05);
+  });
+
+  it('takes a regional id with no tokens counted as all regional', () => {
+    expect(bedrockCostFactor({ 'us.anthropic.claude-opus-5-5': u(0) })).toBeCloseTo(1.1);
   });
 });

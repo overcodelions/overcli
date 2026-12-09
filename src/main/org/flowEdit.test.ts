@@ -18,6 +18,7 @@ function flow(steps: FlowStep[]): Flow {
   };
 }
 
+const sonnet = { label: 'Claude Sonnet 5.5', tier: 'fast' };
 const push = step('push', { tools: ['Read', 'Bash(git push:*)'], effect: 'external', pauseBefore: true });
 const before = flow([step('plan'), step('change'), push]);
 
@@ -25,10 +26,15 @@ describe('a flow changed by saying so', () => {
   it('reads as plain steps', () => {
     expect(stepLabel({ id: 'run_tests' })).toBe('Run tests');
     expect(stepsOf(before)).toEqual([
-      { id: 'plan', label: 'Plan', tools: ['Read', 'Edit'], checkpoint: false, external: false, onlyIfChanged: false },
-      { id: 'change', label: 'Change', tools: ['Read', 'Edit'], checkpoint: false, external: false, onlyIfChanged: false },
-      { id: 'push', label: 'Push', tools: ['Read', 'Bash(git push:*)'], checkpoint: true, external: true, onlyIfChanged: false },
+      { id: 'plan', label: 'Plan', tools: ['Read', 'Edit'], checkpoint: false, external: false, onlyIfChanged: false, model: sonnet },
+      { id: 'change', label: 'Change', tools: ['Read', 'Edit'], checkpoint: false, external: false, onlyIfChanged: false, model: sonnet },
+      { id: 'push', label: 'Push', tools: ['Read', 'Bash(git push:*)'], checkpoint: true, external: true, onlyIfChanged: false, model: sonnet },
     ]);
+  });
+
+  it('names the model each step runs on, and its kind', () => {
+    const steps = stepsOf(flow([step('plan', { participantId: undefined, model: { backend: 'claude', model: 'claude-opus-5-5' } }), step('build'), step('loose', { participantId: 'gone' })]));
+    expect(steps.map((s) => s.model)).toEqual([{ label: 'Claude Opus 5.5', tier: 'thinking' }, sonnet, undefined]);
   });
 
   it('carries the loops: where a step sends work back, and who checks it', () => {
@@ -91,6 +97,40 @@ describe('a flow changed by saying so', () => {
     expect(p.model).toBeUndefined();
     expect(p.participantId).toBe('primary');
     expect(held.flow.participants[0].model).toBe('claude-sonnet-5-5');
+  });
+
+  it('says which model swaps it put back, rather than saving less without a word', () => {
+    const after = flow([step('plan'), step('change'), { ...push, model: { backend: 'claude', model: 'claude-opus-5-5' } }]);
+    after.participants = [{ id: 'primary', name: 'Big', backend: 'claude', model: 'claude-opus-5-5', kind: 'primary' }];
+    const held = holdFlowEdit(before, after, { admin: false });
+    if (!held.ok) throw new Error(held.error);
+    expect(held.kept).toEqual(['Plan', 'Change', 'Push'].map((s) => `“${s}” stays on Claude Sonnet 5.5, not Claude Opus 5.5.`));
+    // Nothing a step does changed: there is nothing to save, and it says why.
+    expect(describeFlowEdit(before, held.flow)).toEqual([]);
+    const plain = holdFlowEdit(before, flow([step('plan'), step('change', { onlyIfChanged: true }), push]), { admin: false });
+    expect(plain.ok && plain.kept).toEqual([]);
+  });
+
+  it('keeps a step on its participant when the one asked for runs another model', () => {
+    const two = (steps: FlowStep[]): Flow => ({
+      ...flow(steps),
+      participants: [
+        { id: 'primary', name: 'Claude', backend: 'claude', model: 'claude-sonnet-5-5', kind: 'primary' },
+        { id: 'big', name: 'Big', backend: 'claude', model: 'claude-opus-5-5', kind: 'primary' },
+        { id: 'twin', name: 'Twin', backend: 'claude', model: 'claude-sonnet-5-5', kind: 'primary' },
+      ],
+    });
+    const held = holdFlowEdit(two([step('plan'), step('change')]), two([step('plan', { participantId: 'twin' }), step('change', { participantId: 'big' })]), { admin: true });
+    if (!held.ok) throw new Error(held.error);
+    // Same model: only a relabel, so it moves. Another model: it stays, and says so.
+    expect(held.flow.steps.map((s) => s.participantId)).toEqual(['twin', 'primary']);
+    expect(held.kept).toEqual(['“Change” stays on Claude Sonnet 5.5, not Claude Opus 5.5.']);
+  });
+
+  it('says when a step’s second model stays as it was', () => {
+    const checked = flow([step('plan', { rebound: { critic: { backend: 'claude', model: 'claude-sonnet-5-5' }, mode: 'review', maxIters: 2 } })]);
+    const held = holdFlowEdit(checked, flow([step('plan', { rebound: { critic: { backend: 'claude', model: 'claude-opus-5-5' }, mode: 'review', maxIters: 2 } })]), { admin: false });
+    expect(held.ok && held.kept).toEqual(['“Plan” is still checked by Claude Sonnet 5.5, not Claude Opus 5.5.']);
   });
 
   it('drops a wider permission mode', () => {
