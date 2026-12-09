@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.28.10] - 2026-12-08
+
 ### Added
 - **Sandbox exceptions for one flow (macOS).** In Settings you can let one flow write extra folders, such as Gradle's `~/.gradle` or Maven's `~/.m2`, or switch the sandbox off for that flow. An exception lives in your settings, never in the flow file, and is pinned to the flow's content: any change to the file pauses it, and the flow runs fully sandboxed until you allow the new version. A flow a worker drafted never gets one. (#1531)
 - **Edit an org worker's flows from the desktop.** A worker's Flows page lists each flow with its steps and tools, and **Edit** opens the server's copy in the flow builder. Save goes to the server, which says what it kept. For a flow other workers run, **Also change it for…** changes it for them too; otherwise the server copies it for this worker. (#1532)
@@ -18,6 +20,7 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 - **Bedrock regional profiles are recorded at what they cost.** A Claude call through a regional inference profile (`us.`, `eu.`, `apac.`) bills 10% above list price; recorded cost now includes it. `global.` profiles are unchanged. (#1536)
 - **Prices for Fable 5.2, Sonnet 5.5 and Haiku 5.5** have their own entries instead of falling back to older ones. (#1537)
 - **The org front page says each thing once:** the team as a table, deliveries close together grouped, one row per suggestion, and the long view left to the Report. (#1542)
+- **A watch asks one question about repeat pushes (org server):** "When a pull request gets more pushes": act on each, wait until they stop, or at most so often. It's up front only when the items are pull-request pushes, and says how it waits: it can't see pushes stop, so it waits for a check that finds nothing newer. (#1544)
 
 ### Fixed
 - **Slack: a thread reply that opens by naming someone else is left to them** (a person or a user group) rather than routed to the worker.
@@ -1801,7 +1804,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.9...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.10...HEAD
+[0.28.10]: https://github.com/overcodelions/overcli/compare/v0.28.9...v0.28.10
 [0.28.9]: https://github.com/overcodelions/overcli/compare/v0.28.8...v0.28.9
 [0.28.8]: https://github.com/overcodelions/overcli/compare/v0.28.7...v0.28.8
 [0.28.7]: https://github.com/overcodelions/overcli/compare/v0.28.6...v0.28.7
