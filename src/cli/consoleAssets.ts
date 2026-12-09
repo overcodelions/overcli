@@ -18788,15 +18788,50 @@ export const CONSOLE_JS = String.raw`
     var onlyTracked = h('input', { type: 'checkbox' });
     var trackList = h('input', { type: 'text', placeholder: 'ACME-412, ACME-415 (add more later from Slack)', 'aria-label': 'Items to track' });
     var plain = h('input', { type: 'checkbox', checked: true });
-    // New items: wait for a later check to list one again before it sets off.
-    var settle = h('input', { type: 'checkbox' });
-    var settleBox = h('label', { class: 'toggle' }, settle, h('span', null, h('b', { text: 'Wait until it stops changing' }),
-      h('span', { class: 'faint', style: 'display:block;font-size:12.5px', text: 'It sets off only when the next check still lists the item. For pull requests told apart by their head commit, several pushes in a row are one event, at the last push. Each one waits a check longer.' })));
-    // New items: the same one (a pull request, whatever its head) at most so often.
-    var cooldown = h('select', { 'aria-label': 'The same item at most' }, [[0, 'every time it changes'], [30, 'once per 30 min'], [60, 'once an hour'], [120, 'once per 2 hours'], [240, 'once per 4 hours'], [480, 'once per 8 hours'], [1440, 'once a day']].map(function (c) { return h('option', { value: String(c[0]), text: c[1] }); }));
-    var cooldownBox = h('div', { class: 'stack', style: 'gap:4px' },
-      h('label', { class: 'field', style: 'max-width:260px' }, 'The same item, at most', cooldown),
-      h('span', { class: 'faint', style: 'font-size:12.5px', text: 'For pull requests told apart by their head commit: one handled less than this ago waits, and then only its newest push sets it off. Stops a review loop with workers that keep pushing fixes.' }));
+    // More pushes to one pull request: act on each, wait until they stop
+    // (settle), or at most so often (a cooldown that settles too, so the
+    // last push of a burst is the one acted on). One question, one choice.
+    // Only items told apart by their head (42@9f3c…) ever get more pushes,
+    // so it's up front for those and under Advanced for everything else.
+    var pushes = h('select', { 'aria-label': 'When a pull request gets more pushes' }, [['each', 'act on each push'], ['settle', 'wait until the pushes stop'], ['30', 'at most once every 30 min'], ['60', 'at most once an hour'], ['240', 'at most once every 4 hours'], ['1440', 'at most once a day']].map(function (c) { return h('option', { value: c[0], text: c[1] }); }));
+    // As loaded: a re-save that leaves the choice alone keeps it exactly,
+    // a cooldown without settle included.
+    var pushesLoaded = null;
+    var pushesOf = function () {
+      if (pushesLoaded && pushes.value === pushesLoaded.value) return pushesLoaded.watch;
+      if (pushes.value === 'each') return {};
+      if (pushes.value === 'settle') return { settle: true };
+      return { settle: true, cooldownMinutes: Number(pushes.value) };
+    };
+    // What the choice does, in terms of the checks it actually makes: it
+    // can't see pushes stop, only that a check found nothing newer.
+    var pushesSay = h('span', { class: 'faint', style: 'font-size:12.5px' });
+    var span = function (m) { return m === 60 ? 'an hour' : m === 1440 ? 'a day' : m % 60 === 0 ? (m / 60) + ' hours' : m + ' min'; };
+    var sayPushes = function () {
+      var n = Number(every.value) || 15;
+      pushesSay.textContent = pushes.value === 'each'
+        ? 'Each push is acted on at the next check, even while more are coming. Two workers fixing each other’s pull requests can keep setting each other off.'
+        : pushes.value === 'settle'
+        ? 'It can’t see the pushes stop, so it waits for a quiet check: a push is acted on once the next check, ' + n + ' min later, finds nothing newer. Several pushes in a row are acted on once, at the last. Each push waits ' + n + '–' + (2 * n) + ' min.'
+        : 'After it acts on a pull request, newer pushes to it wait ' + span(Number(pushes.value)) + '. Then only the latest is acted on, once a check finds nothing newer than it. Stops two workers looping on each other’s fixes.';
+    };
+    var pushesBox = h('div', { class: 'stack', style: 'gap:4px' },
+      h('label', { class: 'field', style: 'max-width:280px' }, 'When a pull request gets more pushes', pushes),
+      pushesSay);
+    var pushesUpFront = h('div');
+    var pushesAdvanced = h('div', { style: 'margin-top:10px' });
+    // The ids the last try or draft listed.
+    var lastIds = [];
+    // An id with a head after its last @; one with a dot after it is an address.
+    var versioned = function (id) { var s = String(id), at = s.lastIndexOf('@'); return at > 0 && s.slice(at + 1).indexOf('.') < 0; };
+    var syncPushes = function () {
+      var up = pushes.value !== 'each' || lastIds.some(versioned) || /join\(\s*'@'/.test(args.value);
+      var host = up ? pushesUpFront : pushesAdvanced;
+      if (pushesBox.parentNode !== host) host.appendChild(pushesBox);
+      sayPushes();
+      // A change watch acts on a field changing, never on a new push.
+      pushesUpFront.hidden = pushesAdvanced.hidden = fireOn.value === 'change';
+    };
     // Once, or once per repo: one trigger for open pull requests everywhere.
     var reposOn = h('select', { 'aria-label': 'Ask it' }, h('option', { value: 'one', text: 'once' }), h('option', { value: 'connected', text: 'once per connected repo' }), h('option', { value: 'list', text: 'once per repo in a list' }));
     var repoList = h('input', { type: 'text', placeholder: 'web, mobile, acme/api', 'aria-label': 'Which repos' });
@@ -18820,8 +18855,7 @@ export const CONSOLE_JS = String.raw`
       h('label', { class: 'toggle' }, plain, h('span', null, h('b', { text: 'Just tell me what changed' }), h('span', { class: 'faint', style: 'display:block;font-size:12.5px', text: '“ACME-412 moved from In review to Done”, with a link. No worker turn, so nothing to pay while it’s quiet. Off: the worker gets each change to act on.' }))));
     var syncFire = function () {
       changeBox.hidden = fireOn.value !== 'change';
-      settleBox.hidden = fireOn.value === 'change';
-      cooldownBox.hidden = fireOn.value === 'change';
+      syncPushes();
       // A draft finds new items; a change watch's search needs {{ids}} too.
       draftBox.hidden = fireOn.value === 'change';
       trackList.closest('label').hidden = !onlyTracked.checked;
@@ -18839,6 +18873,7 @@ export const CONSOLE_JS = String.raw`
         restore(); testOut.textContent = '';
         if (x.ok === false) { testOut.appendChild(msg(x)); return; }
         append(testOut, seenNow(x.items));
+        lastIds = x.items.map(function (i) { return i.id; }); syncPushes();
         if (x.note) testOut.appendChild(h('p', { class: 'faint', style: 'margin-top:6px', text: x.note }));
       });
     };
@@ -18860,6 +18895,7 @@ export const CONSOLE_JS = String.raw`
       server.value = d.server; wantCall = d.tool; server.onchange();
       if (!name.value.trim() && d.name) name.value = d.name;
       testOut.textContent = ''; draftOut.textContent = '';
+      lastIds = (d.items || []).map(function (i) { return i.id; }); syncPushes();
       append(draftOut, [d.means ? h('p', { text: d.means }) : null, h('p', { class: 'faint', text: 'Filled in below. Check it, then save.' })].concat(seenNow(d.items)).concat(
         d.listed ? [] : [h('p', { class: 'msg need', text: 'This answers in one block rather than a list, so it can’t tell new items apart: it would set off whenever anything in the answer changes.' })]));
     };
@@ -19025,11 +19061,14 @@ export const CONSOLE_JS = String.raw`
       h('div', { class: 'row', style: 'align-items:flex-end;gap:12px' }, h('label', { class: 'field', style: 'width:200px' }, 'How often to check', every), h('label', { class: 'field', style: 'width:200px' }, 'Set off by', fireOn), test),
       h('p', { class: 'hint', text: 'It works going forward: what the search finds when it starts is skipped, and each item that shows up after sets it off.' }),
       changeBox,
-      settleBox,
-      cooldownBox,
+      pushesUpFront,
       testOut,
-      h('details', null, h('summary', { text: 'Advanced: raw arguments, and telling items apart' }), argsAdvanced, h('div', { class: 'grid2', style: 'margin-top:10px' }, h('label', { class: 'field' }, 'Where the list is', itemsPath), h('label', { class: 'field' }, 'What identifies an item', idPath))));
+      h('details', null, h('summary', { text: 'Advanced: raw arguments, telling items apart, repeat pushes' }), argsAdvanced, h('div', { class: 'grid2', style: 'margin-top:10px' }, h('label', { class: 'field' }, 'Where the list is', itemsPath), h('label', { class: 'field' }, 'What identifies an item', idPath)), pushesAdvanced));
     syncQuery();
+    // A sample, a draft or hand-typed arguments can each make its items
+    // pushes: look again after anything in the watch changes.
+    ['input', 'change', 'click'].forEach(function (e) { parts.watch.addEventListener(e, syncPushes); });
+    syncPushes();
     // Webhook
     var hookId = h('input', { type: 'text', placeholder: 'optional, e.g. issue.key', 'aria-label': 'What identifies an event' });
     parts.webhook = h('div', { class: 'stack' }, h('p', { class: 'muted', text: 'You get a secret address when you save. Paste it into Jira automation, a GitHub webhook, your CRM or Zapier. Each post is one event; repeats of the same event are handled once.' }),
@@ -19164,10 +19203,10 @@ export const CONSOLE_JS = String.raw`
         fireOn.value = src.watch.changes ? 'change' : 'new';
         field.value = src.watch.changes || '';
         onlyTracked.checked = !!src.watch.tracked;
-        settle.checked = !!src.watch.settle;
         var cd = Number(src.watch.cooldownMinutes) || 0;
-        if (![].some.call(cooldown.options, function (o) { return Number(o.value) === cd; })) cooldown.appendChild(h('option', { value: String(cd), text: 'once per ' + cd + ' min' }));
-        cooldown.value = String(cd);
+        if (cd && ![].some.call(pushes.options, function (o) { return o.value === String(cd); })) pushes.appendChild(h('option', { value: String(cd), text: 'at most once every ' + cd + ' min' }));
+        pushes.value = cd ? String(cd) : src.watch.settle ? 'settle' : 'each';
+        pushesLoaded = { value: pushes.value, watch: Object.assign({}, src.watch.settle ? { settle: true } : {}, cd ? { cooldownMinutes: cd } : {}) };
         trackList.value = (src.watch.tracked || []).join(', ');
         plain.checked = !!src.notifyOnly;
         reposOn.value = src.watch.repos === 'connected' ? 'connected' : Array.isArray(src.watch.repos) ? 'list' : 'one';
@@ -19217,8 +19256,7 @@ export const CONSOLE_JS = String.raw`
         watch: Object.assign({ server: server.value, tool: call.value, args: a, everyMinutes: Number(every.value), itemsPath: itemsPath.value.trim(), idPath: idPath.value.trim() },
           changes ? { changes: field.value.trim() } : {},
           changes && onlyTracked.checked ? { tracked: trackList.value.split(/[\s,]+/).map(function (x) { return x.trim(); }).filter(Boolean) } : {},
-          !changes && settle.checked ? { settle: true } : {},
-          !changes && Number(cooldown.value) > 0 ? { cooldownMinutes: Number(cooldown.value) } : {},
+          !changes ? pushesOf() : {},
           reposOf() ? { repos: reposOf() } : {}),
         slack: { channel: channel.value.trim(), on: on.value, reaction: emoji.value.trim(), contains: contains.value.trim() },
         webhook: { idPath: hookId.value.trim() } };
