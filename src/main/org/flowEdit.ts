@@ -6,7 +6,8 @@
 // step still asking, and only an admin takes a checkpoint out. Nothing here
 // saves.
 
-import type { Flow, FlowModelRef, FlowStep } from '../../shared/flows/schema';
+import { resolveStepModel, type Flow, type FlowModelRef, type FlowStep } from '../../shared/flows/schema';
+import { friendlyModelLabel, modelTier, type ModelSpeed } from '../../shared/modelCatalog';
 import { SERVER_TOOL } from '../../shared/org/roleTools';
 import { resolveStepEffect } from '../flows/stepEffect';
 
@@ -29,6 +30,10 @@ export interface FlowStepView {
   /// A second model checks this step. `rounds` only for back-and-forth:
   /// a plain review's round count is fixed by the runner.
   critic?: { rounds?: number };
+  /// The model it runs on as written ("Claude Opus 5.5") and its kind: fast,
+  /// standard, thinking, frontier, or local (on the machine). Absent when
+  /// the step names none.
+  model?: { label: string; tier: ModelSpeed | 'local' };
 }
 
 /// "run_tests" → "Run tests".
@@ -37,8 +42,11 @@ export function stepLabel(s: Pick<FlowStep, 'id'>): string {
   return t ? t[0].toUpperCase() + t.slice(1) : s.id;
 }
 
-export function stepsOf(flow: Pick<Flow, 'steps'>): FlowStepView[] {
-  return flow.steps.map((s, i) => ({
+export function stepsOf(flow: Pick<Flow, 'steps'> & Partial<Pick<Flow, 'participants'>>): FlowStepView[] {
+  return flow.steps.map((s, i) => {
+    // Only participants are read from the flow.
+    const m = resolveStepModel(flow as Flow, s);
+    return {
     id: s.id,
     label: stepLabel(s),
     tools: [...(s.tools ?? [])],
@@ -48,10 +56,18 @@ export function stepsOf(flow: Pick<Flow, 'steps'>): FlowStepView[] {
     onlyIfChanged: s.onlyIfChanged === true,
     ...(s.onFail?.action === 'goto' ? { onFail: { to: s.onFail.target, label: stepLabel({ id: s.onFail.target }), times: s.onFail.maxRetries } } : {}),
     ...(s.rebound ? { critic: s.rebound.mode === 'collab' ? { rounds: s.rebound.maxIters } : {} } : {}),
-  }));
+    ...(m.model ? { model: { label: friendlyModelLabel(m.backend, m.model), tier: modelTier(m.model) } } : {}),
+    };
+  });
 }
 
-type Held = { ok: true; flow: Flow } | { ok: false; error: string };
+/// `kept`: what it asked for and was put back, in words, so whoever asked
+/// hears it instead of the save quietly doing less: models, for now.
+type Held = { ok: true; flow: Flow; kept: string[] } | { ok: false; error: string };
+
+/// A flow change keeps every model as it was: what a step costs and how
+/// well it thinks is the manager's call on Models, not a sentence's.
+export const MODELS_KEPT = 'A flow change keeps the models as they are: change a step’s model on the worker’s Models section.';
 
 const sameModel = (a: FlowModelRef, b: FlowModelRef) => a.backend === b.backend && a.model === b.model;
 
@@ -105,11 +121,18 @@ export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; 
       return { ok: false, error: `That needs ${extra.join(', ')}, which none of its steps can use now.` };
     }
     const { model: _model, rebound, ...rest } = s;
+    // Moving a step it already had to another participant on a different
+    // model is a model change by another name: it stays where it was, and
+    // modelsKept says so. One on the same model is only a relabel.
+    const wanted = participants.has(s.participantId) ? s.participantId : (old?.participantId ?? primary ?? s.participantId);
+    const from = old ? before.participants.find((p) => p.id === old.participantId) : undefined;
+    const to = before.participants.find((p) => p.id === wanted);
+    const movesModel = !!old && wanted !== old.participantId && !!from && !!to && !sameModel(from, to);
     const step: FlowStep = {
       ...rest,
       ...(readOnly ? { tools: list } : {}),
       ...(old?.model ? { model: old.model } : {}),
-      participantId: participants.has(s.participantId) ? s.participantId : (old?.participantId ?? primary ?? s.participantId),
+      participantId: movesModel ? old.participantId : wanted,
     };
     if (old?.rebound) step.rebound = rebound ? { ...rebound, critic: old.rebound.critic } : old.rebound;
     else if (rebound && critics.some((c) => sameModel(c, rebound.critic))) step.rebound = rebound;
@@ -126,9 +149,7 @@ export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; 
     if (old && resolveStepEffect(old) === 'external') step.effect = 'external';
     steps.push(step);
   }
-  return {
-    ok: true,
-    flow: {
+  const flow: Flow = {
       ...after,
       id: before.id,
       name: after.name?.trim() || before.name,
@@ -139,8 +160,26 @@ export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; 
       ...(before.archived ? { archived: true } : {}),
       source: before.source,
       filePath: before.filePath,
-    },
   };
+  return { ok: true, flow, kept: modelsKept(after, flow) };
+}
+
+/// Each step whose model the change asked to move and that stays put, or
+/// whose second model (its critic) does, in words.
+function modelsKept(asked: Flow, held: Flow): string[] {
+  const out: string[] = [];
+  const name = (m: FlowModelRef) => friendlyModelLabel(m.backend, m.model);
+  const heldById = new Map(held.steps.map((s) => [s.id, s]));
+  for (const s of asked.steps) {
+    const h = heldById.get(s.id);
+    if (!h) continue;
+    // A participant it named that the flow doesn't have reads as no model.
+    const want = s.model ?? asked.participants?.find((p) => p.id === s.participantId);
+    const have = resolveStepModel(held, h);
+    if (want?.model && have.model && !sameModel(want, have)) out.push(`“${stepLabel(s)}” stays on ${name(have)}, not ${name(want)}.`);
+    if (s.rebound?.critic.model && h.rebound && !sameModel(s.rebound.critic, h.rebound.critic)) out.push(`“${stepLabel(s)}” is still checked by ${name(h.rebound.critic)}, not ${name(s.rebound.critic)}.`);
+  }
+  return out;
 }
 
 /// What changed, in words, for the person to read before saving. Empty:

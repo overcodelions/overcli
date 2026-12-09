@@ -85,7 +85,7 @@ describe('OrgPane', () => {
     act(() => root.render(<OrgPane />));
     await settle();
     await settle();
-    const useful = [...host.querySelectorAll('button')].find((x) => x.textContent === 'Useful')!;
+    const useful = host.querySelector('button[aria-label="Useful"]') as HTMLButtonElement;
     await act(async () => useful.click());
     await settle();
     expect(invoke).toHaveBeenCalledWith('org:call', { serverId: 'primary', method: 'POST', path: '/api/rate', body: { entryId: 'e-1', useful: true } });

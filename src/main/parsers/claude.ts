@@ -15,6 +15,7 @@
 import { StreamEvent, StreamEventKind, ToolUseBlock } from '../../shared/types';
 import { randomUUID } from 'node:crypto';
 import { toolInputFilePath } from '../../shared/claudeArtifacts';
+import { bedrockCostFactor } from '../../shared/modelPricing';
 
 type StreamBlock =
   | { type: 'text'; text: string }
@@ -448,7 +449,8 @@ function parseClaudeLineInto(
             subtype: json.subtype ?? '',
             isError: !!json.is_error,
             durationMs: json.duration_ms ?? 0,
-            totalCostUSD: json.total_cost_usd ?? 0,
+            // The CLI prices at list; Bedrock bills regional profiles above it.
+            totalCostUSD: (json.total_cost_usd ?? 0) * bedrockCostFactor(modelUsage),
             modelUsage,
           },
         },

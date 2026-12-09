@@ -7,6 +7,7 @@ import {
   buildSeatbeltProfile,
   canonicalRoots,
   claudeTranscriptSlugs,
+  HOME_BUILD_CONFIG,
   SANDBOX_EXEC,
   sandboxedCommand,
   sandboxRootsFor,
@@ -162,17 +163,26 @@ describe('sandboxRootsFor', () => {
       path.join(memberCommon, 'config'),
       path.join(wt, '.mcp.json'),
       path.join(wt, '.claude'),
+      path.join(wt, '.overcli'),
       path.join(member, '.mcp.json'),
       path.join(member, '.claude'),
+      path.join(member, '.overcli'),
+      ...HOME_BUILD_CONFIG.map((rel) => path.join(home, rel)),
     ]);
   });
 
   it('works outside a git repo (no common dir, nothing re-denied)', () => {
     const wt = mk('plain');
-    const roots = sandboxRootsFor({ backend: 'claude', cwd: wt, home: mk('h2'), gitCommonDirFor: () => null });
+    const home = mk('h2');
+    const roots = sandboxRootsFor({ backend: 'claude', cwd: wt, home, gitCommonDirFor: () => null });
     expect(roots.writable[0]).toBe(wt);
-    // Only the project's tool definitions and Claude config stay off-limits.
-    expect(roots.denied).toEqual([path.join(wt, '.mcp.json'), path.join(wt, '.claude')]);
+    // Only the project's tool definitions, Claude config and build-tool config stay off-limits.
+    expect(roots.denied).toEqual([
+      path.join(wt, '.mcp.json'),
+      path.join(wt, '.claude'),
+      path.join(wt, '.overcli'),
+      ...HOME_BUILD_CONFIG.map((rel) => path.join(home, rel)),
+    ]);
   });
 });
 

@@ -21,6 +21,8 @@ describe('orgTabAllowed', () => {
       ['POST', '/api/workers/w-1/reviews/rv-1/suggestions/s-1/undo'],
       ['GET', '/api/workers/w-1/tuning/try/o-1?before=r-1'],
       ['POST', '/api/workers/w-1/suggest-job'],
+      ['GET', '/api/report?days=30'],
+      ['GET', '/api/report?days=month'],
     ]) expect(orgTabAllowed(m, p), `${m} ${p}`).toBe(true);
   });
 

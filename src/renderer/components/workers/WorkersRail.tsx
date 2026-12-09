@@ -153,6 +153,9 @@ export function WorkersRail({
     });
   // Nobody hired, as opposed to nobody matching a search.
   const noCrew = previewEmpty || Object.keys(workers).length === 0;
+  useEffect(() => {
+    void useOrgTab.getState().refresh();
+  }, []);
   // Team tasks and process items waiting on you are Today's too. Processes
   // are as fresh as Today's last look at them.
   const teamTasks = useTeamsStore((s) => s.tasks);
@@ -311,6 +314,10 @@ export function WorkersRail({
     useStore.getState().setDetailMode("workers");
   };
 
+  // The Org tab: the org servers' workers take the rail's place, whether or
+  // not anyone is hired on this Mac.
+  if (onWorkers && view === "orgServers") return <OrgRail expanded={expanded} toggle={toggle} />;
+
   if (noCrew) {
     return (
       <nav
@@ -330,9 +337,6 @@ export function WorkersRail({
     );
   }
 
-  // The Org tab: the org servers' workers take the rail's place.
-  if (onWorkers && view === "orgServers") return <OrgRail expanded={expanded} toggle={toggle} />;
-
   return (
     <nav
       aria-label="Workers"
@@ -340,7 +344,6 @@ export function WorkersRail({
       className="flex h-full flex-col border-r border-card bg-surface-muted py-2"
     >
       <div className="flex flex-col gap-0.5 px-2">
-        <LocalOrgSwitch expanded={expanded} />
         {orchestratorButton && (
           <>
             <div data-orchestrator-button>{orchestratorButton}</div>
@@ -1113,38 +1116,10 @@ function RailFooter({ expanded, onToggleExpanded }: { expanded: boolean; onToggl
   );
 }
 
-/// Local | Org at the top of the rail, once this app is signed in to an org
-/// server: this Mac's workers, or the org's. Nothing shows without one.
-function LocalOrgSwitch({ expanded }: { expanded: boolean }) {
-  const view = useWorkersStore((s) => s.view);
-  const showToday = useWorkersStore((s) => s.showToday);
-  const showOrgServers = useWorkersStore((s) => s.showOrgServers);
-  const waiting = useOrgTab((s) => Object.values(s.waiting).reduce((n, list) => n + list.length, 0));
-  const org = view === "orgServers";
-  const seg = (on: boolean, label: string, short: string, onClick: () => void, badge = 0) => (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={on}
-      title={label === "overgo" ? "overgo: your org’s workers, on its servers" : "This Mac's workers"}
-      className={"relative flex-1 rounded px-1 py-0.5 text-[11px] " + (on ? "bg-surface text-ink shadow-sm" : "text-ink-muted hover:text-ink")}
-    >
-      {expanded ? label : short}
-      {badge > 0 && <span className="absolute -right-1 -top-1 min-w-[14px] rounded-full bg-amber-400 px-[3px] text-center text-[9px] font-bold leading-[14px] text-black">{badge}</span>}
-    </button>
-  );
-  return (
-    <div className={"mb-1 flex gap-0.5 rounded-md bg-card p-0.5 " + (expanded ? "" : "flex-col")} role="group" aria-label="Which workers">
-      {seg(!org, "Local", "Me", showToday)}
-      {seg(org, "overgo", "go", showOrgServers, org ? 0 : waiting)}
-    </div>
-  );
-}
-
 /// The rail in the Org tab: each org server's workers, the ones that need you
 /// first. A face opens the worker's page; the heading opens the front page.
 function OrgRail({ expanded, toggle }: { expanded: boolean; toggle: React.ReactNode }) {
-  const { servers, workers, selected, select, waiting } = useOrgTab();
+  const { servers, workers, selected, select, waiting, page, showReport } = useOrgTab();
   const many = servers.length > 1;
   const proposals = useOrgTab((s) => s.proposals);
   const desktop = useOrgTab((s) => s.desktop);
@@ -1152,16 +1127,21 @@ function OrgRail({ expanded, toggle }: { expanded: boolean; toggle: React.ReactN
   return (
     <nav aria-label="Org workers" className="flex h-full flex-col border-r border-card bg-surface-muted py-2">
       <div className="flex flex-col gap-0.5 px-2">
-        <LocalOrgSwitch expanded={expanded} />
-        <RailButton
-          label="overgo"
-          detail={total > 0 ? `${total} need${total === 1 ? "s" : ""} you` : undefined}
-          title="Everything waiting on you, and every org worker"
+        <OrgRailHeader
+          name={servers.length === 1 ? servers[0].me?.org || servers[0].name || "overgo" : `${servers.length} orgs`}
+          workerCount={Object.values(workers).reduce((n, list) => n + list.length, 0)}
+          needs={total}
           expanded={expanded}
-          active={!selected}
+          active={!selected && page === "home"}
           onClick={() => select(null)}
-          icon={<OrgIcon />}
-          badge={total > 0 ? <span className="absolute -right-1 -top-1 min-w-[14px] rounded-full bg-amber-400 px-[3px] text-center text-[9px] font-bold leading-[14px] text-black">{total}</span> : null}
+        />
+        <RailButton
+          label="Report"
+          title="Was the crew worth it: what they delivered, what it cost, worker by worker"
+          expanded={expanded}
+          active={!selected && page === "report"}
+          onClick={showReport}
+          icon={<ReportIcon />}
         />
       </div>
       <div className="mt-2 min-h-0 flex-1 overflow-y-auto px-2">
@@ -1171,6 +1151,52 @@ function OrgRail({ expanded, toggle }: { expanded: boolean; toggle: React.ReactN
       </div>
       <div className="px-2">{toggle}</div>
     </nav>
+  );
+}
+
+/// The top of the overgo rail: the org it shows, and the way home to
+/// everything waiting on you there. It replaced a Local | overgo switch now
+/// that overgo is a title-bar tab of its own.
+function OrgRailHeader({
+  name,
+  workerCount,
+  needs,
+  expanded,
+  active,
+  onClick,
+}: {
+  name: string;
+  workerCount: number;
+  needs: number;
+  expanded: boolean;
+  active: boolean;
+  onClick: () => void;
+}) {
+  const detail = needs > 0 ? `${needs} need${needs === 1 ? "s" : ""} you` : `overgo · ${workerCount} worker${workerCount === 1 ? "" : "s"}`;
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-pressed={active}
+      title={`${name}: everything waiting on you, and every org worker`}
+      className={
+        "relative mb-1 flex items-center gap-2 rounded-lg border p-1.5 text-left " +
+        (active ? "border-card-strong bg-surface text-ink shadow-sm" : "border-card bg-card text-ink hover:border-card-strong")
+      }
+    >
+      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-violet-500/20 text-[11px] font-bold text-violet-700 dark:text-violet-200">
+        {name.charAt(0).toUpperCase()}
+      </span>
+      {expanded && (
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-xs font-semibold">{name}</span>
+          <span className={"truncate text-[10px] " + (needs > 0 ? "text-amber-600 dark:text-amber-300" : "text-ink-muted")}>{detail}</span>
+        </span>
+      )}
+      {needs > 0 && !expanded && (
+        <span className="absolute -right-1 -top-1 min-w-[14px] rounded-full bg-amber-400 px-[3px] text-center text-[9px] font-bold leading-[14px] text-black">{needs}</span>
+      )}
+    </button>
   );
 }
 

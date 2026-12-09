@@ -10,6 +10,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../../../store';
 import { OrgWorkerPage } from './OrgWorkerPage';
 import { OrgHome } from './OrgHome';
+import { OrgReport } from './OrgReport';
 import { DesktopTaskCard } from './DesktopTaskCard';
 import type { OrgServerStatus } from '@shared/types';
 import { ago, enc, initials, money, orgCall, STATE_DOT, STATE_LABEL, useOrgTab, usePicture, type OrgProposal, type OrgWaiting, type OrgWorker } from './orgTabStore';
@@ -34,7 +35,9 @@ export function useOrgTabRefresh(): void {
 export function OrgPane() {
   useOrgTabRefresh();
   const selected = useOrgTab((s) => s.selected);
+  const page = useOrgTab((s) => s.page);
   if (selected) return <OrgWorkerPage key={`${selected.serverId}/${selected.workerId}/${selected.tab ?? ''}`} serverId={selected.serverId} workerId={selected.workerId} runId={selected.runId} initialTab={selected.tab} />;
+  if (page === 'report') return <OrgReport />;
   return <OrgHome />;
 }
 

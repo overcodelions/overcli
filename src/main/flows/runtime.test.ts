@@ -3,7 +3,7 @@
 // orchestration is exercised manually by running a flow end-to-end.
 
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -58,6 +58,7 @@ vi.mock('./storage', () => ({
       ],
       source: 'user',
       filePath: '/tmp/diff-flow.yaml',
+      contentHash: 'diff-flow-v1',
     },
     // Two participants, two steps, on a backend that is NOT ollama. The cost
     // ceiling's accrual is keyed per CONVERSATION, and a run opens one
@@ -2095,7 +2096,7 @@ describe('FlowRuntimeImpl — per-run cost ceiling', () => {
 /// flag runs its step with full write access while every runner test passes.
 describe('FlowRuntimeImpl — sandboxed flow sends', () => {
   async function firstStepSend(settings: Record<string, unknown>) {
-    const send = vi.fn((_req: { sandboxFsWrites?: boolean }) => ({ ok: true as const }));
+    const send = vi.fn((_req: { sandboxFsWrites?: boolean; allowedDirs?: string[] }) => ({ ok: true as const }));
     const runtime = new FlowRuntimeImpl(
       { send, prewarm: () => {}, dropIfPrewarmed: () => {} } as never,
       () => {},
@@ -2123,6 +2124,21 @@ describe('FlowRuntimeImpl — sandboxed flow sends', () => {
     expect((await firstStepSend({ sandboxFlowWrites: false })).sandboxFsWrites).toBe(false);
   });
 
+  it('runs the step unjailed when the user switched the jail off for this flow', async () => {
+    const overrides = { '/tmp/diff-flow.yaml': { off: true, contentHash: 'diff-flow-v1' } };
+    expect((await firstStepSend({ flowSandboxOverrides: overrides })).sandboxFsWrites).toBe(false);
+    // Granted for other content: the file changed since, so the jail is back.
+    expect((await firstStepSend({ flowSandboxOverrides: { '/tmp/diff-flow.yaml': { off: true, contentHash: 'older' } } })).sandboxFsWrites).toBe(true);
+    expect((await firstStepSend({ flowSandboxOverrides: { '/tmp/other.yaml': { off: true } } })).sandboxFsWrites).toBe(true);
+  });
+
+  it("adds the user's extra folders for this flow to the step's writable folders, ~ expanded", async () => {
+    const overrides = { '/tmp/diff-flow.yaml': { writableDirs: ['~/.gradle', '/opt/build-logs'], contentHash: 'diff-flow-v1' } };
+    const req = await firstStepSend({ flowSandboxOverrides: overrides });
+    expect(req.sandboxFsWrites).toBe(true);
+    expect(req.allowedDirs).toEqual(expect.arrayContaining([join(homedir(), '.gradle'), '/opt/build-logs']));
+  });
+
   // The behavioural tests above reach one send site. The others (watch
   // turns, the missing-output re-ask, finalize, the next-step prewarm) sit
   // behind states that are costly to stage, so pin them structurally: every
@@ -2141,8 +2157,10 @@ describe('FlowRuntimeImpl — sandboxed flow sends', () => {
       }
       const argsText = source.slice(call.index!, end);
       const line = source.slice(0, call.index!).split('\n').length;
-      expect(argsText, `runtime.ts:${line} runner.${call[1]}`).toContain(
-        'sandboxFsWrites: this.sandboxFlowWrites()',
+      // Steps carry the run's own decision (the flow may opt out); a watch
+      // turn gets it handed in by its caller, which is pinned the same way.
+      expect(argsText, `runtime.ts:${line} runner.${call[1]}`).toMatch(
+        /sandboxFsWrites: (this\.sandboxFlowWrites\(run\)|args\.sandboxed)/,
       );
     }
   });

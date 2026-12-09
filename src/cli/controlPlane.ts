@@ -564,6 +564,8 @@ function triggerInput(raw: unknown): Parameters<OrgService['createTrigger']>[2] 
             ...(text(w.itemsPath, 120) ? { itemsPath: text(w.itemsPath, 120) } : {}),
             ...(text(w.idPath, 120) ? { idPath: text(w.idPath, 120) } : {}),
             ...(text(w.changes, 120) ? { changes: text(w.changes, 120) } : {}),
+            ...(w.settle === true ? { settle: true } : {}),
+            ...(Number(w.cooldownMinutes) > 0 ? { cooldownMinutes: Math.min(10_080, Math.round(Number(w.cooldownMinutes))) } : {}),
             ...(w.repos === 'connected'
               ? { repos: 'connected' as const }
               : Array.isArray(w.repos)
@@ -1308,7 +1310,7 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
       method: 'GET',
       path: /^\/api\/work$/,
       handle: (c, _b, _p, url) =>
-        org.work(c, { mine: url.searchParams.get('mine') === '1', days: Number(url.searchParams.get('days')) || undefined }),
+        org.work(c, { mine: url.searchParams.get('mine') === '1', days: Number(url.searchParams.get('days')) || undefined, limit: numParam(url, 'limit') }),
     },
     { method: 'GET', path: /^\/api\/workers\/([^/]+)\/detail$/, handle: (c, _b, [id]) => org.workerDetail(c, decodeURIComponent(id)) },
     {

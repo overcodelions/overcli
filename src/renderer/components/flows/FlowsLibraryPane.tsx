@@ -170,7 +170,8 @@ export function FlowsLibraryPane() {
   // doesn't exist in the new flow, nothing highlights and the body
   // falsely reads "no participants".
   if (activeRunId) return <FlowRunPane key={activeRunId} runId={activeRunId} />;
-  if (editor.kind !== 'idle') return <FlowEditor />;
+  // An org worker's flow is edited on that worker's page, not here.
+  if (editor.kind !== 'idle' && editor.kind !== 'org') return <FlowEditor />;
 
   return (
     <div className="flex-1 overflow-y-auto p-6">

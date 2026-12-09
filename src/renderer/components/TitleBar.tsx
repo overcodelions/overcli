@@ -24,6 +24,8 @@ import { flowsLandingSegment, runAttentionBadge } from './flows/runTriage';
 import { useSchedulesStore } from '../schedulesStore';
 import { useOrchestratorStore } from '../orchestratorStore';
 import { useWorkersStore } from '../workersStore';
+import { useOrgTab } from './workers/org/orgTabStore';
+import { OvergoGlyph, OvergoPill, openOvergo, useOvergoNeedsYou } from './workers/org/OvergoPill';
 import { useHandoffsStore } from '../handoffsStore';
 import { isServiceLive, useServicesStore } from '../servicesStore';
 import {
@@ -70,6 +72,12 @@ export function TitleBar() {
   const unreviewedRunIds = useFlowsStore((s) => s.unreviewedRunIds);
   const selectWorker = useWorkersStore((s) => s.selectWorker);
   const showWorkersToday = useWorkersStore((s) => s.showToday);
+  // overgo is a tab of its own once this app has ever connected to an org (a
+  // signed-out server still counts: its workers didn't go anywhere). It
+  // shares the Workers pane underneath, as the org view.
+  const hasOrg = useOrgTab((s) => s.servers.length > 0);
+  const onOvergo = useWorkersStore((s) => s.view === 'orgServers') && detailMode === 'workers';
+  const overgoNeeds = useOvergoNeedsYou();
   const closeWorkerEditor = useWorkersStore((s) => s.closeEditor);
   const schedules = useSchedulesStore((s) => s.schedules);
   const nextFireAt = useSchedulesStore((s) => s.nextFireAt);
@@ -353,16 +361,25 @@ export function TitleBar() {
         {/* The Orchestrator is the general worker, so it lives in the Workers
             tab (pinned atop the rail) rather than on a tab of its own. With
             only the Orchestrator switched on, the tab is named for it. */}
-        {(showLab('workers', 'workers', !!workersBadge) || showLab('orchestrator', 'orchestrator')) && (
+        {(labOn(labs, 'workers') || (detailMode === 'workers' && !onOvergo) || !!workersBadge || showLab('orchestrator', 'orchestrator')) && (
           <NavButton
-            label={labOn(labs, 'workers') || detailMode === 'workers' || !!workersBadge ? 'Workers' : 'Orchestrator'}
-            active={detailMode === 'workers' || detailMode === 'orchestrator'}
+            label={labOn(labs, 'workers') || (detailMode === 'workers' && !onOvergo) || !!workersBadge ? 'Workers' : 'Orchestrator'}
+            active={(detailMode === 'workers' && !onOvergo) || detailMode === 'orchestrator'}
             onClick={() =>
               labOn(labs, 'workers') || workersBadge
                 ? navigateToTab(workersRoot, { rememberForChat: true })
                 : navigateToTab(orchestratorRoot)
             }
             badge={workersBadge}
+          />
+        )}
+        {hasOrg && (
+          <NavButton
+            label="overgo"
+            icon={<OvergoGlyph />}
+            active={onOvergo}
+            onClick={() => openOvergo()}
+            badge={overgoNeeds > 0 ? { count: overgoNeeds, tone: 'waiting' } : undefined}
           />
         )}
         {/* Hidden unless asked for. Most projects have nothing to run, and a
@@ -387,6 +404,7 @@ export function TitleBar() {
           They stay text tabs (they swap the main pane), with a divider
           before the icon buttons so "tabs | icons" reads cleanly. */}
       <div className="flex items-center gap-1 no-drag">
+        <OvergoPill />
         {(inboxLevel || recent.length > 0) && (
           <AttentionAlert
             items={inbox}
@@ -926,10 +944,14 @@ function NavButton({
   active,
   onClick,
   badge,
+  icon,
 }: {
   label: string;
   active: boolean;
   onClick: () => void;
+  /// Only overgo's tab has one: it's the one place on the bar that isn't
+  /// this Mac. Monochrome (currentColor), like the rest of the tab.
+  icon?: React.ReactNode;
   /// Live count, same shape and tones as the segmented control's: violet for
   /// blocked-on-you, sky for merely-working.
   badge?: { count: number; tone: 'waiting' | 'running' };
@@ -969,6 +991,7 @@ function NavButton({
           : undefined
       }
     >
+      {icon}
       {label}
       {badge && (
         <span

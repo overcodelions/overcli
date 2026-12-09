@@ -86,7 +86,7 @@ export interface OrgSelection {
   /// A run of that worker, open in the run reader.
   runId?: string;
   /// The tab its page opens on (Tuning, Settings…), when not Conversation.
-  tab?: 'talk' | 'runs' | 'settings' | 'tuning' | 'journal';
+  tab?: 'talk' | 'runs' | 'flows' | 'settings' | 'tuning' | 'journal';
 }
 
 /// Finished work (OrgService.WorkItem): rateable by its entryId.
@@ -223,11 +223,18 @@ interface OrgTabState {
   selected: OrgSelection | null;
   refreshedAt: number | null;
   refresh(): Promise<void>;
+  /// Only what waits on you (questions, proposals, desktop tasks): what the
+  /// title-bar pill counts, without the rest of the tab's data.
+  refreshNeeds(): Promise<void>;
   setFilter(filter: string): void;
   select(selection: OrgSelection | null): void;
+  /// With no worker open: the front page or the report.
+  page: 'home' | 'report';
+  showReport(): void;
 }
 
 let inFlight: Promise<void> | null = null;
+let needsInFlight: Promise<void> | null = null;
 
 export const useOrgTab = create<OrgTabState>((set, get) => ({
   servers: [],
@@ -244,6 +251,7 @@ export const useOrgTab = create<OrgTabState>((set, get) => ({
   trends: {},
   errors: {},
   selected: null,
+  page: 'home',
   refreshedAt: null,
 
   refresh() {
@@ -313,6 +321,48 @@ export const useOrgTab = create<OrgTabState>((set, get) => ({
     return inFlight;
   },
 
+  refreshNeeds() {
+    // A full refresh under way carries these too.
+    if (inFlight) return inFlight;
+    if (needsInFlight) return needsInFlight;
+    needsInFlight = (async () => {
+      const servers: OrgServerStatus[] | null = await window.overcli.invoke('org:servers').catch(() => null);
+      if (!servers) return;
+      const was = get();
+      const waiting: Record<string, OrgWaiting[]> = {};
+      const proposals: Record<string, OrgProposal[]> = {};
+      const desktop: Record<string, OrgDesktopTask[]> = {};
+      const errors: Record<string, string> = {};
+      await Promise.all(
+        servers.map(async (s) => {
+          if (!s.tokenConfigured) {
+            errors[s.id] = 'Signed out. Sign in again under Settings → Your orgs.';
+            return;
+          }
+          const [q, p, d] = await Promise.all([
+            orgCall(s.id, 'GET', '/api/waiting'),
+            orgCall(s.id, 'GET', '/api/proposals'),
+            s.takesWork ? orgCall(s.id, 'GET', '/api/desktop/tasks') : null,
+          ]);
+          // A call that failed keeps what was known rather than emptying the count.
+          if (q.ok && Array.isArray(q.data)) waiting[s.id] = q.data as OrgWaiting[];
+          else if (was.waiting[s.id]) waiting[s.id] = was.waiting[s.id];
+          if (p.ok && Array.isArray(p.data)) proposals[s.id] = (p.data as OrgProposal[]).filter((b) => b.items?.length);
+          else if (was.proposals[s.id]) proposals[s.id] = was.proposals[s.id];
+          if (d?.ok) desktop[s.id] = (d.data as { tasks?: OrgDesktopTask[] }).tasks ?? [];
+          else if (was.desktop[s.id]) desktop[s.id] = was.desktop[s.id];
+          if (!q.ok) errors[s.id] = q.error;
+        }),
+      );
+      // A full refresh that started meanwhile has the newer answer.
+      if (inFlight) return;
+      set({ servers, waiting, proposals, desktop, errors, loaded: true });
+    })().finally(() => {
+      needsInFlight = null;
+    });
+    return needsInFlight;
+  },
+
   async loadTrends(serverId, workerIds) {
     const fresh = Date.now() - 5 * 60_000;
     const want = workerIds.filter((id) => (get().trends[`${serverId}/${id}`]?.at ?? 0) < fresh);
@@ -322,11 +372,12 @@ export const useOrgTab = create<OrgTabState>((set, get) => ({
         want.slice(i, i + 4).map(async (id) => {
           const r = await orgCall(serverId, 'GET', `/api/workers/${enc(id)}/tuning`);
           if (!r.ok) return null;
-          const t = r.data as { score?: { runs?: Array<{ result: OrgWorkerTrend['runs'][number] }>; verdict?: { kind: OrgWorkerTrend['verdict'] } }; reviews?: Array<{ suggestions?: Array<{ state?: string }> }> };
+          const t = r.data as { score?: { runs?: Array<{ result: OrgWorkerTrend['runs'][number] }>; verdict?: { kind: OrgWorkerTrend['verdict'] } }; reviews?: Array<{ suggestions?: Array<{ state?: string; outdated?: unknown }> }> };
           const trend: OrgWorkerTrend = {
             runs: (t.score?.runs ?? []).slice(0, 12).map((x) => x.result).reverse(),
             verdict: t.score?.verdict?.kind ?? 'early',
-            open: (t.reviews ?? []).reduce((n, rv) => n + (rv.suggestions ?? []).filter((x) => !x.state).length, 0),
+            // Written before a hand edit to its job or flow: on Tuning, set aside, not counted.
+            open: (t.reviews ?? []).reduce((n, rv) => n + (rv.suggestions ?? []).filter((x) => !x.state && !x.outdated).length, 0),
             at: Date.now(),
           };
           return [`${serverId}/${id}`, trend] as [string, OrgWorkerTrend];
@@ -341,9 +392,27 @@ export const useOrgTab = create<OrgTabState>((set, get) => ({
   },
 
   select(selected) {
-    set({ selected });
+    // Home is what "no worker" means; the report is asked for by name.
+    set({ selected, page: 'home', trends: forgetLeft(get(), selected) });
+  },
+
+  showReport() {
+    set({ selected: null, page: 'report', trends: forgetLeft(get(), null) });
   },
 }));
+
+/// The trends without the worker whose page is being left. Its page is where
+/// suggestions get applied or dismissed and its job changed, so the count the
+/// home page shows for it is the one most likely to be out of date: drop it,
+/// and the next look asks the server again instead of waiting out the cache.
+function forgetLeft(s: Pick<OrgTabState, 'selected' | 'trends'>, next: OrgSelection | null): OrgTabState['trends'] {
+  const prev = s.selected;
+  if (!prev || (next && next.serverId === prev.serverId && next.workerId === prev.workerId)) return s.trends;
+  const key = `${prev.serverId}/${prev.workerId}`;
+  if (!(key in s.trends)) return s.trends;
+  const { [key]: _gone, ...rest } = s.trends;
+  return rest;
+}
 
 /// "3m ago", "2h ago", "yesterday", "12 Nov".
 export function ago(at: number, now = Date.now()): string {

@@ -183,6 +183,24 @@ export function gitCommonDir(cwd: string): string | null {
   }
 }
 
+/// Files under home that a build tool reads, and runs code from, on every
+/// later build. Re-denied even when the user grants the folder holding them
+/// to a flow (Settings → Flows): granting `~/.gradle` for its cache and lock
+/// files must not let a jailed step plant an init script the user's next,
+/// unjailed build runs. Same idea as git hooks and config below.
+export const HOME_BUILD_CONFIG = [
+  '.gradle/init.d',
+  '.gradle/init.gradle',
+  '.gradle/init.gradle.kts',
+  '.gradle/gradle.properties',
+  '.m2/settings.xml',
+  '.m2/settings-security.xml',
+  '.m2/toolchains.xml',
+  '.npmrc',
+  '.yarnrc',
+  '.yarnrc.yml',
+];
+
 export interface SandboxRootsInput {
   backend: Backend;
   cwd: string;
@@ -236,7 +254,10 @@ export function sandboxRootsFor(input: SandboxRootsInput): SeatbeltRoots {
   // outside the jail (runner.ts), so nothing of the run's needs to.
   const denied = canonicalRoots([
     ...commonDirs.flatMap((d) => [path.join(d, 'hooks'), path.join(d, 'config')]),
-    ...repoDirs.flatMap((d) => [path.join(d, '.mcp.json'), path.join(d, '.claude')]),
+    // And `.overcli/`: it holds the project's flows, whose content the user's
+    // sandbox exceptions are granted against (shared/flows/sandboxOverrides.ts).
+    ...repoDirs.flatMap((d) => [path.join(d, '.mcp.json'), path.join(d, '.claude'), path.join(d, '.overcli')]),
+    ...HOME_BUILD_CONFIG.map((rel) => path.join(home, rel)),
   ]);
   return { writable, denied };
 }

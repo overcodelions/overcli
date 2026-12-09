@@ -1170,7 +1170,10 @@ mark.on { background: var(--need); color: var(--need-ink); }
 .wl-to { display: flex; align-items: baseline; gap: 12px; min-width: 0; font-size: 13px; color: var(--muted); }
 .wl-to-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wl-to b { color: var(--ink); font-weight: 600; }
-.nt-dialog .cbox textarea { min-height: 132px; font-size: 15px; }
+/* Hover and focus too: .cbox textarea:hover/:focus below weigh the same and
+   come later, so the box shrank to 44px under the pointer, left it, grew
+   back under it, and flickered for as long as the pointer stayed there. */
+.nt-dialog .cbox textarea, .nt-dialog .cbox textarea:hover, .nt-dialog .cbox textarea:focus { min-height: 132px; font-size: 15px; }
 .cbox { display: flex; flex-direction: column; border: 1px solid var(--field-line); background: var(--field); border-radius: var(--r); transition: border-color .12s, box-shadow .12s; }
 .cbox:hover { border-color: var(--muted); }
 .cbox:focus-within { border-color: var(--go); box-shadow: 0 0 0 3px var(--go-soft); }
@@ -2209,6 +2212,7 @@ dl.rules dt { color: var(--muted); } dl.rules dd { margin: 0; text-align: right;
 .ntrow { display: flex; flex-wrap: wrap; gap: 14px; }
 .ntnum { width: 22px; height: 22px; flex: none; border-radius: 99px; display: inline-flex; align-items: center; justify-content: center; font-size: 11.5px; font-weight: 700; background: var(--panel-2); color: var(--muted); }
 .ntnum.you { background: var(--go-soft); color: var(--go); }
+.ntmodel { color: var(--muted); }
 .nthead { justify-content: flex-start; gap: 10px; }
 .nthead h2 { margin: 0; font-family: inherit; font-size: 15px; font-weight: 600; letter-spacing: 0; }
 .nthead > :last-child:not(h2) { margin-left: auto; }
@@ -5958,7 +5962,9 @@ export const CONSOLE_JS = String.raw`
     if (!t.reply || !t.reply.text) return null;
     var body = h('div', { class: 't-say' }, avatar(w.id, w.name, 's'),
       h('div', { class: 'stack', style: 'gap:4px;min-width:0' }, linkFiles(md(t.reply.text), w.id, w.name),
-        h('span', { class: 'faint', text: w.name + ' · ' + clock(t.reply.at) + (t.reply.tookMs ? ' · took ' + secs(t.reply.tookMs) : '') })));
+        h('div', { class: 'row', style: 'gap:10px;align-items:center' },
+          h('span', { class: 'faint', text: w.name + ' · ' + clock(t.reply.at) + (t.reply.tookMs ? ' · took ' + secs(t.reply.tookMs) : '') }),
+          answerCopy(t.reply.text))));
     var open = t.stage === 'answered' || (t.source === 'ask' && t.stage !== 'done');
     return open ? body : h('details', { class: 't-why' }, h('summary', { text: t.stage === 'nothing' ? 'Why' : 'Why ' + w.name + ' chose this' }), body);
   }
@@ -8307,6 +8313,7 @@ export const CONSOLE_JS = String.raw`
               x.flowProblem ? h('div', { class: 'msg warn', text: x.flowProblem }) : null,
               needs,
               pendingFlow ? h('ul', { style: 'margin:0;padding-left:18px;font-size:13.5px' }, pendingFlow.changes.map(function (c) { return h('li', { text: c }); })) : null,
+              pendingFlow && pendingFlow.notChanged ? h('div', { class: 'msg warn', text: 'Not changed: ' + pendingFlow.notChanged.join(' ') }) : null,
               pendingFlow ? h('details', null, h('summary', { text: 'Its steps after the change' }), flowStepList(pendingFlow.steps)) : null,
               share,
               pendingFlow ? h('button', { class: 'linkish', style: 'align-self:flex-start;font-size:12.5px', text: 'Keep how it works as it is', onclick: function () { drawFlow({}); } }) : null]);
@@ -18781,6 +18788,15 @@ export const CONSOLE_JS = String.raw`
     var onlyTracked = h('input', { type: 'checkbox' });
     var trackList = h('input', { type: 'text', placeholder: 'ACME-412, ACME-415 (add more later from Slack)', 'aria-label': 'Items to track' });
     var plain = h('input', { type: 'checkbox', checked: true });
+    // New items: wait for a later check to list one again before it sets off.
+    var settle = h('input', { type: 'checkbox' });
+    var settleBox = h('label', { class: 'toggle' }, settle, h('span', null, h('b', { text: 'Wait until it stops changing' }),
+      h('span', { class: 'faint', style: 'display:block;font-size:12.5px', text: 'It sets off only when the next check still lists the item. For pull requests told apart by their head commit, several pushes in a row are one event, at the last push. Each one waits a check longer.' })));
+    // New items: the same one (a pull request, whatever its head) at most so often.
+    var cooldown = h('select', { 'aria-label': 'The same item at most' }, [[0, 'every time it changes'], [30, 'once per 30 min'], [60, 'once an hour'], [120, 'once per 2 hours'], [240, 'once per 4 hours'], [480, 'once per 8 hours'], [1440, 'once a day']].map(function (c) { return h('option', { value: String(c[0]), text: c[1] }); }));
+    var cooldownBox = h('div', { class: 'stack', style: 'gap:4px' },
+      h('label', { class: 'field', style: 'max-width:260px' }, 'The same item, at most', cooldown),
+      h('span', { class: 'faint', style: 'font-size:12.5px', text: 'For pull requests told apart by their head commit: one handled less than this ago waits, and then only its newest push sets it off. Stops a review loop with workers that keep pushing fixes.' }));
     // Once, or once per repo: one trigger for open pull requests everywhere.
     var reposOn = h('select', { 'aria-label': 'Ask it' }, h('option', { value: 'one', text: 'once' }), h('option', { value: 'connected', text: 'once per connected repo' }), h('option', { value: 'list', text: 'once per repo in a list' }));
     var repoList = h('input', { type: 'text', placeholder: 'web, mobile, acme/api', 'aria-label': 'Which repos' });
@@ -18804,6 +18820,8 @@ export const CONSOLE_JS = String.raw`
       h('label', { class: 'toggle' }, plain, h('span', null, h('b', { text: 'Just tell me what changed' }), h('span', { class: 'faint', style: 'display:block;font-size:12.5px', text: '“ACME-412 moved from In review to Done”, with a link. No worker turn, so nothing to pay while it’s quiet. Off: the worker gets each change to act on.' }))));
     var syncFire = function () {
       changeBox.hidden = fireOn.value !== 'change';
+      settleBox.hidden = fireOn.value === 'change';
+      cooldownBox.hidden = fireOn.value === 'change';
       // A draft finds new items; a change watch's search needs {{ids}} too.
       draftBox.hidden = fireOn.value === 'change';
       trackList.closest('label').hidden = !onlyTracked.checked;
@@ -19007,6 +19025,8 @@ export const CONSOLE_JS = String.raw`
       h('div', { class: 'row', style: 'align-items:flex-end;gap:12px' }, h('label', { class: 'field', style: 'width:200px' }, 'How often to check', every), h('label', { class: 'field', style: 'width:200px' }, 'Set off by', fireOn), test),
       h('p', { class: 'hint', text: 'It works going forward: what the search finds when it starts is skipped, and each item that shows up after sets it off.' }),
       changeBox,
+      settleBox,
+      cooldownBox,
       testOut,
       h('details', null, h('summary', { text: 'Advanced: raw arguments, and telling items apart' }), argsAdvanced, h('div', { class: 'grid2', style: 'margin-top:10px' }, h('label', { class: 'field' }, 'Where the list is', itemsPath), h('label', { class: 'field' }, 'What identifies an item', idPath))));
     syncQuery();
@@ -19144,6 +19164,10 @@ export const CONSOLE_JS = String.raw`
         fireOn.value = src.watch.changes ? 'change' : 'new';
         field.value = src.watch.changes || '';
         onlyTracked.checked = !!src.watch.tracked;
+        settle.checked = !!src.watch.settle;
+        var cd = Number(src.watch.cooldownMinutes) || 0;
+        if (![].some.call(cooldown.options, function (o) { return Number(o.value) === cd; })) cooldown.appendChild(h('option', { value: String(cd), text: 'once per ' + cd + ' min' }));
+        cooldown.value = String(cd);
         trackList.value = (src.watch.tracked || []).join(', ');
         plain.checked = !!src.notifyOnly;
         reposOn.value = src.watch.repos === 'connected' ? 'connected' : Array.isArray(src.watch.repos) ? 'list' : 'one';
@@ -19193,6 +19217,8 @@ export const CONSOLE_JS = String.raw`
         watch: Object.assign({ server: server.value, tool: call.value, args: a, everyMinutes: Number(every.value), itemsPath: itemsPath.value.trim(), idPath: idPath.value.trim() },
           changes ? { changes: field.value.trim() } : {},
           changes && onlyTracked.checked ? { tracked: trackList.value.split(/[\s,]+/).map(function (x) { return x.trim(); }).filter(Boolean) } : {},
+          !changes && settle.checked ? { settle: true } : {},
+          !changes && Number(cooldown.value) > 0 ? { cooldownMinutes: Number(cooldown.value) } : {},
           reposOf() ? { repos: reposOf() } : {}),
         slack: { channel: channel.value.trim(), on: on.value, reaction: emoji.value.trim(), contains: contains.value.trim() },
         webhook: { idPath: hookId.value.trim() } };
@@ -21807,6 +21833,8 @@ export const CONSOLE_JS = String.raw`
     });
     return { loops: loops, lanes: lanes.length };
   }
+  // A step's model kind, said on hover.
+  var STEP_TIER = { fast: 'a fast model, for doing what the plan says', standard: 'a standard model', thinking: 'a model that thinks things through, for planning and review', frontier: 'the most capable model, for the hardest thinking', local: 'a model running on this server' };
   // What a step does when its work isn't right, in words.
   function loopNotes(s, steps) {
     var notes = [];
@@ -21834,9 +21862,13 @@ export const CONSOLE_JS = String.raw`
       var loops = kind === 'gone' ? [] : loopNotes(s, steps);
       var attrs = { class: kind || '' };
       if (lanes) attrs.style = 'grid-column:' + (lanes + 1) + ';grid-row:' + at;
+      // The model it runs on and what kind it is, first: it decides most of
+      // what the step costs and how well it thinks.
+      var model = s.model && kind !== 'gone' ? h('span', { class: 'ntmodel', title: s.model.label + ': ' + (STEP_TIER[s.model.tier] || s.model.tier) + '. Change it on Models.' },
+        s.model.label, h('span', { class: 'faint', text: ' · ' + s.model.tier })) : null;
       return h('li', attrs, h('span', { class: 'ntnum' + (s.checkpoint ? ' you' : ''), text: kind === 'gone' ? '–' : String(n) }),
         h('span', { class: 'stack', style: 'gap:2px' }, h('span', { class: 'row', style: 'gap:8px' }, h('b', { text: s.label }), tag),
-          notes.length && kind !== 'gone' ? h('span', { class: 'faint', text: notes.join(' · ') }) : null,
+          (model || notes.length) && kind !== 'gone' ? h('span', { class: 'faint' }, model, model && notes.length ? ' · ' : null, notes.join(' · ')) : null,
           loops.map(function (t) { return h('span', { class: 'ntloop-note' }, h('span', { 'aria-hidden': 'true', text: '↺ ' }), t); })), tools);
     };
     var rows = steps.map(function (s, i) { return row(s, i + 1, mark ? mark(s) : '', i + 1); }).concat((gone || []).map(function (s, i) { return row(s, 0, 'gone', steps.length + i + 1); }));
@@ -22518,6 +22550,7 @@ export const CONSOLE_JS = String.raw`
           fill(proposal, [h('div', { class: 'flow-draft' },
             h('div', { class: 'row', style: 'gap:10px' }, h('span', { class: 'label', text: 'Proposed' }), h('span', { class: 'faint', style: 'font-size:12.5px', text: sum })),
             list,
+            x.notChanged ? h('div', { class: 'msg warn', text: 'Not changed: ' + x.notChanged.join(' ') }) : null,
             x.changes.length ? h('details', null, h('summary', { text: 'Every change (' + x.changes.length + ')' }),
               h('ul', { style: 'margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;font-size:13px' }, x.changes.map(function (c) { return h('li', { text: c }); }))) : null,
             share,

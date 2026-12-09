@@ -1,10 +1,11 @@
 // The Org tab's home: run the team from here. A line that says how the day
-// stands, a box to ask any worker, the month in five numbers, what needs you
+// stands, a box to ask any worker, the week in a few numbers, what needs you
 // (answerable in place), what's running now, what was delivered (rate it:
-// it's how they learn), the team as cards with their recent runs and
+// it's how they learn), the team as a table with their recent runs and
 // verdict, and a side column of what's worth a look, spend and what's next.
-// Full width: cards fill as many columns as fit. All of it from the servers'
-// own views (today, inflight, work, tuning), each server asked on its own.
+// Each thing is said once: a count the headline already gives isn't a tile
+// too, an empty section isn't drawn, and what repeats is grouped. The long
+// view (every delivery, cost per delivery by worker) is the Report's.
 
 import { useEffect, useMemo, useState } from 'react';
 import type { OrgServerStatus } from '@shared/types';
@@ -24,7 +25,7 @@ const VERDICT: Record<string, string> = { better: 'Better since its last change'
 type Filter = 'all' | 'needs' | 'working' | 'worse';
 
 export function OrgHome() {
-  const { servers, loaded, loading, filter, setFilter, workers, waiting, proposals, desktop, today, inflight, work, trends, errors, refresh, refreshedAt, select, loadTrends } = useOrgTab();
+  const { servers, loaded, loading, filter, setFilter, workers, waiting, proposals, desktop, today, inflight, work, trends, errors, refresh, refreshedAt, select, loadTrends, showReport } = useOrgTab();
   const openSheet = useStore((s) => s.openSheet);
   const [team, setTeam] = useState<Filter>('all');
   const shown = servers.filter((s) => filter === 'all' || s.id === filter);
@@ -53,14 +54,16 @@ export function OrgHome() {
     .flatMap((s) => (inflight[s.id] ?? []).map((x) => ({ server: s, x })))
     .filter(({ server, x }) => !own.length || !x.workerId || ownIds.has(`${server.id}/${x.workerId}`) || !(workers[server.id] ?? []).some((w) => w.id === x.workerId));
   const allWork = shown.flatMap((s) => (work[s.id] ?? []).map((item) => ({ server: s, item })));
-  const week = allWork.filter((x) => now - x.item.at <= 7 * DAY).length;
+  const weekItems = allWork.filter((x) => now - x.item.at <= 7 * DAY);
+  const week = weekItems.length;
+  const weekCost = weekItems.reduce((n, x) => n + (x.item.costUSD ?? 0), 0);
   const lastWeek = allWork.filter((x) => now - x.item.at > 7 * DAY && now - x.item.at <= 14 * DAY).length;
   const rated = allWork.filter((x) => x.item.rating);
   const usefulPct = rated.length ? Math.round((rated.filter((x) => x.item.rating!.useful).length / rated.length) * 100) : null;
   const spent = shown.reduce((n, s) => n + (today[s.id]?.spend.spentUSD ?? 0), 0);
   const projected = shown.reduce((n, s) => n + (today[s.id]?.spend.projectedUSD ?? 0), 0);
   const budgets = counted.reduce((n, { w }) => n + w.budgetUSDPerMonth, 0);
-  const delivered = shown.flatMap((s) => (today[s.id]?.delivered ?? []).map((item) => ({ server: s, item }))).sort((a, b) => b.item.at - a.item.at).slice(0, 8);
+  const delivered = groupDelivered(shown.flatMap((s) => (today[s.id]?.delivered ?? []).map((item) => ({ server: s, item }))).sort((a, b) => b.item.at - a.item.at)).slice(0, 6);
   const me = shown[0]?.me?.name?.split(/\s+/)[0];
   const hour = new Date().getHours();
   const hello = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening';
@@ -129,28 +132,29 @@ export function OrgHome() {
 
       <AskBar roster={roster} />
 
-      <section aria-label="At a glance" className="mt-5 grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
-        <Kpi label="Needs you" value={String(needs)} sub={needs && oldest < Infinity ? `oldest ${ago(oldest).replace(' ago', '')}` : 'all clear'} tone={needs ? 'text-amber-600 dark:text-amber-300' : undefined} />
-        <Kpi label="Working now" value={String(live.length)} sub={live.length ? [...new Set(live.map((l) => l.x.who))].slice(0, 3).join(', ') : 'all idle'} />
+      {/* Needs you and Working now are tiles only when they aren't zero: at
+          zero the headline has already said so. */}
+      <section aria-label="At a glance" className="mt-5 grid grid-cols-[repeat(auto-fit,minmax(190px,1fr))] gap-3">
+        {needs > 0 && <Kpi label="Needs you" value={String(needs)} sub={oldest < Infinity ? `oldest ${ago(oldest).replace(' ago', '')}` : ''} tone="text-amber-600 dark:text-amber-300" />}
+        {live.length > 0 && <Kpi label="Working now" value={String(live.length)} sub={[...new Set(live.map((l) => l.x.who))].slice(0, 3).join(', ')} />}
         <Kpi label="Delivered, 7 days" value={String(week)} sub={lastWeek ? `${week >= lastWeek ? '▲' : '▼'} ${Math.abs(Math.round(((week - lastWeek) / lastWeek) * 100))}% on last week` : 'first week counted'} tone={lastWeek && week >= lastWeek ? 'text-emerald-700 dark:text-emerald-300' : undefined} />
-        <Kpi label="Rated useful" value={usefulPct === null ? '—' : `${usefulPct}%`} sub={rated.length ? `of ${rated.length} rated` : 'rate what they deliver'} />
+        <Kpi label="Rated useful" value={usefulPct === null ? '—' : `${usefulPct}%`} sub={rated.length ? `of ${rated.length} rated` : 'none rated yet'} />
+        <Kpi label="Cost per delivery" value={week && weekCost ? money(weekCost / week) : '—'} sub="last 7 days" />
         <Kpi label="Spend, month" value={money(spent)} sub={projected ? `→ about ${money(projected)} by month end` : budgets ? `of ${money(budgets)} budgets` : ''} />
       </section>
 
       <div className="mt-6 flex flex-wrap items-start gap-6">
         <div className="flex min-w-0 flex-[999_1_640px] flex-col gap-7">
-          <section>
-            <h2 className="mb-2.5 text-sm font-semibold text-ink">Needs you{needs ? <span className="ml-1.5 font-normal text-ink-faint">{needs}</span> : null}</h2>
-            {needs ? (
+          {needs > 0 && (
+            <section>
+              <h2 className="mb-2.5 text-sm font-semibold text-ink">Needs you<span className="ml-1.5 font-normal text-ink-faint">{needs}</span></h2>
               <div className="flex flex-col gap-2">
                 {forDesk.map(({ server, task }) => <DesktopTaskCard key={`${server.id}/${task.id}`} server={server} task={task} showServer={many} onDone={() => void refresh()} />)}
                 {inbox.map(({ server, item }) => <WaitingCard key={`${server.id}/${item.runId}/${item.stepId}`} server={server} item={item} showServer={many} onDone={() => void refresh()} />)}
                 {proposed.map(({ server, batch }) => <ProposalCard key={`${server.id}/${batch.batchId}`} server={server} batch={batch} showServer={many} onDone={() => void refresh()} />)}
               </div>
-            ) : (
-              <div className={card + ' px-4 py-3 text-sm text-ink-muted'}>All clear. Questions, approvals and proposed work land here.</div>
-            )}
-          </section>
+            </section>
+          )}
 
           {live.length > 0 && (
             <section>
@@ -180,11 +184,12 @@ export function OrgHome() {
             <div className="mb-2.5 flex items-baseline gap-2">
               <h2 className="text-sm font-semibold text-ink">Delivered lately</h2>
               <span className="text-xs text-ink-faint">rate them: it’s how they learn</span>
+              <button onClick={showReport} className="ml-auto text-xs text-accent hover:underline">The rest in Report →</button>
             </div>
             {delivered.length ? (
               <div className={card + ' overflow-hidden'}>
-                {delivered.map(({ server, item }) => (
-                  <Delivered key={`${server.id}/${item.entryId}`} server={server} item={item} worker={(workers[server.id] ?? []).find((w) => w.id === item.workerId)} onOpen={(w) => open({ serverId: server.id, workerId: w.id, ...(item.runId ? { runId: item.runId } : {}) })} />
+                {delivered.map((group) => (
+                  <DeliveredGroup key={`${group[0].server.id}/${group[0].item.entryId}`} group={group} workers={workers} onOpen={open} />
                 ))}
               </div>
             ) : (
@@ -223,15 +228,35 @@ export function OrgHome() {
 function TeamSection({ own, others, team, setTeam, trends, many, onOpen }: { own: Row[]; others: Row[]; team: Filter; setTeam: (f: Filter) => void; trends: Record<string, { runs: string[]; verdict: string; open: number }>; many: boolean; onOpen: (s: OrgSelection) => void }) {
   const [open, flip] = useOthersOpen('home', others.length, own.length > 0);
   const keep = ({ server, w }: Row) => team === 'all' || (team === 'needs' && w.waiting > 0) || (team === 'working' && w.state === 'working') || (team === 'worse' && trends[`${server.id}/${w.id}`]?.verdict === 'worse');
-  const cards = (rows: Row[]) => (
-    <div className="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-3">
-      {sortTeam(rows)
-        .filter(keep)
-        .map(({ server, w }) => (
-          <TeamCard key={`${server.id}/${w.id}`} server={many ? server : undefined} w={w} trend={trends[`${server.id}/${w.id}`]} onOpen={() => onOpen({ serverId: server.id, workerId: w.id })} />
-        ))}
-    </div>
-  );
+  // A table, not cards: the rail already lists every worker, so this is the
+  // place to compare them. Workers that have never run say nothing a row
+  // would, so under All they fold into one line at the foot.
+  const cards = (rows: Row[]) => {
+    const kept = sortTeam(rows).filter(keep);
+    const unrun = team === 'all' ? kept.filter(({ server, w }) => !w.last30.lastRun && !trends[`${server.id}/${w.id}`]?.runs.length && w.waiting === 0) : [];
+    const listed = kept.filter((r) => !unrun.includes(r));
+    if (!kept.length) return null;
+    return (
+      <div className={card + ' overflow-x-auto'}>
+        <div className="min-w-[720px]">
+          {listed.map(({ server, w }) => (
+            <TeamRow key={`${server.id}/${w.id}`} server={many ? server : undefined} w={w} trend={trends[`${server.id}/${w.id}`]} onOpen={() => onOpen({ serverId: server.id, workerId: w.id })} />
+          ))}
+          {unrun.length > 0 && (
+            <div className="border-t border-card px-4 py-2.5 text-xs text-ink-muted first:border-t-0">
+              No runs yet:{' '}
+              {unrun.map(({ server, w }, i) => (
+                <span key={`${server.id}/${w.id}`}>
+                  {i ? ', ' : ''}
+                  <button className="text-ink hover:underline" onClick={() => onOpen({ serverId: server.id, workerId: w.id })}>{w.name}</button>
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
   const shownOthers = others.filter(keep);
   const othersName = othersLabel(others.map(({ w }) => w));
   return (
@@ -327,6 +352,46 @@ function AskBar({ roster }: { roster: Row[] }) {
   );
 }
 
+type Delivery = { server: OrgServerStatus; item: OrgWorkItem };
+const GROUP_GAP = 10 * 60_000;
+
+/// Runs of deliveries by the same worker close together (five PR reviews in
+/// two minutes) as one group, newest first.
+export function groupDelivered(list: Delivery[]): Delivery[][] {
+  const groups: Delivery[][] = [];
+  for (const d of list) {
+    const last = groups[groups.length - 1];
+    const prev = last?.[last.length - 1];
+    if (prev && prev.server.id === d.server.id && prev.item.workerId === d.item.workerId && prev.item.at - d.item.at <= GROUP_GAP) last.push(d);
+    else groups.push([d]);
+  }
+  return groups;
+}
+
+function DeliveredGroup({ group, workers, onOpen }: { group: Delivery[]; workers: Record<string, OrgWorker[]>; onOpen: (s: OrgSelection) => void }) {
+  const [open, setOpen] = useState(false);
+  const row = ({ server, item }: Delivery) => (
+    <Delivered key={`${server.id}/${item.entryId}`} server={server} item={item} worker={(workers[server.id] ?? []).find((w) => w.id === item.workerId)} onOpen={(w) => onOpen({ serverId: server.id, workerId: w.id, ...(item.runId ? { runId: item.runId } : {}) })} />
+  );
+  if (group.length === 1) return row(group[0]);
+  const first = group[0];
+  const worker = (workers[first.server.id] ?? []).find((w) => w.id === first.item.workerId);
+  const cost = group.reduce((n, d) => n + (d.item.costUSD ?? 0), 0);
+  return (
+    <div className="border-b border-card last:border-b-0">
+      <div className="flex items-center gap-3 px-4 py-3">
+        {worker ? <Face worker={worker} size={28} square /> : null}
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-sm text-ink"><b>{first.item.workerName}</b> delivered {group.length} things</div>
+          <div className="truncate text-[11px] text-ink-faint">{ago(first.item.at)}{cost ? ` · ${money(cost)}` : ''} · {group.map((d) => d.item.title).join(' · ')}</div>
+        </div>
+        <button className={btn} aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Hide' : `Show ${group.length}`}</button>
+      </div>
+      {open && <div className="border-t border-card bg-surface-muted/40">{group.map(row)}</div>}
+    </div>
+  );
+}
+
 function Delivered({ server, item, worker, onOpen }: { server: OrgServerStatus; item: OrgWorkItem; worker?: OrgWorker; onOpen: (w: OrgWorker) => void }) {
   const [rated, setRated] = useState<boolean | null>(item.rating ? item.rating.useful : null);
   const [busy, setBusy] = useState(false);
@@ -337,17 +402,18 @@ function Delivered({ server, item, worker, onOpen }: { server: OrgServerStatus; 
       if (r.ok) setRated(useful);
     });
   };
+  const thumb = 'flex h-[30px] w-[30px] items-center justify-center rounded-lg border border-card-strong text-ink-muted hover:bg-card-strong hover:text-ink disabled:opacity-50';
   return (
     <div className="flex items-center gap-3 border-b border-card px-4 py-3 last:border-b-0">
       {worker ? <Face worker={worker} size={28} square /> : null}
       <button disabled={!worker} onClick={() => worker && onOpen(worker)} className="min-w-0 flex-1 text-left">
         <div className="truncate text-sm text-ink"><b>{item.workerName}</b> {item.title}</div>
-        <div className="text-[11px] text-ink-faint">{ago(item.at)}{item.costUSD ? ` · ${money(item.costUSD)}` : ''}{item.summary ? ` · ${item.summary.slice(0, 120)}` : ''}</div>
+        <div className="truncate text-[11px] text-ink-faint">{ago(item.at)}{item.costUSD ? ` · ${money(item.costUSD)}` : ''}{item.summary ? ` · ${item.summary.slice(0, 160)}` : ''}</div>
       </button>
       {rated === null ? (
         <>
-          <button disabled={busy} className={btn} onClick={() => rate(true)}>Useful</button>
-          <button disabled={busy} className={btn} onClick={() => rate(false)}>Not useful</button>
+          <button disabled={busy} className={thumb} onClick={() => rate(true)} aria-label="Useful" title="Useful"><Thumb /></button>
+          <button disabled={busy} className={thumb} onClick={() => rate(false)} aria-label="Not useful" title="Not useful"><Thumb down /></button>
         </>
       ) : (
         <span className={'text-[11px] ' + (rated ? 'text-emerald-700 dark:text-emerald-300' : 'text-ink-muted')}>{rated ? 'rated useful' : 'rated not useful'}</span>
@@ -356,33 +422,47 @@ function Delivered({ server, item, worker, onOpen }: { server: OrgServerStatus; 
   );
 }
 
-function TeamCard({ server, w, trend, onOpen }: { server?: OrgServerStatus; w: OrgWorker; trend?: { runs: string[]; verdict: string; open: number }; onOpen: () => void }) {
+function Thumb({ down = false }: { down?: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinejoin="round" aria-hidden style={down ? { transform: 'rotate(180deg)' } : undefined}>
+      <path d="M5 7v7H2.5V7H5Zm0 0 3-5c1.2 0 1.8.8 1.5 2L9 6.5h4c.8 0 1.4.8 1.2 1.6l-1.2 5c-.2.6-.7.9-1.3.9H5" />
+    </svg>
+  );
+}
+
+function TeamRow({ server, w, trend, onOpen }: { server?: OrgServerStatus; w: OrgWorker; trend?: { runs: string[]; verdict: string; open: number }; onOpen: () => void }) {
   const pct = w.budgetUSDPerMonth > 0 ? Math.min(100, (w.spentThisMonthUSD / w.budgetUSDPerMonth) * 100) : 0;
   const runs = trend?.runs ?? [];
+  const told = trend?.verdict === 'worse' || trend?.verdict === 'better';
   return (
-    <button onClick={onOpen} className={card + ' flex flex-col gap-2.5 p-4 text-left hover:border-card-strong'}>
-      <div className="flex items-center gap-3">
-        <Face worker={w} size={36} square />
-        <div className="min-w-0 flex-1">
-          <div className="font-semibold text-ink">{w.name}{server ? <span className="ml-1.5 text-[10px] font-normal text-ink-faint">{server.name ?? server.url}</span> : null}</div>
-          <div className="truncate text-[11px] text-ink-muted">{w.tagline || w.schedule}</div>
-        </div>
-        <span className={'flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium ' + (w.waiting > 0 ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300' : 'bg-card-strong text-ink-muted')}>
-          <span className={'h-1.5 w-1.5 rounded-full ' + STATE_DOT[w.state]} />
-          {w.waiting > 0 ? `${w.waiting} for you` : STATE_LABEL[w.state]}
+    <button onClick={onOpen} className="grid w-full grid-cols-[minmax(0,2.2fr)_minmax(0,1.6fr)_minmax(0,0.9fr)_minmax(0,1.4fr)_minmax(0,0.9fr)] items-center gap-4 border-t border-card px-4 py-2.5 text-left first:border-t-0 hover:bg-card-strong/40">
+      <span className="flex min-w-0 items-center gap-2.5">
+        <Face worker={w} size={26} square />
+        <span className="min-w-0">
+          <span className="block truncate text-sm font-semibold text-ink">{w.name}{server ? <span className="ml-1.5 text-[10px] font-normal text-ink-faint">{server.name ?? server.url}</span> : null}</span>
+          <span className="block truncate text-[11px] text-ink-muted">{w.tagline || w.schedule}</span>
         </span>
-      </div>
-      <div className="flex h-4 gap-[3px]" aria-label={runs.length ? `Last ${runs.length} runs` : 'No runs scored yet'}>
-        {runs.length ? runs.map((r, i) => <span key={i} className={'w-2 rounded-[2px] ' + (RUN[r] ?? 'bg-card-strong')} />) : Array.from({ length: 12 }, (_, i) => <span key={i} className="w-2 rounded-[2px] bg-card-strong" />)}
-      </div>
-      <div className="flex justify-between text-[11px] text-ink-faint">
-        <span className={trend?.verdict === 'worse' ? 'text-red-700 dark:text-red-300' : trend?.verdict === 'better' ? 'text-emerald-700 dark:text-emerald-300' : ''}>{trend ? VERDICT[trend.verdict] : 'Reading its runs…'}</span>
-        <span>{w.last30.lastRun ? `last run ${ago(w.last30.lastRun.at)}` : 'no runs yet'}</span>
-      </div>
-      <div>
-        <div className="flex justify-between text-[11px] text-ink-muted"><span>{money(w.spentThisMonthUSD)} of {money(w.budgetUSDPerMonth)}</span>{trend?.open ? <span className="text-accent">{trend.open} suggestions</span> : null}</div>
-        <div className="mt-1 h-1 overflow-hidden rounded-full bg-card-strong"><div className={'h-full ' + (pct >= 80 ? 'bg-red-400' : 'bg-accent')} style={{ width: `${pct}%` }} /></div>
-      </div>
+      </span>
+      <span className="flex min-w-0 flex-col gap-1">
+        <span className="flex h-3.5 gap-[3px]" aria-label={runs.length ? `Last ${runs.length} runs` : 'No runs scored yet'}>
+          {runs.length ? runs.map((r, i) => <span key={i} className={'w-1.5 rounded-[2px] ' + (RUN[r] ?? 'bg-card-strong')} />) : <span className="text-[11px] text-ink-faint">{trend ? 'no runs scored' : 'reading its runs…'}</span>}
+        </span>
+        {told && <span className={'truncate text-[11px] ' + (trend!.verdict === 'worse' ? 'text-red-700 dark:text-red-300' : 'text-emerald-700 dark:text-emerald-300')}>{VERDICT[trend!.verdict]}</span>}
+      </span>
+      <span className="text-[11px] text-ink-muted">{w.last30.lastRun ? ago(w.last30.lastRun.at) : 'no runs yet'}</span>
+      <span className="flex flex-col gap-1">
+        <span className="text-[11px] text-ink-muted">{money(w.spentThisMonthUSD)} of {money(w.budgetUSDPerMonth)}</span>
+        <span className="h-1 overflow-hidden rounded-full bg-card-strong"><span className={'block h-full ' + (pct >= 80 ? 'bg-red-400' : 'bg-accent')} style={{ width: `${pct}%` }} /></span>
+      </span>
+      <span className="flex justify-end">
+        {w.waiting > 0 ? (
+          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">{w.waiting} for you</span>
+        ) : trend?.open ? (
+          <span className="text-[11px] text-accent">{trend.open} {trend.open === 1 ? 'suggestion' : 'suggestions'}</span>
+        ) : (
+          <span className="flex items-center gap-1.5 text-[11px] text-ink-faint"><span className={'h-1.5 w-1.5 rounded-full ' + STATE_DOT[w.state]} />{STATE_LABEL[w.state]}</span>
+        )}
+      </span>
     </button>
   );
 }
@@ -390,6 +470,9 @@ function TeamCard({ server, w, trend, onOpen }: { server?: OrgServerStatus; w: O
 /// What needs managing, each with the one thing to do about it.
 function WorthALook({ shown, workers, trends, today, onOpen }: { shown: OrgServerStatus[]; workers: Record<string, OrgWorker[]>; trends: Record<string, { verdict: string; open: number }>; today: Record<string, { toolTrouble?: Array<{ name: string; detail?: string }> }>; onOpen: (s: OrgSelection) => void }) {
   const items: Array<{ key: string; tone: string; who: string; what: string; action: string; go: () => void }> = [];
+  // Suggestions are one row however many workers have them: six lines that
+  // differ only in a name and a count bury the ones that matter.
+  const suggesting: Array<{ name: string; open: number; at: OrgSelection }> = [];
   for (const s of shown) {
     for (const w of workers[s.id] ?? []) {
       const t = trends[`${s.id}/${w.id}`];
@@ -397,11 +480,21 @@ function WorthALook({ shown, workers, trends, today, onOpen }: { shown: OrgServe
       if (w.state === 'stuck') items.push({ key: `${s.id}/${w.id}/stuck`, tone: 'bg-red-400', who: w.name, what: 'is stuck.', action: 'Open it', go: () => onOpen(at) });
       if (t?.verdict === 'worse') items.push({ key: `${s.id}/${w.id}/worse`, tone: 'bg-red-400', who: w.name, what: 'is doing worse since its last change.', action: 'Improve it on Tuning', go: () => onOpen({ ...at, tab: 'tuning' }) });
       if (w.budgetUSDPerMonth > 0 && w.spentThisMonthUSD / w.budgetUSDPerMonth >= 0.8) items.push({ key: `${s.id}/${w.id}/budget`, tone: 'bg-amber-400', who: w.name, what: `has spent ${money(w.spentThisMonthUSD)} of its ${money(w.budgetUSDPerMonth)}.`, action: 'Check its budget', go: () => onOpen({ ...at, tab: 'settings' }) });
-      if (t?.open) items.push({ key: `${s.id}/${w.id}/open`, tone: 'bg-accent', who: w.name, what: `has ${t.open} ${t.open === 1 ? 'suggestion' : 'suggestions'} from overgo waiting.`, action: 'See them on Tuning', go: () => onOpen({ ...at, tab: 'tuning' }) });
+      if (t?.open) suggesting.push({ name: w.name, open: t.open, at });
       const broken = (w.tools ?? []).filter((x) => !x.ok).map((x) => x.name);
       if (broken.length) items.push({ key: `${s.id}/${w.id}/tools`, tone: 'bg-amber-400', who: w.name, what: `can’t reach ${broken.join(', ')}.`, action: 'Check its tools', go: () => onOpen({ ...at, tab: 'settings' }) });
     }
     for (const t of today[s.id]?.toolTrouble ?? []) items.push({ key: `${s.id}/tool/${t.name}`, tone: 'bg-amber-400', who: t.name, what: t.detail ?? 'is failing.', action: 'Fix on the console', go: () => window.open(s.url, '_blank') });
+  }
+  if (suggesting.length) {
+    const top = [...suggesting].sort((a, b) => b.open - a.open)[0];
+    const total = suggesting.reduce((n, x) => n + x.open, 0);
+    const names = suggesting.map((x) => x.name);
+    items.push(
+      suggesting.length === 1
+        ? { key: 'suggestions', tone: 'bg-accent', who: top.name, what: `has ${top.open} ${top.open === 1 ? 'suggestion' : 'suggestions'} from overgo waiting.`, action: 'See them on Tuning', go: () => onOpen({ ...top.at, tab: 'tuning' }) }
+        : { key: 'suggestions', tone: 'bg-accent', who: `${total} suggestions`, what: `from overgo wait across ${suggesting.length} workers: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` and ${names.length - 3} more` : ''}.`, action: `Start with ${top.name} on Tuning`, go: () => onOpen({ ...top.at, tab: 'tuning' }) },
+    );
   }
   return (
     <div className={card + ' p-4'}>

@@ -74,6 +74,17 @@ export interface WorkerTrigger {
     /// every repo. `connected`: the org's connected Bitbucket and GitHub
     /// repos, as they come and go. An item is told apart by its repo too.
     repos?: 'connected' | string[];
+    /// Wait until it stops changing: a new item fires only once a later
+    /// poll lists it again. An item whose id carries a version (a pull
+    /// request's `id@head`) that is pushed to again meanwhile is gone by
+    /// then, replaced by its newer id, so a burst of pushes is one event, at
+    /// the last. Costs one poll's delay.
+    settle?: boolean;
+    /// At most once per item in this many minutes, an item told apart by
+    /// its id before `@` (a pull request's `id@head`): pushes to one
+    /// reviewed less than this ago wait, and when the time is up only its
+    /// newest head fires. Absent or 0: every new id fires.
+    cooldownMinutes?: number;
   };
   /// Just say what changed, with a link: no worker turn, so nothing to pay
   /// for while it's quiet. The worker only runs when asked to do more.
@@ -99,6 +110,11 @@ export interface WorkerTrigger {
   /// Watch: ids already seen. The first poll only records what is there, so
   /// switching a trigger on never floods a worker with the backlog.
   seen?: string[];
+  /// Watch that settles: new ids listed once, waiting for a later poll to
+  /// list them again before they fire.
+  pending?: string[];
+  /// Watch with a cooldown: when each item last fired, by its key.
+  lastFiredBy?: Record<string, number>;
   seeded?: boolean;
   /// Watch across repos: the repos whose items are already recorded. A repo
   /// connected later is recorded on its first answer, the way the first
@@ -357,9 +373,13 @@ export class TriggerService {
     if (next.kind === 'slack' && next.slack?.on === 'mention' && all[i].slack?.on !== 'mention') return { ok: false, error: MENTION_REFUSED };
     // A changed watch query is a new question: start over on what's been
     // seen. Tracking one more item is not: what is known of the rest stays.
-    const query = (w?: WorkerTrigger['watch']) => (w ? JSON.stringify({ ...w, tracked: undefined }) : '');
+    // Settling is how it fires, not what it asks.
+    const query = (w?: WorkerTrigger['watch']) => (w ? JSON.stringify({ ...w, tracked: undefined, settle: undefined, cooldownMinutes: undefined }) : '');
+    if (patch.watch && !patch.watch.settle) delete next.pending;
+    if (patch.watch && !patch.watch.cooldownMinutes) delete next.lastFiredBy;
     if (patch.watch && query(patch.watch) !== query(all[i].watch)) {
       next.seen = [];
+      delete next.pending;
       next.seeded = false;
       next.seededRepos = [];
       next.states = {};
@@ -542,8 +562,20 @@ export class TriggerService {
       const quietSet = new Set(quiet);
       const items = res.answers.flatMap((a) => a.items).filter((x) => !quietSet.has(x.id));
       const brandNew = items.filter((x) => !seen.has(x.id));
-      const firing = brandNew.slice(0, MAX_PER_POLL);
-      const backlog = brandNew.length - firing.length;
+      // Settling: what this poll lists for the first time waits; what an
+      // earlier poll listed and this one lists again is due.
+      const settle = fresh.watch?.settle === true;
+      const waited = new Set(settle ? (fresh.pending ?? []) : []);
+      const due = settle ? brandNew.filter((x) => waited.has(x.id)) : brandNew;
+      // Cooling down: what fired for the same item lately waits, unfired and
+      // unseen, so its newest id is asked about again next poll.
+      const cooldown = Math.max(0, fresh.watch?.cooldownMinutes ?? 0);
+      const cool = offCooldown(due, fresh.lastFiredBy ?? {}, cooldown, this.now());
+      const firing = cool.ready.slice(0, MAX_PER_POLL);
+      const backlog = cool.ready.length - firing.length;
+      const lastFiredBy = cooldown ? firedAt(fresh.lastFiredBy ?? {}, firing.map((x) => x.id), cooldown, this.now()) : undefined;
+      if (cool.held) this.deps.log(`triggers: ${fresh.name} holds ${cool.held} item${cool.held === 1 ? '' : 's'} handled in the last ${cooldown} min.`);
+      const pending = settle ? settled(fresh.pending ?? [], brandNew.map((x) => x.id), new Set(firing.map((x) => x.id)), answeredSet, inWatch) : undefined;
       // Kept: the repos still asked about, so one disconnected and connected
       // again is recorded afresh.
       const seededRepos = res.asked ? [...new Set([...(fresh.seededRepos ?? []).filter((r) => res.asked!.includes(r)), ...answered(res.answers)])] : undefined;
@@ -551,7 +583,7 @@ export class TriggerService {
       // backlog, or firing now) is kept; the backlog still to fire is not.
       const nowKnown = new Set([...quiet, ...firing.map((x) => x.id)]);
       const listed = res.answers.flatMap((a) => a.items.map((x) => x.id)).filter((x) => seen.has(x) || nowKnown.has(x));
-      this.patchState(id, { seen: keepSeen(fresh.seen ?? [], listed, answeredSet, inWatch), ...(seededRepos ? { seededRepos } : {}), lastPolledAt: this.now(), lastError });
+      this.patchState(id, { seen: keepSeen(fresh.seen ?? [], listed, answeredSet, inWatch), ...(seededRepos ? { seededRepos } : {}), ...(pending ? { pending } : {}), ...(lastFiredBy ? { lastFiredBy } : {}), lastPolledAt: this.now(), lastError });
       if (backlog > 0) this.deps.log(`triggers: ${fresh.name} has ${backlog} more new item${backlog === 1 ? '' : 's'}; they fire on the next polls.`);
       for (const item of firing) this.fire(fresh, item);
     } finally {
@@ -1335,6 +1367,51 @@ export function nextRepo(order: RepoRef[], window: number, calls: Array<ToolCall
     return repoLabel(order[at]);
   }
   return repoLabel(order[window < order.length ? window : 0]);
+}
+
+/// An item's key for a cooldown: its id before the last `@`, so every head
+/// of one pull request (`acme/api#42@9f3c…`) is the same item. An id whose
+/// `@` is followed by a dotted name is an address, not a head, and is its
+/// own key: `alice@acme.com` and `alice@other.org` are two items, not one.
+export function cooldownKey(id: string): string {
+  const at = id.lastIndexOf('@');
+  return at > 0 && !id.slice(at + 1).includes('.') ? id.slice(0, at) : id;
+}
+
+/// Of what is due, what may fire now: an item whose key fired less than
+/// `minutes` ago waits, and of several with one key only the first goes.
+/// `held`: how many wait.
+export function offCooldown<T extends { id: string }>(due: T[], last: Record<string, number>, minutes: number, now: number): { ready: T[]; held: number } {
+  if (!minutes) return { ready: due, held: 0 };
+  const taken = new Set<string>();
+  const ready = due.filter((x) => {
+    const key = cooldownKey(x.id);
+    if (taken.has(key) || now - (last[key] ?? -Infinity) < minutes * 60_000) return false;
+    taken.add(key);
+    return true;
+  });
+  return { ready, held: due.length - ready.length };
+}
+
+/// When each item last fired, after a poll: what fired now, and what fired
+/// within the cooldown. Older entries no longer hold anything back.
+export function firedAt(last: Record<string, number>, fired: string[], minutes: number, now: number): Record<string, number> {
+  const out = Object.fromEntries(Object.entries(last).filter(([, at]) => now - at < minutes * 60_000));
+  for (const id of fired) out[cooldownKey(id)] = now;
+  return out;
+}
+
+/// What still waits to settle after a poll. `old`: what waited before it.
+/// `unseen`: what this poll listed that hasn't fired, in order. Kept: what
+/// it listed and didn't fire (newly listed, or due but past this poll's
+/// cap), and what waited in a repo of the watch that wasn't asked or didn't
+/// answer (its next answer decides). Dropped: what fired, and what a repo
+/// that answered no longer lists: pushed to again, closed or merged.
+export function settled(old: string[], unseen: string[], fired: Set<string>, answered: Set<string> | null, inWatch: Set<string> | null, max = MAX_SEEN): string[] {
+  const repoOf = (id: string) => id.slice(0, Math.max(0, id.indexOf('#')));
+  const listed = new Set(unseen);
+  const elsewhere = old.filter((id) => !listed.has(id) && !!answered && !answered.has(repoOf(id)) && !!inWatch?.has(repoOf(id)));
+  return [...new Set([...elsewhere, ...unseen.filter((id) => !fired.has(id))])].slice(-max);
 }
 
 /// The seen list after a poll, so an id still listed is never dropped for

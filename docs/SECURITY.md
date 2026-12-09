@@ -91,6 +91,12 @@ every team stage until you come back or start it yourself.
 
 On macOS, flow steps that run an agent with permission prompts turned off are started inside a Seatbelt write jail. The step can write only its working folder, the repository's git directory (except `hooks` and `config`), temporary folders, and the few state folders its CLI needs to run. Claude's settings, hooks, plugin cache and MCP config stay read-only, and npm/uv caches are redirected to a per-run temp folder. A step that cannot be jailed on its transport is stopped rather than run unjailed.
 
+Some files stay read-only inside the jail even when the folder holding them is writable, because a later, unjailed tool would run or obey them: the project's `.mcp.json`, `.claude/` and `.overcli/` (which holds the project's flows), and build-tool config under your home folder (Gradle's `init.d`, `init.gradle` and `gradle.properties`; Maven's `settings.xml`, `settings-security.xml` and `toolchains.xml`; `.npmrc` and `.yarnrc`).
+
+**Exceptions for one flow.** In Settings you can let one flow write extra folders (for example `~/.gradle` or `~/.m2`, for a build's caches and locks), or switch the sandbox off for that flow. Only you can set one: it is kept in your own settings, never in the flow file, and a flow a worker drafted never gets one. Each exception is pinned to the flow file's content when you allow it. Any change to the file, by a step, a pull or an edit, pauses the exception and the flow runs fully sandboxed until you allow the new version. Your home folder, anything above it and `/` are refused as extra folders.
+
+A folder you allow is writable in full apart from the files above. Granting `~/.gradle` or `~/.m2` therefore lets a step change cached dependencies and wrapper downloads that your own later builds use: allow it only for flows whose inputs you trust.
+
 Limits: the jail restricts writes, not reads or network access. Codex, Gemini and Copilot keep config and state in one folder, so that whole folder is writable. Sandboxing is macOS-only.
 
 ## macOS hardening

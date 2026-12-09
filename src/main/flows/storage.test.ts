@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useTestHost } from '../testHost';
 
-import { deleteFlow, saveFlow, validateFlowYaml } from './storage';
+import { deleteFlow, flowContentHash, loadAllFlows, saveFlow, validateFlowYaml } from './storage';
 import { parseFlowYaml } from '../../shared/flows/yaml';
 
 let userDataDir = '';
@@ -190,5 +190,19 @@ steps:
     if (!result.ok) return;
     expect(result.risks).toEqual([]);
     expect(fs.existsSync(result.filePath)).toBe(true);
+  });
+});
+
+describe('contentHash', () => {
+  it('is the sha256 of the file as read, and changes with any rewrite', () => {
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), 'flow-hash-'));
+    const file = path.join(projectPath, '.overcli', 'flows', 'build.yaml');
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, VALID_YAML);
+    const first = loadAllFlows({ projectPaths: [projectPath] }).find((f) => f.filePath === file)!;
+    expect(first.contentHash).toBe(flowContentHash(VALID_YAML));
+    fs.writeFileSync(file, VALID_YAML.replace('tools: [Read]', 'tools: [Read, Bash]'));
+    const second = loadAllFlows({ projectPaths: [projectPath] }).find((f) => f.filePath === file)!;
+    expect(second.contentHash).not.toBe(first.contentHash);
   });
 });

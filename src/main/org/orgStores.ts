@@ -409,6 +409,9 @@ export interface WorkerReview {
       appliedAt?: number;
       /// Its manager was told this change looks to have made things worse.
       worseToldAt?: number;
+      /// Never stored: the Tuning view adds it to an open suggestion whose job
+      /// or flow was changed by hand after the review that wrote it.
+      outdated?: { at: number; by: string };
       /// The fix overgo wrote and tried on a past job by itself.
       tested?: {
         yaml: string;

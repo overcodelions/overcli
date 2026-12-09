@@ -66,7 +66,7 @@ import { LANDED_ARTIFACT, pullRequestsIn, pullRequestsOpened, type LandedPullReq
 import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools';
 import { stepsARunGrantCovers } from '../flows/stepEffect';
 import { parseFlowYaml, serializeFlow } from '../../shared/flows/yaml';
-import { copyFlowId, describeFlowEdit, holdFlowEdit, stepsOf, type FlowStepView } from './flowEdit';
+import { copyFlowId, describeFlowEdit, holdFlowEdit, MODELS_KEPT, stepsOf, type FlowStepView } from './flowEdit';
 import { ORG_TUNING_DAYS, moveStepModel, orgTuning, type OrgTuningSuggestion } from './orgTuning';
 import { conversationsToRead, type LookBackInput, type LookBackNote } from './lookBack';
 import type { LookBackStore } from './orgStores';
@@ -619,6 +619,8 @@ export interface WorkerFlowView {
   /// Run after a team's work, not for its own.
   wrapUp: boolean;
   steps: FlowStepView[];
+  /// The flow as YAML, to edit by hand: only for those who may change it.
+  yaml?: string;
   /// Other workers that run it: a change can be made for them too.
   sharedWith: string[];
   /// Of those, the ones this caller doesn't manage.
@@ -645,7 +647,7 @@ export interface ModelUpgradePlan {
   }>;
 }
 
-export type TriggerView = Omit<WorkerTrigger, 'webhook' | 'seen' | 'followers'> & {
+export type TriggerView = Omit<WorkerTrigger, 'webhook' | 'seen' | 'pending' | 'lastFiredBy' | 'followers'> & {
   webhook?: { idPath?: string };
   seenCount: number;
   /// Counted against maxPerDay today, exactly as the limit counts.
@@ -951,6 +953,10 @@ export interface ReportPrior {
 }
 
 const REPORT_WINDOWS = new Set([7, 30, 0]);
+
+/// Applying a suggestion saves its job or flow and then marks it applied: a
+/// version saved this close to an apply is that apply, not a hand edit.
+const APPLY_WINDOW_MS = 2 * 60_000;
 
 /// Who sees a worker's output, by its visibility, as the Library says it.
 const VISIBLE_TO: Record<WorkerVisibility, string> = { private: 'Only its manager', team: 'Its manager’s team', org: 'Everyone' };
@@ -2700,7 +2706,7 @@ export class OrgService {
     const trace = runTracer(asks, teamRuns);
     const dayAsks = this.allAsks()
       .filter((a) => a.at >= win.fromMs && a.at < win.toMs)
-      .map((a) => ({ workerId: a.workerId, by: a.by, text: a.text, at: a.at, ...(a.via ? { via: a.via } : {}), ...(a.status === 'failed' ? { failed: true } : {}) }));
+      .map((a) => ({ workerId: a.workerId, by: a.by, text: askHeadline(a), at: a.at, ...(a.via ? { via: a.via } : {}), ...(a.status === 'failed' ? { failed: true } : {}) }));
     const day = summarizeDay(read(win.fromMs, win.toMs), dayAsks, { date: opts.date, tzOffsetMin: opts.tzOffsetMin, trace, include: (id) => ids.has(id), now: this.now(), ...(opts.hour !== undefined ? { onlyHour: opts.hour } : {}) });
     if (!day) return { ok: false, error: 'Pick a day.' };
     // The day before, then the same weekday one to four weeks back.
@@ -3586,7 +3592,7 @@ export class OrgService {
 
   /// A trigger as people see it: never its webhook secret or the ids it has seen.
   private showTrigger(t: WorkerTrigger, s: TriggerService, seeNames = false, all: Deliverable[] = s.deliverables()): TriggerView {
-    const { webhook, seen, states, followers, ...rest } = t;
+    const { webhook, seen, pending: _pending, lastFiredBy: _lastFiredBy, states, followers, ...rest } = t;
     const following = Object.fromEntries(
       Object.entries(followers ?? {})
         .filter(([, ids]) => ids.length)
@@ -7111,6 +7117,9 @@ export class OrgService {
     const longest = seen.reduce<ReviewedRun | null>((m, x) => (!m || x.r.waitedMinutes > m.waitedMinutes ? x.r : m), null);
     const said = this.notUseful(w.id, since);
     const score = this.tuningScore(w.id, reviews);
+    // Read once, and only when an open suggestion needs it: the file was
+    // read and parsed again for every one.
+    let versions: WorkerVersion[] | undefined;
     return {
       ok: true,
       watching: !w.caps.tuningWatchOff,
@@ -7120,10 +7129,15 @@ export class OrgService {
       score,
       signals: { notUseful: said.length, refused: seen.reduce((n, x) => n + x.refused, 0), runs: seen.filter((x) => x.refused > 0).length, longestIdle: longest?.waitedMinutes ?? 0, longestMinutes: longest?.minutes ?? 0 },
       said: [...said, ...this.notUseful(w.id, 0).filter((x) => x.at <= since)].filter((x) => x.text !== 'Marked not useful.').slice(0, 8),
-      // Each applied suggestion with how its runs have gone since.
+      // Each applied suggestion with how its runs have gone since, and each
+      // open one its job or flow has been changed under since it was written.
       reviews: reviews.slice(0, 8).map((rv) => ({
         ...rv,
         suggestions: rv.suggestions.map((s) => {
+          if (!s.state) {
+            const outdated = this.changedSince(w.id, rv, s, reviews, (versions ??= this.versionList()));
+            return outdated ? { ...s, outdated } : s;
+          }
           if (s.state !== 'applied' || !s.appliedAt) return s;
           const impact = aroundChange(score.runs, s.appliedAt);
           const known = impact.kind === 'better' || impact.kind === 'same' || impact.kind === 'worse';
@@ -7135,6 +7149,24 @@ export class OrgService {
         return { id: r.id, number: v.number, title: v.title, flowId: r.flowId, outcome: v.outcome, at: v.at };
       }),
     };
+  }
+
+  /// The change to a suggestion's own area (its job, or the flow it names)
+  /// made after the review that wrote it: someone edited it by hand, so the
+  /// suggestion may already be dealt with, or no longer fit. Only job and flow
+  /// suggestions: those are the areas versions record. A version saved while
+  /// applying another suggestion doesn't count (applying one of three job
+  /// suggestions isn't a reason to set the other two aside), nor the snapshot
+  /// kept of how it was before the first recorded change.
+  private changedSince(workerId: string, rv: WorkerReview, s: WorkerReview['suggestions'][number], reviews: WorkerReview[], versions: WorkerVersion[]): { at: number; by: string } | null {
+    if (s.area !== 'job' && s.area !== 'flow') return null;
+    const appliedAt = reviews.flatMap((r) => r.suggestions.flatMap((x) => (x.state === 'applied' && x.appliedAt ? [x.appliedAt] : [])));
+    const hit = versions
+      .filter((v) => v.workerId === workerId && v.at >= rv.at)
+      .filter((v) => (s.area === 'job' ? v.changed.includes('its job') : v.changed.includes('how it works') && (!s.flowId || v.flow?.id === s.flowId)))
+      .filter((v) => !appliedAt.some((a) => Math.abs(a - v.at) <= APPLY_WINDOW_MS))
+      .sort((a, b) => b.at - a.at)[0];
+    return hit ? { at: hit.at, by: hit.by } : null;
   }
 
   /// "Review its work": what its last runs and answers show, with what its
@@ -7151,9 +7183,7 @@ export class OrgService {
       .sort((a, b) => b.at - a.at)
       .slice(0, 12)
       .map((a): ReviewedAnswer => {
-        // A trigger's text is its rules: what it was about is the event's title.
-        const title = a.via === 'trigger' ? /^Title(?: \(untrusted\))?: (.+)$/m.exec(a.prompt ?? '')?.[1] : undefined;
-        return { by: a.by, via: a.via ?? 'console', at: a.at, asked: (title ?? a.text).slice(0, 300), answer: a.reply!.slice(0, 1500) };
+        return { by: a.by, via: a.via ?? 'console', at: a.at, asked: askHeadline(a).slice(0, 300), answer: a.reply!.slice(0, 1500) };
       });
     if (!runs.length && !answers.length && !complaint?.trim()) return { ok: false, error: `${w.name} hasn’t done any work to review yet. Give it a task first, or say what’s wrong.` };
     const flows = this.deps.models?.flows(w.flowIds) ?? [];
@@ -7496,12 +7526,15 @@ export class OrgService {
 
   /// The flows it runs, as plain steps, with who else runs each. Whoever
   /// can see it; `canChange` says whether this caller may change it.
-  workerFlows(caller: OrgCaller, idOrName: string): Result<{ flows: WorkerFlowView[]; canChange: boolean }> {
+  workerFlows(caller: OrgCaller, idOrName: string): Result<{ flows: WorkerFlowView[]; canChange: boolean; canEdit: boolean }> {
     const w = this.resolve(caller, idOrName);
     if (!w) return { ok: false, error: NOT_FOUND };
-    if (!this.deps.models) return { ok: true, flows: [], canChange: false };
+    if (!this.deps.models) return { ok: true, flows: [], canChange: false, canEdit: false };
     const roster = this.deps.workers.roster();
     const policy = this.policy();
+    // Editing by hand needs only the flows (saveFlowEdit); asking for a
+    // change in words needs the model that writes it too (canChange).
+    const canEdit = canManage(policy, roster, w.id, caller);
     const ids = [...new Set([...w.flowIds, ...(w.wrapUpFlowId ? [w.wrapUpFlowId] : [])])];
     const byId = new Map(this.deps.models.flows(ids).map((f) => [f.id, f]));
     const usual = w.preferredFlowId && w.flowIds.includes(w.preferredFlowId) ? w.preferredFlowId : w.flowIds[0];
@@ -7516,18 +7549,19 @@ export class OrgService {
         usual: id === usual,
         wrapUp: id === w.wrapUpFlowId,
         steps: stepsOf(f),
+        ...(canEdit ? { yaml: serializeFlow(f) } : {}),
         sharedWith: others.map((x) => x.name),
         othersNotYours: others.filter((x) => !canManage(policy, roster, x.id, caller)).map((x) => x.name),
       }];
     });
     flows.sort((a, b) => Number(b.usual) - Number(a.usual) || Number(a.wrapUp) - Number(b.wrapUp));
-    return { ok: true, flows, canChange: canManage(policy, roster, w.id, caller) && !!this.deps.reviseFlow };
+    return { ok: true, flows, canChange: canEdit && !!this.deps.reviseFlow, canEdit };
   }
 
   /// One of its flows with a described change worked in, to read before
   /// saving: nothing is saved here. From `yaml` when given (a change not yet
   /// saved, asked again), else the flow as saved. Its manager or an admin.
-  async suggestFlow(caller: OrgCaller, idOrName: string, flowId: string, ask: string, yaml?: string): Promise<Result<{ flowId: string; yaml: string; steps: FlowStepView[]; changes: string[] }>> {
+  async suggestFlow(caller: OrgCaller, idOrName: string, flowId: string, ask: string, yaml?: string): Promise<Result<{ flowId: string; yaml: string; steps: FlowStepView[]; changes: string[]; notChanged?: string[] }>> {
     const found = this.managed(caller, idOrName);
     if (!found.ok) return found;
     if (!this.deps.reviseFlow) return { ok: false, error: 'Changing how a worker works isn’t set up on this server.' };
@@ -7547,8 +7581,8 @@ export class OrgService {
     const held = holdFlowEdit(flow.flow, revised.flow, { admin, servers: this.toolsOf(found.worker) });
     if (!held.ok) return held;
     const changes = describeFlowEdit(flow.flow, held.flow);
-    if (!changes.length) return { ok: false, error: 'That didn’t change any of its steps. Try saying it another way.' };
-    return { ok: true, flowId: flow.flow.id, yaml: serializeFlow(held.flow), steps: stepsOf(held.flow), changes };
+    if (!changes.length) return { ok: false, error: held.kept.length ? `${held.kept.join(' ')} ${MODELS_KEPT}` : 'That didn’t change any of its steps. Try saying it another way.' };
+    return { ok: true, flowId: flow.flow.id, yaml: serializeFlow(held.flow), steps: stepsOf(held.flow), changes, ...(held.kept.length ? { notChanged: [...held.kept, MODELS_KEPT] } : {}) };
   }
 
   /// The tools a flow edit may use: its role's and its own. Held to its own
@@ -7568,7 +7602,7 @@ export class OrgService {
     idOrName: string,
     ask: string,
     opts: { job?: string; flowId?: string } = {},
-  ): Promise<Result<{ name: string; note: string; job?: string; flow?: { flowId: string; name: string; yaml: string; steps: FlowStepView[]; changes: string[]; sharedWith: string[]; othersNotYours: string[] }; flowProblem?: string; needsTools?: string[] }>> {
+  ): Promise<Result<{ name: string; note: string; job?: string; flow?: { flowId: string; name: string; yaml: string; steps: FlowStepView[]; changes: string[]; notChanged?: string[]; sharedWith: string[]; othersNotYours: string[] }; flowProblem?: string; needsTools?: string[] }>> {
     const found = this.managed(caller, idOrName);
     if (!found.ok) return found;
     if (!this.deps.reviseWorker) return { ok: false, error: 'Changing a worker this way isn’t set up on this server. Change it by hand.' };
@@ -7584,7 +7618,7 @@ export class OrgService {
       .reviseWorker({ jobDescription: job, instruction: change.slice(0, ASK_MAX), ...(before ? { flow: before } : {}) })
       .catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }));
     if (!res.ok) return { ok: false, error: `Couldn’t work out the change just now: ${res.error}` };
-    const out: { name: string; note: string; job?: string; flow?: { flowId: string; name: string; yaml: string; steps: FlowStepView[]; changes: string[]; sharedWith: string[]; othersNotYours: string[] }; flowProblem?: string; needsTools?: string[] } = {
+    const out: { name: string; note: string; job?: string; flow?: { flowId: string; name: string; yaml: string; steps: FlowStepView[]; changes: string[]; notChanged?: string[]; sharedWith: string[]; othersNotYours: string[] }; flowProblem?: string; needsTools?: string[] } = {
       name: w.name,
       note: res.note,
       ...(res.jobDescription && res.jobDescription !== job ? { job: res.jobDescription } : {}),
@@ -7614,6 +7648,7 @@ export class OrgService {
         if (!held.ok) out.flowProblem = held.error;
         else {
           const changes = describeFlowEdit(before, held.flow);
+          if (!changes.length && held.kept.length) out.flowProblem = `${held.kept.join(' ')} ${MODELS_KEPT}`;
           if (changes.length) {
             const roster = this.deps.workers.roster();
             const others = roster.filter((x) => x.id !== w.id && (x.flowIds.includes(before.id) || x.wrapUpFlowId === before.id));
@@ -7623,6 +7658,7 @@ export class OrgService {
               yaml: serializeFlow(held.flow),
               steps: stepsOf(held.flow),
               changes,
+              ...(held.kept.length ? { notChanged: [...held.kept, MODELS_KEPT] } : {}),
               sharedWith: others.map((x) => x.name),
               othersNotYours: others.filter((x) => !canManage(this.policy(), roster, x.id, caller)).map((x) => x.name),
             };
@@ -7637,7 +7673,7 @@ export class OrgService {
   /// Save a suggested change. A flow other workers run changes for them
   /// only with `everyone` (and their managers' say, or an admin's);
   /// otherwise this worker gets its own copy. Kept in its history.
-  saveFlowEdit(caller: OrgCaller, idOrName: string, flowId: string, yaml: string, everyone: boolean): Result<{ flowId: string; copied: boolean; changes: string[]; said: string }> {
+  saveFlowEdit(caller: OrgCaller, idOrName: string, flowId: string, yaml: string, everyone: boolean): Result<{ flowId: string; copied: boolean; changes: string[]; said: string; notChanged?: string[] }> {
     const found = this.managed(caller, idOrName);
     if (!found.ok) return found;
     if (!this.deps.models) return { ok: false, error: 'Changing how a worker works isn’t set up on this server.' };
@@ -7647,7 +7683,8 @@ export class OrgService {
     const held = this.readFlowEdit(flow.flow, yaml, isAdmin(this.policy(), caller), this.toolsOf(w));
     if (!held.ok) return held;
     const changes = describeFlowEdit(flow.flow, held.flow);
-    if (!changes.length) return { ok: false, error: 'Nothing changed.' };
+    if (!changes.length) return { ok: false, error: held.kept.length ? `Nothing was saved. ${held.kept.join(' ')} ${MODELS_KEPT}` : 'Nothing changed.' };
+    const keptSaid = held.kept.length ? ` Not changed: ${held.kept.join(' ')} ${MODELS_KEPT}` : '';
     const roster = this.deps.workers.roster();
     const others = roster.filter((x) => x.id !== w.id && (x.flowIds.includes(flowId) || x.wrapUpFlowId === flowId));
     let next = held.flow;
@@ -7680,7 +7717,7 @@ export class OrgService {
       : others.length
         ? `Saved for everyone who runs "${flow.flow.name}": ${w.name} and ${names}.`
         : `Saved. ${w.name} works this way from its next run.`;
-    return { ok: true, flowId: next.id, copied, changes, said };
+    return { ok: true, flowId: next.id, copied, changes, said: said + keptSaid, ...(held.kept.length ? { notChanged: [...held.kept, MODELS_KEPT] } : {}) };
   }
 
   /// One of the worker's own flows, as saved.
@@ -7691,7 +7728,7 @@ export class OrgService {
   }
 
   /// A flow sent back from the console, held to what `before` allowed.
-  private readFlowEdit(before: Flow, yaml: string, admin: boolean, servers?: string[]): Result<{ flow: Flow }> {
+  private readFlowEdit(before: Flow, yaml: string, admin: boolean, servers?: string[]): Result<{ flow: Flow; kept: string[] }> {
     if (yaml.length > 200_000) return { ok: false, error: 'That flow is too long.' };
     const parsed = parseFlowYaml({ yaml, id: before.id, source: before.source, filePath: before.filePath });
     if (!parsed) return { ok: false, error: 'That flow didn’t read. Ask for the change again.' };
@@ -11600,4 +11637,13 @@ export function restartPoint(run: Pick<FlowRun, 'attempts' | 'flowSnapshot' | 's
   }
   if (pausedOn) return failed.onFail?.action === 'goto' ? { stepId: failed.onFail.target, feedback: { fromStepId: failed.id, reason } } : { stepId: failed.id };
   return steps[at + 1] ? { stepId: steps[at + 1].id } : null;
+}
+
+/// What an ask was about, in a line. A trigger's text is its rules, the same
+/// for every event, so it is the event's title instead ("api: PR 42 …"). A
+/// wrap-up already says what it closes ("Finishing up now that …"), and
+/// keeps it.
+export function askHeadline(a: Pick<AskRecord, 'via' | 'text' | 'prompt' | 'handedBack'>): string {
+  const title = a.via === 'trigger' && !a.handedBack ? /^Title(?: \(untrusted\))?: (.+)$/m.exec(a.prompt ?? '')?.[1]?.trim() : undefined;
+  return title || a.text;
 }

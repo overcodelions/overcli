@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../../store';
+import { useFlowsStore } from '../../flowsStore';
+import { overrideState } from '@shared/flows/sandboxOverrides';
+import type { Flow } from '@shared/flows/schema';
+
 import {
   Backend,
   PermissionMode,
   EffortLevel,
   AppSettings,
+  FlowSandboxOverride,
   ThemePreference,
   BackendHealth,
   SlackStatus,
@@ -1926,6 +1931,143 @@ function LabsPane({
   );
 }
 
+/// Per-flow exceptions to the flow sandbox, kept in settings so only the
+/// person running a flow can loosen its jail (see shared/flows/sandboxOverrides.ts).
+function FlowSandboxExceptions({
+  overrides,
+  onChange,
+}: {
+  overrides: Record<string, FlowSandboxOverride>;
+  onChange: (next: Record<string, FlowSandboxOverride>) => void;
+}) {
+  const flows = useFlowsStore((s) => s.flows);
+  const pickable = flows.filter((f) => f.source !== 'generated' && !overrides[f.filePath]);
+  const flowAt = (filePath: string) => flows.find((f) => f.filePath === filePath);
+  function set(filePath: string, o: FlowSandboxOverride) {
+    onChange({ ...overrides, [filePath]: o });
+  }
+  function remove(filePath: string) {
+    const next = { ...overrides };
+    delete next[filePath];
+    onChange(next);
+  }
+  return (
+    <div className="rounded-lg bg-card-strong/40 px-3 py-2.5 space-y-2.5">
+      <div>
+        <div className="text-xs font-medium text-ink">Exceptions for one flow</div>
+        <div className="text-[11px] text-ink-faint mt-0.5">
+          For a flow whose build tools keep caches or locks outside the project (Gradle's ~/.gradle, Maven's ~/.m2). Prefer
+          allowing the folders it needs over switching the sandbox off. Build-tool config in them (Gradle init scripts and
+          gradle.properties, Maven settings.xml, .npmrc) stays read-only while the flow is sandboxed.
+        </div>
+      </div>
+      {Object.entries(overrides).map(([filePath, o]) => (
+        <FlowSandboxExceptionRow
+          key={filePath}
+          flow={flowAt(filePath)}
+          filePath={filePath}
+          value={o}
+          onChange={(v) => set(filePath, v)}
+          onRemove={() => remove(filePath)}
+        />
+      ))}
+      {pickable.length > 0 && (
+        <select
+          value=""
+          // Pinned to the flow's content as it is now: any later change to
+          // the file lapses the exception until it is allowed again.
+          onChange={(e) => {
+            const f = flowAt(e.target.value);
+            if (f) set(f.filePath, { writableDirs: [], contentHash: f.contentHash });
+          }}
+          className="bg-card-strong rounded px-2 py-1 text-xs focus:outline-none"
+        >
+          <option value="">Add an exception…</option>
+          {pickable.map((f) => (
+            <option key={f.filePath} value={f.filePath}>
+              {f.name}
+              {f.source === 'project' ? ' (project)' : ''}
+            </option>
+          ))}
+        </select>
+      )}
+    </div>
+  );
+}
+
+function FlowSandboxExceptionRow({
+  flow,
+  filePath,
+  value,
+  onChange,
+  onRemove,
+}: {
+  flow: Flow | undefined;
+  filePath: string;
+  value: FlowSandboxOverride;
+  onChange: (v: FlowSandboxOverride) => void;
+  onRemove: () => void;
+}) {
+  const joined = (value.writableDirs ?? []).join('\n');
+  const [text, setText] = useState(joined);
+  useEffect(() => setText(joined), [joined]);
+  function commit(raw: string) {
+    const dirs = [...new Set(raw.split('\n').map((d) => d.trim()).filter(Boolean))];
+    onChange({ ...value, writableDirs: dirs });
+  }
+  return (
+    <div className="rounded-md bg-card px-3 py-2 space-y-1.5">
+      <div className="flex items-center gap-2">
+        <div className="flex-1 min-w-0">
+          <div className="text-xs text-ink truncate">{flow?.name ?? 'Flow not found'}</div>
+          <div className="text-[10px] text-ink-faint font-mono truncate" title={filePath}>
+            {filePath}
+          </div>
+        </div>
+        <label className="flex items-center gap-1.5 text-[11px] text-ink-muted shrink-0">
+          <input type="checkbox" checked={value.off === true} onChange={(e) => onChange({ ...value, off: e.target.checked || undefined })} />
+          Don't sandbox
+        </label>
+        <button onClick={onRemove} className="text-[11px] text-ink-faint hover:text-ink shrink-0">
+          Remove
+        </button>
+      </div>
+      {flow && overrideState(flow, { flowSandboxOverrides: { [filePath]: value } }) === 'lapsed' && (
+        <div className="space-y-1">
+          <div className="flex items-center gap-2 text-[11px] text-amber-500">
+            <span className="flex-1">The flow has changed since you allowed this, so it's paused and the flow runs fully sandboxed. Check what it does now, then allow it again.</span>
+            <button onClick={() => onChange({ ...value, contentHash: flow.contentHash })} className="text-ink-muted hover:text-ink shrink-0 underline">
+              Allow this version
+            </button>
+          </div>
+          {/* What allowing it covers: the steps as they are now, with the
+              tools and permission mode each runs with. */}
+          <ol className="text-[10px] font-mono text-ink-faint">
+            {flow.steps.map((s, i) => (
+              <li key={s.id} className="truncate" title={(s.tools ?? []).join(', ')}>
+                {i + 1}. {s.id} · {(s.tools ?? []).length ? (s.tools ?? []).join(', ') : 'any tool'}
+                {s.permissionMode ? ` · ${s.permissionMode}` : ''}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {value.off ? (
+        <div className="text-[11px] text-amber-500">This flow's steps can write anywhere your user can.</div>
+      ) : (
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={(e) => commit(e.target.value)}
+          rows={Math.max(2, Math.min(6, text.split('\n').length))}
+          placeholder={'Also writable, one folder per line, e.g.\n~/.gradle\n~/.m2'}
+          className="w-full bg-card-strong/40 rounded px-2 py-1 text-xs font-mono text-ink placeholder:text-ink-faint focus:outline-none resize-none"
+        />
+      )}
+    </div>
+  );
+}
+
 function FlowsPane({ local, patch }: { local: AppSettings; patch: (p: Partial<AppSettings>) => void }) {
   return (
     <div className="space-y-5">
@@ -1942,6 +2084,12 @@ function FlowsPane({ local, patch }: { local: AppSettings; patch: (p: Partial<Ap
           value={local.sandboxFlowWrites !== false}
           onChange={(v) => patch({ sandboxFlowWrites: v })}
         />
+        {local.sandboxFlowWrites !== false && (
+          <FlowSandboxExceptions
+            overrides={local.flowSandboxOverrides ?? {}}
+            onChange={(next) => patch({ flowSandboxOverrides: Object.keys(next).length > 0 ? next : undefined })}
+          />
+        )}
         <Row
           label="Cost ceiling per run"
           help="Stop a single run once it has spent this much, and notify. Leave empty for no ceiling. This is a stop-loss rather than a hard cap — cost is only known once a turn reports, so one very expensive turn can overshoot. Separate from the workers' monthly treasury, which only decides whether a new shift may start."
