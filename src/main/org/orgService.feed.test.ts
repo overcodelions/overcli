@@ -53,7 +53,7 @@ function ask(id: string, workerId: string, at: number, by: OrgCaller): AskRecord
   return { id, workerId, workerName: workerId, by: by.name, ...(by.slackUserId ? { slackUserId: by.slackUserId } : {}), text: `q ${id}`, at, status: 'answered', reply: 'ok' };
 }
 
-function harness(opts: { runs?: FlowRun[]; journal?: Record<string, WorkerJournalEntry[]>; asks?: AskRecord[] } = {}) {
+function harness(opts: { runs?: FlowRun[]; journal?: Record<string, WorkerJournalEntry[]>; asks?: AskRecord[]; summaries?: OrgServiceDeps['runSummaries'] extends (() => infer T) | undefined ? T : never } = {}) {
   const roster = [
     worker('ana', { manager: { name: 'Pat', slackUserId: PAT }, visibility: 'org' }),
     worker('cal', { manager: { name: 'Sam', slackUserId: SAM }, visibility: 'private' }),
@@ -82,6 +82,7 @@ function harness(opts: { runs?: FlowRun[]; journal?: Record<string, WorkerJourna
     asks: { list: () => asks, save: (a) => (asks = a) },
     ratings: { list: () => ratings, save: (r) => (ratings = r) },
     now: () => NOW,
+    ...(opts.summaries ? { runSummaries: () => opts.summaries! } : {}),
   };
   return { svc: new OrgService(deps), ratings: () => ratings };
 }
@@ -295,6 +296,34 @@ describe('OrgService.runDetail', () => {
     expect(svc.runDetail(pat, 'hid').ok).toBe(false);
     expect(svc.runDetail(pat, 'nope').ok).toBe(false);
     expect(svc.runDetail(sam, 'hid').ok).toBe(true);
+  });
+
+  describe('a run the runtime has let go of', () => {
+    const summaries = [
+      { id: 'old', workerId: 'ana', flowName: 'Weekly digest', completed: true, costUSD: 0.42, createdAt: NOW - 30 * DAY, terminalAt: NOW - 30 * DAY + 120_000, wallClockMs: 120_000 },
+      { id: 'oldstop', workerId: 'ana', flowName: 'Weekly digest', completed: false, createdAt: NOW - 31 * DAY, terminalAt: NOW - 31 * DAY + 1000, wallClockMs: 1000 },
+      { id: 'oldhid', workerId: 'cal', flowName: 'Private', completed: true, terminalAt: NOW - 30 * DAY, wallClockMs: 1000 },
+    ];
+
+    it('still opens, from the run log, marked archived', () => {
+      const { svc } = harness({ runs, summaries });
+      const res = svc.runDetail(pat, 'old');
+      if (!res.ok) throw new Error(res.error);
+      expect(res.run).toEqual({ id: 'old', title: 'Weekly digest', state: 'ended', startedAt: NOW - 30 * DAY, endedAt: NOW - 30 * DAY + 120_000, steps: 0, costUSD: 0.42, archived: true });
+      expect(res.worker.id).toBe('ana');
+      expect(res.thread).toBeNull();
+      expect(res.recent.map((r) => r.runId)).toEqual(['r0', 'r1']);
+      expect(svc.runDetail(pat, 'oldstop')).toMatchObject({ ok: true, run: { state: 'stopped' } });
+    });
+
+    it('says it aged out on its other views, but only to someone who could see it', () => {
+      const { svc } = harness({ runs, summaries });
+      expect(svc.runSteps(pat, 'old')).toEqual({ ok: false, error: expect.stringContaining('too old') });
+      expect(svc.runLive(pat, 'old')).toEqual({ ok: false, error: expect.stringContaining('too old') });
+      expect(svc.runDetail(pat, 'oldhid')).toEqual({ ok: false, error: 'No run with that id that you can see.' });
+      expect(svc.runSteps(pat, 'oldhid')).toEqual({ ok: false, error: 'No run with that id that you can see.' });
+      expect(svc.runDetail(sam, 'oldhid').ok).toBe(true);
+    });
   });
 });
 

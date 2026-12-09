@@ -364,7 +364,7 @@ export function createOrgService(
       remove: (id) => workerEngine.remove(id),
       retired: () => workerEngine.retired(),
       bringBack: (id) => workerEngine.bringBack(id),
-      runErrand: (id, text, attachments, conversation, untrusted, mayLaunch, standalone) => workerEngine.runErrand(id, text, attachments, { ...(conversation ? { conversation } : {}), ...(untrusted ? { untrusted: true } : {}), ...(mayLaunch ? { mayLaunch: true } : {}), ...(standalone ? { standalone: true } : {}) }),
+      runErrand: (id, text, attachments, conversation, untrusted, mayLaunch, standalone, managerSaid) => workerEngine.runErrand(id, text, attachments, { ...(conversation ? { conversation } : {}), ...(untrusted ? { untrusted: true } : {}), ...(mayLaunch ? { mayLaunch: true } : {}), ...(standalone ? { standalone: true } : {}), ...(managerSaid ? { managerSaid } : {}) }),
       changesOf: (id) => workerEngine.changesOf(id),
       writesCode: (id) => {
         const w = workerEngine.get(id);

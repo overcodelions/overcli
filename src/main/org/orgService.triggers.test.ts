@@ -231,7 +231,7 @@ describe('whether a tool\'s keys sign in', () => {
 
 describe('a trigger starting work on its own', () => {
   const fire = (trust: Worker['trust'], starts: boolean, from?: string) => {
-    const seen: Array<{ text: string; untrusted?: boolean; mayLaunch?: boolean }> = [];
+    const seen: Array<{ text: string; untrusted?: boolean; mayLaunch?: boolean; managerSaid?: string }> = [];
     const w = { ...triage, trust };
     const h = harness(fakeTriggers(), {
       workers: {
@@ -240,8 +240,8 @@ describe('a trigger starting work on its own', () => {
         save: (x: Worker) => ({ ok: true, worker: x }),
         setEnabled: () => ({ ok: true }),
         remove: () => ({ ok: true }),
-        runErrand: async (_id: string, text: string, _a: unknown, _c: unknown, untrusted?: boolean, mayLaunch?: boolean) => {
-          seen.push({ text, untrusted, mayLaunch });
+        runErrand: async (_id: string, text: string, _a: unknown, _c: unknown, untrusted?: boolean, mayLaunch?: boolean, _s?: boolean, managerSaid?: string) => {
+          seen.push({ text, untrusted, mayLaunch, managerSaid });
           return { ok: false, error: 'no' };
         },
         journalFor: () => [],
@@ -249,7 +249,7 @@ describe('a trigger starting work on its own', () => {
         workerNames: () => [w.name],
       } as never,
     });
-    h.svc.startAsk(service, 'triage', 'Fix ACME-9', 'trigger', undefined, undefined, undefined, undefined, false, starts, from ? { slackUserId: from, where: 'Queue questions' } : undefined);
+    h.svc.startAsk(service, 'triage', 'Fix ACME-9', 'trigger', undefined, undefined, undefined, 'Remember: ACME-9 is a billing bug', false, starts, from ? { slackUserId: from, where: 'Queue questions' } : undefined);
     return seen[0];
   };
 
@@ -275,12 +275,15 @@ describe('a trigger starting work on its own', () => {
     expect(got).toMatchObject({ untrusted: true, mayLaunch: true });
     expect(got.text).toContain('Asked by Pat, your manager, in Slack.');
     expect(got.text).not.toContain('not your manager');
+    // Their own words, so what they tell it to remember is kept, not held for them.
+    expect(got.managerSaid).toBe('Remember: ACME-9 is a billing bug');
   });
 
   it('still proposes when someone else speaks there', () => {
     const got = fire('trusted', false, 'U0ACMESAM');
     expect(got.mayLaunch).toBe(false);
     expect(got.text).toContain('who is not your manager');
+    expect(got.managerSaid).toBeUndefined();
   });
 });
 

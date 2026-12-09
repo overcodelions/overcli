@@ -133,6 +133,49 @@ describe('a flow changed by saying so', () => {
     expect(held.ok && held.kept).toEqual(['“Plan” is still checked by Claude Sonnet 5.5, not Claude Opus 5.5.']);
   });
 
+  describe('when its manager may move models', () => {
+    const three = (steps: FlowStep[], big = 'claude-opus-5-5'): Flow => ({
+      ...flow(steps),
+      participants: [
+        { id: 'primary', name: 'Claude', backend: 'claude', model: 'claude-sonnet-5-5', kind: 'primary' },
+        { id: 'big', name: 'Big', backend: 'claude', model: big, kind: 'primary' },
+      ],
+    });
+
+    it('moves a step to a participant on another model, and says so', () => {
+      const was = three([step('plan'), step('change')]);
+      const held = holdFlowEdit(was, three([step('plan', { participantId: 'big' }), step('change')]), { admin: false, models: true });
+      if (!held.ok) throw new Error(held.error);
+      expect(held.flow.steps[0].participantId).toBe('big');
+      expect(held.kept).toEqual([]);
+      expect(describeFlowEdit(was, held.flow)).toEqual(['“Plan” runs on Claude Opus 5.5 instead of Claude Sonnet 5.5.']);
+    });
+
+    it('takes a participant’s new model in the catalog’s spelling, and refuses one the server doesn’t offer', () => {
+      const was = three([step('plan', { participantId: 'big' })]);
+      const held = holdFlowEdit(was, three([step('plan', { participantId: 'big' })], 'claude-fable-5.2'), { admin: false, models: true });
+      if (!held.ok) throw new Error(held.error);
+      expect(held.flow.participants[1].model).toBe('claude-fable-5-2');
+      expect(describeFlowEdit(was, held.flow)).toEqual(['“Plan” runs on Claude Fable 5.2 instead of Claude Opus 5.5.']);
+      expect(holdFlowEdit(was, three([step('plan')], 'claude-opus-9'), { admin: false, models: true })).toEqual({ ok: false, error: expect.stringContaining('isn’t a claude model this server offers') });
+    });
+
+    it('moves a step’s critic, and names it rather than a vaguer change', () => {
+      const checked = flow([step('plan', { rebound: { critic: { backend: 'claude', model: 'claude-sonnet-5-5' }, mode: 'review', maxIters: 2 } })]);
+      const held = holdFlowEdit(checked, flow([step('plan', { rebound: { critic: { backend: 'claude', model: 'claude-opus-5-5' }, mode: 'review', maxIters: 2 } })]), { admin: false, models: true });
+      if (!held.ok) throw new Error(held.error);
+      expect(describeFlowEdit(checked, held.flow)).toEqual(['“Plan” is checked by Claude Opus 5.5 instead of Claude Sonnet 5.5.']);
+    });
+
+    it('still keeps an outside step asking and its tools held', () => {
+      const after = three([step('plan'), step('change'), { ...push, effect: 'local', participantId: 'big' }]);
+      const held = holdFlowEdit(three([step('plan'), step('change'), push]), after, { admin: false, models: true });
+      if (!held.ok) throw new Error(held.error);
+      expect(held.flow.steps[2]).toMatchObject({ effect: 'external', participantId: 'big' });
+      expect(holdFlowEdit(before, flow([step('plan', { tools: ['WebFetch'] })]), { admin: false, models: true }).ok).toBe(false);
+    });
+  });
+
   it('drops a wider permission mode', () => {
     const held = holdFlowEdit(before, flow([step('plan', { permissionMode: 'bypassPermissions' }), step('change'), push]), { admin: false });
     expect(held.ok && held.flow.steps[0].permissionMode).toBeUndefined();
@@ -159,5 +202,27 @@ describe('a flow changed by saying so', () => {
   it('names a copy after the worker, clear of ones taken', () => {
     expect(copyFlowId('fix', 'Ada Lovelace', () => false)).toBe('fix-ada-lovelace');
     expect(copyFlowId('fix', 'Ada', (id) => id === 'fix-ada')).toBe('fix-ada-2');
+  });
+});
+
+describe('a new shell command in a changed flow', () => {
+  const gitLog = 'Bash(git -C /data/repos/* log:*)';
+  const asked = flow([step('plan', { tools: ['Read', gitLog] }), step('change'), push]);
+
+  it('is refused for a manager, saying who can allow it', () => {
+    const held = holdFlowEdit(before, asked, { admin: false });
+    expect(held).toMatchObject({ ok: false });
+    if (!held.ok) expect(held.error).toContain('Setup → Workers → Permissions');
+  });
+
+  it('is taken when the org already grants it, or an admin saves it', () => {
+    expect(holdFlowEdit(before, asked, { admin: false, granted: [gitLog] }).ok).toBe(true);
+    expect(holdFlowEdit(before, asked, { admin: true, anyCommand: true }).ok).toBe(true);
+  });
+
+  it('never opens every command, or a chained one, even for an admin', () => {
+    for (const t of ['Bash', 'Bash(git log; rm -rf /:*)', 'Bash(git log | sh:*)']) {
+      expect(holdFlowEdit(before, flow([step('plan', { tools: ['Read', t] }), step('change'), push]), { admin: true, anyCommand: true }).ok).toBe(false);
+    }
   });
 });

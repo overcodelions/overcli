@@ -57,7 +57,7 @@ export interface KitDef {
 
 export const KITS: readonly KitDef[] = [
   { id: 'java', label: 'Java', source: 'Amazon Corretto', versions: ['8', '11', '17', '21', '25'], homeVar: 'JAVA_HOME', probe: { bin: 'java', args: ['-version'] } },
-  { id: 'node', label: 'Node.js', source: 'nodejs.org', versions: ['18', '20', '22', '24', '26'], probe: { bin: 'node', args: ['--version'] } },
+  { id: 'node', label: 'Node.js', source: 'nodejs.org', versions: ['12', '18', '20', '22', '24', '26'], probe: { bin: 'node', args: ['--version'] } },
   { id: 'python', label: 'Python', source: 'python-build-standalone, through uv', versions: ['3.9', '3.10', '3.11', '3.12', '3.13', '3.14'], probe: { bin: 'python3', args: ['--version'] } },
   { id: 'go', label: 'Go', source: 'go.dev', versions: ['1.22', '1.23', '1.24', '1.25', '1.26'], homeVar: 'GOROOT', probe: { bin: 'go', args: ['version'] } },
   // For repos without the wrapper: a repo with gradlew fetches its own

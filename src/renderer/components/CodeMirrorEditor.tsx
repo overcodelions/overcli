@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef } from 'react';
 import {
+  Annotation,
   Compartment,
   EditorState,
   RangeSet,
@@ -752,6 +753,14 @@ const highlightRangeField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+/// Marks a transaction that loads `content` from outside (a disk read, a
+/// version restore) rather than an edit. The update listener must not echo
+/// those back through `onChange`: the parent treats every `onChange` as
+/// typing and flags the file dirty, and a dirty file ignores later disk
+/// changes. One reload therefore froze the pane on that version, with a
+/// lit Save button that would write the stale text back over the newer file.
+export const externalContentSync = Annotation.define<boolean>();
+
 export function CodeMirrorEditor({
   content,
   onChange,
@@ -945,7 +954,9 @@ export function CodeMirrorEditor({
         EditorView.updateListener.of((u) => {
           if (u.docChanged) {
             pendingRevealRef.current = false;
-            onChangeRef.current(u.state.doc.toString());
+            if (!u.transactions.some((tr) => tr.annotation(externalContentSync))) {
+              onChangeRef.current(u.state.doc.toString());
+            }
           }
           if (!u.selectionSet && !u.docChanged) return;
           const report = onSelectionChangeRef.current;
@@ -1008,6 +1019,7 @@ export function CodeMirrorEditor({
     if (current === content) return;
     view.dispatch({
       changes: { from: 0, to: current.length, insert: content },
+      annotations: externalContentSync.of(true),
     });
   }, [content]);
 

@@ -17,7 +17,7 @@ import { summarizeDay, type DayActivity, type DaySummary } from '../../shared/or
 import { limitState, managerBudgets, paceFor, personSpendOn, runTracer, spendBreakdown, spendByDay, spendDayWindow, useOfOthers, usersByWorker, type DatedRunCost, type ManagerBudget, type RunCost, type SpendAsk, type SpendBreakdown, type SpendDay, type SpendSource, type SpendTeamRun, type WorkerUser } from '../../shared/org/spendView';
 import { randomUUID } from 'node:crypto';
 import type { Flow, FlowRun, FlowRunState } from '../../shared/flows/schema';
-import { isGatingReviewStep, isReviewApproved } from '../flows/runtime';
+import { isGatingReviewStep, isReviewApproved, trialAllowsMcp } from '../flows/runtime';
 import { applyFlowModelUpgrade, planFlowModelUpgrade, shortModelChangeLabel } from '../../shared/flows/modelUpgrade';
 import { rebindMissingBackends } from '../../shared/flows/templateResolver';
 import { pickDrafterBackend } from '../../shared/flows/drafterBackend';
@@ -27,7 +27,7 @@ import type { RunChanges } from './runChanges';
 import { ticketFlowId, ticketFlowYaml, trackerOf } from './ticketFollowUp';
 import type { WorkerSpendItem } from '../flows/runSummaryLog';
 import { flowRunTitle, resolveRunStepModel, resolveStepModel } from '../../shared/flows/schema';
-import type { ModelCeiling } from '../../shared/flows/modelCeiling';
+import { aboveCeiling, capModel, workerModelCeiling, type ModelCeiling } from '../../shared/flows/modelCeiling';
 import { stepLabel } from './flowEdit';
 import type { HireMessage, Worker, WorkerAudience, WorkerManager, WorkerErrandResult, WorkerJournalEntry, WorkerTrustLevel, WorkerVisibility } from '../../shared/flows/worker';
 import { ANSWERS_AT_ONCE, ANSWERS_AT_ONCE_MAX, WORKER_NOTE_MAX, isCodingWorker, isSlackUserId, validateOrgFields, workerTagline, SLACK_TAG_MAX } from '../../shared/flows/worker';
@@ -66,7 +66,8 @@ import { LANDED_ARTIFACT, pullRequestsIn, pullRequestsOpened, type LandedPullReq
 import { isReadOnlyMcpTool, parseMcpToolName } from '../../shared/flows/mcpTools';
 import { stepsARunGrantCovers } from '../flows/stepEffect';
 import { parseFlowYaml, serializeFlow } from '../../shared/flows/yaml';
-import { copyFlowId, describeFlowEdit, holdFlowEdit, MODELS_KEPT, stepsOf, type FlowStepView } from './flowEdit';
+import { copyFlowId, describeFlowEdit, holdFlowEdit, MODELS_KEPT, stepsOf, type FlowEditRules, type FlowStepView } from './flowEdit';
+import { commandGrant } from '../../shared/org/access';
 import { ORG_TUNING_DAYS, moveStepModel, orgTuning, type OrgTuningSuggestion } from './orgTuning';
 import { conversationsToRead, type LookBackInput, type LookBackNote } from './lookBack';
 import type { LookBackStore } from './orgStores';
@@ -97,7 +98,7 @@ import type { Discovery, SignInSummary } from './toolSignIn';
 import type { Deliverable, Destination, TriggerService, WorkerTrigger } from './triggers';
 import { argsFor, LISTEN_RULES, untrusted } from './triggers';
 import type { CoverageRule, PrLimits, RiskRules } from './prGate';
-import { checkGrantWarning, newPullRequestLink, prFlowId as prFlowIdFor, prFlowYaml as prFlowFor, workspaceFlowId, workspaceFlowYaml, type ConnectedRepo, type OrgWorkspace } from './repos';
+import { checkGrantWarning, newPullRequestLink, pullRequestBase, prFlowId as prFlowIdFor, prFlowYaml as prFlowFor, workspaceFlowId, workspaceFlowYaml, type ConnectedRepo, type OrgWorkspace } from './repos';
 import type { ModelProvider, SecretStatus } from './secrets/service';
 import type { ToolTrouble } from './toolHealth';
 import { HANDBOOK_MAX, WORKER_VERSIONS_KEPT } from './orgStores';
@@ -767,12 +768,18 @@ const TEST_WAIT_MS = 3 * 3_600_000;
 const ASK_MAX = 12_000;
 
 /// One side of a test run's comparison.
+/// What a run page says of a run the runtime has let go of.
+const AGED_OUT_RUN = 'This run is too old to show in full: overgo keeps the step-by-step record of only its most recent worker runs.';
+
 export interface TrialSide {
   number: number;
   outcome: string;
   minutes: number;
   waitedMinutes: number;
+  /// Refused as any run's would be: outside its tools.
   refused: number;
+  /// A test run's calls that would have changed something outside, held back.
+  held?: number;
   errors: number;
 }
 
@@ -978,7 +985,9 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     /// `mayLaunch`: asked by someone else, of a worker that only reads.
     /// `standalone`: a trigger's event, planned in a session of its own
     /// rather than the worker's desk (WorkerEngine.runErrand).
-    runErrand(id: UUID, instruction: string, attachments?: Attachment[], conversation?: string, untrusted?: boolean, mayLaunch?: boolean, standalone?: boolean): Promise<{ ok: true; result: WorkerErrandResult } | { ok: false; error: string }>;
+    /// `managerSaid`: the manager's own words, when an untrusted ask is them
+    /// speaking in Slack (WorkerEngine.runErrand).
+    runErrand(id: UUID, instruction: string, attachments?: Attachment[], conversation?: string, untrusted?: boolean, mayLaunch?: boolean, standalone?: boolean, managerSaid?: string): Promise<{ ok: true; result: WorkerErrandResult } | { ok: false; error: string }>;
     /// What its work could change; empty when it only reads. Absent: every
     /// worker counts as one that could change something.
     changesOf?(id: UUID): string[];
@@ -1040,7 +1049,7 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
   /// Workers' own turns outside any run since then: planning, desk answers,
   /// supervisor replies (turnCostLog.ts). For Setup → Tuning's cost fixes.
   turnCosts?(sinceMs: number): ReadonlyArray<{ workerId?: string; kind: string; costUSD: number; at: number }>;
-  runSummaries?(): ReadonlyArray<{ id: string; workerId?: string; createdAt?: number; terminalAt: number; wallClockMs: number; pullRequestsOpened?: number }>;
+  runSummaries?(): ReadonlyArray<{ id: string; workerId?: string; flowName?: string; completed?: boolean; costUSD?: number; createdAt?: number; terminalAt: number; wallClockMs: number; pullRequestsOpened?: number }>;
   rejectRun(runId: UUID): { ok: true } | { ok: false; error: string };
   /// Stop a worker's run that is going: its batch, so nothing queued behind
   /// it starts either. Absent: runs can't be stopped from here.
@@ -1125,7 +1134,7 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
   /// kept in memory only.
   published?: PublishedStore;
   /// What a run has done so far, step by step (see flows/runActivity.ts).
-  runActivity?(runId: UUID, after: number): Array<{ at: number; kind: 'tool' | 'said' | 'error' | 'denied'; text: string }>;
+  runActivity?(runId: UUID, after: number): Array<{ at: number; kind: 'tool' | 'said' | 'error' | 'denied'; text: string; tool?: string }>;
   /// The server log's lines that name any of `needles` (a run's id, its
   /// conversations), the last `limit` of them. For a run's Logs view.
   sessionLog?(needles: string[], limit: number): string[] | Promise<string[]>;
@@ -1712,6 +1721,11 @@ export interface RunListItem {
   startedAt: number;
   costUSD?: number;
 }
+
+/// How long a drafted flow change can be saved or tried by its id.
+const FLOW_DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
+/// Drafts kept at once, across workers.
+const FLOW_DRAFTS_KEPT = 200;
 
 export class OrgService {
   constructor(private readonly deps: OrgServiceDeps) {}
@@ -2554,7 +2568,7 @@ export class OrgService {
     const from = manages
       ? ''
       : managerSpeaks
-        ? `(Asked by ${boss!.name}, your manager, in Slack. Do it as you would any ask of theirs.)\n`
+        ? `(Asked by ${boss!.name}, your manager, in Slack. Do it as you would any ask of theirs. Their own message is their word: a standing change they tell you here follows STANDING CHANGES, as at your desk.)\n`
       : startsAlone
         ? `${TRIGGER_STARTS}\n`
         : readsOnly
@@ -2582,7 +2596,7 @@ export class OrgService {
       ...(attachments?.length ? { attachments: attachments.length } : {}),
     };
     this.putAsk(record);
-    const done = this.finishAsk(record, this.deps.workers.runErrand(w.id, from + context + text, attachments?.length ? attachments : undefined, conversation, !manages, readsOnly || startsAlone || openToAll || managerSpeaks, standaloneAsk(via, conversation)));
+    const done = this.finishAsk(record, this.deps.workers.runErrand(w.id, from + context + text, attachments?.length ? attachments : undefined, conversation, !manages, readsOnly || startsAlone || openToAll || managerSpeaks, standaloneAsk(via, conversation), managerSpeaks ? said : undefined));
     return { ok: true, askId: record.id, done, ...(use?.state === 'warn' ? { warning: `You've used ${use.text} on ${w.name} this month. It stops taking work from you at the limit.` } : {}) };
   }
 
@@ -5907,6 +5921,7 @@ export class OrgService {
     const r = this.deps.runs.getRun(runId);
     const roster = this.deps.workers.roster();
     const policy = this.policy();
+    if (!r) return this.noRun(caller, runId);
     if (!r?.workerId || !canSee(policy, roster, r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
     // Whether the caller may act on it (stop it, carry it on, read its logs),
     // so the live view offers only what will work. The same rule as stopRun.
@@ -5968,6 +5983,7 @@ export class OrgService {
 
   runSteps(caller: OrgCaller, runId: UUID): Result<{ steps: Array<{ id: string; output?: string; body?: string; startedAt?: number; endedAt?: number; outcome?: string; costUSD?: number; error?: string; activity: Array<{ at: number; kind: string; text: string }> }>; withheld?: string[] }> {
     const r = this.deps.runs.getRun(runId);
+    if (!r) return this.noRun(caller, runId);
     if (!r?.workerId || !canSee(this.policy(), this.deps.workers.roster(), r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
     // Each step's timing and outcome for anyone who sees the worker; what it
     // wrote and did only for those who may see its repos.
@@ -6000,6 +6016,7 @@ export class OrgService {
   /// is the report you read in the thread; these are what it made.
   runFiles(caller: OrgCaller, runId: UUID): Result<{ files: Array<{ name: string; bytes?: number }>; withheld?: string[] }> {
     const r = this.deps.runs.getRun(runId);
+    if (!r) return this.noRun(caller, runId);
     if (!r?.workerId || !canSee(this.policy(), this.deps.workers.roster(), r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
     // The run names its own files, after what it found.
     const hidden = this.reposHiddenInRun(caller, r.workerId);
@@ -6008,13 +6025,55 @@ export class OrgService {
     return { ok: true, files };
   }
 
+  /// A run the runtime no longer holds (it keeps only its newest worker
+  /// runs in full, see MAX_RETAINED_WORKER_RUNS) but the all-time run log
+  /// still has a line for, when the caller can see its worker. Links from
+  /// Slack, tickets and the Library outlive the run itself.
+  private agedOutRun(caller: OrgCaller, runId: UUID) {
+    const s = this.deps.runSummaries?.().find((x) => x.id === runId);
+    if (!s?.workerId || !canSee(this.policy(), this.deps.workers.roster(), s.workerId, caller)) return null;
+    return s as typeof s & { workerId: string };
+  }
+
+  /// Why a run can't be shown: gone from memory but still in the log (for
+  /// someone who could see it), or not one the caller can see at all. The
+  /// two read the same to anyone who couldn't see the run anyway.
+  private noRun(caller: OrgCaller, runId: UUID): { ok: false; error: string } {
+    return { ok: false, error: this.agedOutRun(caller, runId) ? AGED_OUT_RUN : 'No run with that id that you can see.' };
+  }
+
+  /// The run page for an aged-out run: what the log kept (its flow, worker,
+  /// when, how long, what it cost, whether it was stopped), marked archived
+  /// so the page says its steps and thread are gone instead of erroring.
+  private agedOutRunDetail(caller: OrgCaller, runId: UUID): ReturnType<OrgService['runDetail']> {
+    const s = this.agedOutRun(caller, runId);
+    const roster = this.deps.workers.roster();
+    const w = s ? roster.find((x) => x.id === s.workerId) : undefined;
+    if (!s || !w) return { ok: false, error: 'No run with that id that you can see.' };
+    const manager = managerFor(roster, w.id);
+    const endedAt = s.terminalAt;
+    const startedAt = s.createdAt ?? Math.max(0, endedAt - s.wallClockMs);
+    return {
+      ok: true,
+      worker: { id: w.id, name: w.name, enabled: w.enabled, ...(manager ? { manager: manager.name } : {}) },
+      run: { id: s.id, title: s.flowName || 'A run', state: s.completed === false ? 'stopped' : 'ended', startedAt, endedAt, steps: 0, ...(s.costUSD ? { costUSD: s.costUSD } : {}), archived: true },
+      thread: null,
+      waiting: [],
+      youManage: canManage(this.policy(), roster, w.id, caller),
+      recent: this.endedRuns(w.id)
+        .slice(0, 12)
+        .map((x) => ({ runId: x.id, title: flowRunTitle(x), at: x.createdAt, minutes: Math.max(0, Math.round((OrgService.runEndedAt(x) - x.createdAt) / 60_000)), outcome: OrgService.runOutcome(x) })),
+    };
+  }
+
   /// One run on a page of its own, for whoever can see its worker: the run,
   /// the thread it belongs to (what set it off, follow-ups after it), what
   /// waits on it, and the worker's last runs beside it, so one that went
   /// wrong stands out. What a link from Slack, a ticket or the Library opens.
   runDetail(caller: OrgCaller, runId: UUID): Result<{
     worker: { id: UUID; name: string; enabled: boolean; manager?: string };
-    run: { id: UUID; title: string; state: string; startedAt: number; endedAt?: number; steps: number; costUSD?: number; error?: string; pause?: RunPause };
+    /// `archived`: aged out of the runtime, rebuilt from the run log; no steps or thread.
+    run: { id: UUID; title: string; state: string; startedAt: number; endedAt?: number; steps: number; costUSD?: number; error?: string; pause?: RunPause; archived?: true };
     thread: WorkThread | null;
     waiting: WaitingItem[];
     youManage: boolean;
@@ -6023,6 +6082,7 @@ export class OrgService {
   }> {
     const r = this.deps.runs.getRun(runId);
     const roster = this.deps.workers.roster();
+    if (!r) return this.agedOutRunDetail(caller, runId);
     if (!r?.workerId || !canSee(this.policy(), roster, r.workerId, caller)) return { ok: false, error: 'No run with that id that you can see.' };
     const w = roster.find((x) => x.id === r.workerId);
     if (!w) return { ok: false, error: 'No run with that id that you can see.' };
@@ -7469,7 +7529,7 @@ export class OrgService {
     if (!flow.ok) return flow;
     let base = flow.flow;
     if (args.yaml) {
-      const held = this.readFlowEdit(flow.flow, args.yaml, isAdmin(this.policy(), caller), this.toolsOf(w));
+      const held = this.readFlowEdit(flow.flow, args.yaml, this.editRules(caller, w));
       if (!held.ok) return held;
       base = held.flow;
     }
@@ -7499,7 +7559,11 @@ export class OrgService {
     const side = (r: FlowRun): TrialSide => {
       const v = this.reviewedRun(r);
       const activity = this.deps.runActivity?.(r.id, 0) ?? [];
-      return { number: v.number, outcome: v.outcome, minutes: v.minutes, waitedMinutes: v.waitedMinutes, refused: activity.filter((a) => a.kind === 'denied').length, errors: activity.filter((a) => a.kind === 'error').length };
+      const denied = activity.filter((a) => a.kind === 'denied');
+      // A test run refuses every call that would change something outside, by
+      // design: those are held back, not refused, and aren't counted against it.
+      const held = r.trial ? denied.filter((a) => a.tool?.startsWith('mcp__') && !trialAllowsMcp(a.tool)).length : 0;
+      return { number: v.number, outcome: v.outcome, minutes: v.minutes, waitedMinutes: v.waitedMinutes, refused: denied.length - held, ...(held ? { held } : {}), errors: activity.filter((a) => a.kind === 'error').length };
     };
     const before = beforeRunId ? this.deps.runs.getRun(beforeRunId) : null;
     const item = o.items[0];
@@ -7561,7 +7625,7 @@ export class OrgService {
   /// One of its flows with a described change worked in, to read before
   /// saving: nothing is saved here. From `yaml` when given (a change not yet
   /// saved, asked again), else the flow as saved. Its manager or an admin.
-  async suggestFlow(caller: OrgCaller, idOrName: string, flowId: string, ask: string, yaml?: string): Promise<Result<{ flowId: string; yaml: string; steps: FlowStepView[]; changes: string[]; notChanged?: string[] }>> {
+  async suggestFlow(caller: OrgCaller, idOrName: string, flowId: string, ask: string, yaml?: string): Promise<Result<{ flowId: string; draftId: string; yaml: string; steps: FlowStepView[]; changes: string[]; notChanged?: string[] }>> {
     const found = this.managed(caller, idOrName);
     if (!found.ok) return found;
     if (!this.deps.reviseFlow) return { ok: false, error: 'Changing how a worker works isn’t set up on this server.' };
@@ -7572,23 +7636,61 @@ export class OrgService {
     const admin = isAdmin(this.policy(), caller);
     let base = flow.flow;
     if (yaml) {
-      const held = this.readFlowEdit(flow.flow, yaml, admin, this.toolsOf(found.worker));
+      const held = this.readFlowEdit(flow.flow, yaml, this.editRules(caller, found.worker));
       if (!held.ok) return held;
       base = held.flow;
     }
     const revised = await this.deps.reviseFlow({ flow: base, ask: change.slice(0, ASK_MAX) }).catch((e: unknown) => ({ ok: false as const, error: e instanceof Error ? e.message : String(e) }));
     if (!revised.ok) return { ok: false, error: `Couldn’t write a new version just now: ${revised.error}` };
-    const held = holdFlowEdit(flow.flow, revised.flow, { admin, servers: this.toolsOf(found.worker) });
+    const held = holdFlowEdit(flow.flow, revised.flow, this.editRules(caller, found.worker));
     if (!held.ok) return held;
     const changes = describeFlowEdit(flow.flow, held.flow);
     if (!changes.length) return { ok: false, error: held.kept.length ? `${held.kept.join(' ')} ${MODELS_KEPT}` : 'That didn’t change any of its steps. Try saying it another way.' };
-    return { ok: true, flowId: flow.flow.id, yaml: serializeFlow(held.flow), steps: stepsOf(held.flow), changes, ...(held.kept.length ? { notChanged: [...held.kept, MODELS_KEPT] } : {}) };
+    const notChanged = [...(held.kept.length ? [...held.kept, MODELS_KEPT] : []), ...this.overLimit(found.worker, flow.flow, held.flow)];
+    const draftYaml = serializeFlow(held.flow);
+    return { ok: true, flowId: flow.flow.id, draftId: this.keepFlowDraft(found.worker.id, flow.flow.id, draftYaml), yaml: draftYaml, steps: stepsOf(held.flow), changes, ...(notChanged.length ? { notChanged } : {}) };
   }
 
   /// The tools a flow edit may use: its role's and its own. Held to its own
   /// alone, a QA worker's flow couldn't name the test-systems its role gives it.
   private toolsOf(w: Worker): string[] {
     return workerRunTools(roleToolsFor(w, this.policy().roles), w.mcpServers);
+  }
+
+  /// What a flow edit by this caller may give the worker's steps: its tools'
+  /// servers, whatever the org already lets every worker use (Setup →
+  /// Workers → Permissions), and, for an admin or an org at `everything`, a
+  /// new narrowed shell command. Its manager or an admin moves models.
+  private editRules(caller: OrgCaller, w: Worker): FlowEditRules {
+    const policy = this.policy();
+    const admin = isAdmin(policy, caller);
+    const access = policy.workerAccess;
+    // Its listed commands, as the run is given them, and its named tools:
+    // not its level's file tools, which a flow's steps still only keep.
+    const commands = access && (access.level === 'shell' || access.level === 'everything') ? (access.commands ?? []).flatMap((c) => commandGrant(c) ?? []) : [];
+    const granted = [...commands, ...(access?.tools ?? [])];
+    return { admin, servers: this.toolsOf(w), models: true, granted, anyCommand: admin || access?.level === 'everything' };
+  }
+
+  /// A draft from suggestFlow, by the id it gave, so a save or a test run
+  /// needn't send the whole flow back. Only for the worker and flow it was
+  /// drafted for; gone after a day or a restart (draft it again).
+  flowDraft(caller: OrgCaller, idOrName: string, flowId: string, draftId: string): Result<{ yaml: string }> {
+    const found = this.managed(caller, idOrName);
+    if (!found.ok) return found;
+    const d = this.flowDrafts.get(draftId);
+    if (!d || d.workerId !== found.worker.id || d.flowId !== flowId || this.now() - d.at > FLOW_DRAFT_TTL_MS) {
+      return { ok: false, error: 'That draft isn’t here any more. Draft the change again, or pass its yaml.' };
+    }
+    return { ok: true, yaml: d.yaml };
+  }
+
+  private keepFlowDraft(workerId: string, flowId: string, yaml: string): string {
+    const id = randomUUID();
+    this.flowDrafts.set(id, { workerId, flowId, yaml, at: this.now() });
+    // Oldest first out: a Map keeps insertion order.
+    while (this.flowDrafts.size > FLOW_DRAFTS_KEPT) this.flowDrafts.delete(this.flowDrafts.keys().next().value!);
+    return id;
   }
 
   /// One change, said once, routed to whichever of its job and its usual flow
@@ -7644,7 +7746,7 @@ export class OrgService {
         out.needsTools = needs;
         out.flowProblem = `How it works would use ${needs.join(' and ')}, which ${w.name} doesn’t have yet. Give it ${needs.length === 1 ? 'that' : 'those'}, then rewrite again.`;
       } else {
-        const held = holdFlowEdit(before, res.flow, { admin: isAdmin(this.policy(), caller), servers: this.toolsOf(w) });
+        const held = holdFlowEdit(before, res.flow, this.editRules(caller, w));
         if (!held.ok) out.flowProblem = held.error;
         else {
           const changes = describeFlowEdit(before, held.flow);
@@ -7680,11 +7782,11 @@ export class OrgService {
     const w = found.worker;
     const flow = this.ownFlow(w, flowId);
     if (!flow.ok) return flow;
-    const held = this.readFlowEdit(flow.flow, yaml, isAdmin(this.policy(), caller), this.toolsOf(w));
+    const held = this.readFlowEdit(flow.flow, yaml, this.editRules(caller, w));
     if (!held.ok) return held;
     const changes = describeFlowEdit(flow.flow, held.flow);
     if (!changes.length) return { ok: false, error: held.kept.length ? `Nothing was saved. ${held.kept.join(' ')} ${MODELS_KEPT}` : 'Nothing changed.' };
-    const keptSaid = held.kept.length ? ` Not changed: ${held.kept.join(' ')} ${MODELS_KEPT}` : '';
+    const keptSaid = (held.kept.length ? ` Not changed: ${held.kept.join(' ')} ${MODELS_KEPT}` : '') + this.overLimit(w, flow.flow, held.flow).map((x) => ` ${x}`).join('');
     const roster = this.deps.workers.roster();
     const others = roster.filter((x) => x.id !== w.id && (x.flowIds.includes(flowId) || x.wrapUpFlowId === flowId));
     let next = held.flow;
@@ -7727,12 +7829,30 @@ export class OrgService {
     return flow ? { ok: true, flow } : { ok: false, error: 'Couldn’t find that flow on this server.' };
   }
 
-  /// A flow sent back from the console, held to what `before` allowed.
-  private readFlowEdit(before: Flow, yaml: string, admin: boolean, servers?: string[]): Result<{ flow: Flow; kept: string[] }> {
+  /// A flow sent back from the console or the desktop's editor, held to what
+  /// `before` allowed. Only its manager or an admin gets here (managed()),
+  /// so its models are theirs to move.
+  private readFlowEdit(before: Flow, yaml: string, rules: FlowEditRules): Result<{ flow: Flow; kept: string[] }> {
     if (yaml.length > 200_000) return { ok: false, error: 'That flow is too long.' };
     const parsed = parseFlowYaml({ yaml, id: before.id, source: before.source, filePath: before.filePath });
     if (!parsed) return { ok: false, error: 'That flow didn’t read. Ask for the change again.' };
-    return holdFlowEdit(before, parsed, { admin, servers });
+    return holdFlowEdit(before, parsed, rules);
+  }
+
+  /// Steps whose model sits above the model limit this worker is held to,
+  /// and what they run on instead, so a manager who picked a bigger model
+  /// hears it won't take until an admin lifts the limit.
+  private overLimit(w: Worker, before: Flow, after: Flow): string[] {
+    const limit = workerModelCeiling(w.id);
+    if (!limit) return [];
+    return after.steps.flatMap((s) => {
+      const m = resolveStepModel(after, s);
+      const was = before.steps.find((x) => x.id === s.id);
+      const had = was ? resolveStepModel(before, was) : undefined;
+      if (!m.model || !aboveCeiling(m.backend, m.model, limit) || (had && had.backend === m.backend && had.model === m.model)) return [];
+      const runs = capModel(m.backend, m.model, limit);
+      return [`“${stepLabel(s)}” runs on ${friendlyModelLabel(m.backend, runs)}, not ${friendlyModelLabel(m.backend, m.model)}, until an admin lets ${w.name} use any model.`];
+    });
   }
 
   // ---- ONBOARDING -------------------------------------------------------
@@ -7979,6 +8099,7 @@ export class OrgService {
   // ---- VERSIONS ---------------------------------------------------------
 
   private memVersions: WorkerVersion[] = [];
+  private flowDrafts = new Map<string, { workerId: string; flowId: string; yaml: string; at: number }>();
 
   private versionList(): WorkerVersion[] {
     return this.deps.workerVersions?.list() ?? this.memVersions;
@@ -8065,7 +8186,7 @@ export class OrgService {
     if (!parsed) return { ok: false, error: 'That version’s flow didn’t read.' };
     let flow = parsed;
     if (current) {
-      const held = holdFlowEdit(current, parsed, { admin: isAdmin(this.policy(), caller), servers: w.mcpServers });
+      const held = holdFlowEdit(current, parsed, { ...this.editRules(caller, w), servers: w.mcpServers });
       if (!held.ok) return held;
       flow = held.flow;
       const roster = this.deps.workers.roster();
@@ -8409,6 +8530,15 @@ export class OrgService {
   // ---- REPOS ------------------------------------------------------------
 
   /// Connected repos, and who works in each.
+  /// Each connected repo's name and where its pull requests live, for anyone
+  /// signed in: the console turns "acme-app PR 123" in a worker's words into
+  /// a link. Only the web address, never the clone settings or token names
+  /// that repoList keeps to the people who may hire.
+  repoLinks(): { ok: true; repos: Array<{ name: string; pr: string }> } {
+    const repos = this.deps.repos?.list() ?? [];
+    return { ok: true, repos: repos.flatMap((r) => { const pr = pullRequestBase(r.url); return pr ? [{ name: r.name, pr }] : []; }) };
+  }
+
   repoList(caller: OrgCaller): Result<{ repos: Array<ConnectedRepo & { workers: string[]; canPush: boolean; tokenEnv?: string; toolchainGaps?: KitUse[]; checkTrial?: { ok?: boolean; finishedAt: number } }>; workspaces: Array<OrgWorkspace & { workers: string[] }>; testsOff?: string; ciRounds?: number; prMode?: 'link' | 'draft' | 'open'; prLimits?: PrLimits; riskRules?: RiskRules; coverageRule?: CoverageRule | null; ticketStatus?: string; branchPrefix?: string; lastRefreshedAt?: number; checksWarning?: string; prKeepers?: Array<{ id: string; name: string; repos: string[] }> }> {
     if (!this.deps.repos) return { ok: false, error: 'Repos are not available on this server.' };
     if (!canHire(this.policy(), caller)) return { ok: false, error: 'Only people who may hire workers can see the repos.' };

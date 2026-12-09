@@ -1556,6 +1556,7 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     { method: 'POST', path: /^\/api\/secrets$/, handle: (c, b) => org.setSecret(c, str(b.name), str(b.value)) },
     { method: 'POST', path: /^\/api\/secrets\/([^/]+)\/remove$/, handle: (c, _b, [name]) => org.removeSecret(c, decodeURIComponent(name)) },
     { method: 'GET', path: /^\/api\/repos$/, handle: (c) => org.repoList(c) },
+    { method: 'GET', path: /^\/api\/repo-links$/, handle: () => org.repoLinks() },
     { method: 'POST', path: /^\/api\/repos\/branch-prefix$/, handle: (c, b) => org.setBranchPrefix(c, str(b.prefix)) },
     { method: 'POST', path: /^\/api\/repos\/refresh$/, handle: (c) => org.refreshRepos(c) },
     { method: 'GET', path: /^\/api\/admin\/storage$/, handle: (c) => org.storage(c) },

@@ -875,39 +875,55 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
     },
   );
 
+  // A draft by its id, or yaml written by hand; neither is the flow as saved.
+  const draftYaml = (worker: string, flowId: string, draftId?: string, yaml?: string): { ok: true; yaml?: string } | { ok: false; error: string } => {
+    if (draftId) return org.flowDraft(caller, worker, flowId, draftId);
+    return { ok: true, ...(yaml ? { yaml } : {}) };
+  };
+
   tool(
     'draft_flow_change',
     {
       description:
-        "Have overgo write a change to one of a worker's flows from plain words (e.g. \"run the tests before you push\"). Returns the new flow and what changed; nothing is saved. " +
-        'Pass yaml from an earlier draft to change that draft again. Then try_flow_change on a past run, or save_flow_change. ' +
+        "Have overgo write a change to one of a worker's flows from plain words (e.g. \"run the tests before you push\"). Returns the new flow, what changed and a draftId; nothing is saved. " +
+        'Pass draftId from an earlier draft to change that draft again. Then try_flow_change on a past run, or save_flow_change, with the draftId: never copy the yaml back, it is long and slow to resend. ' +
         'If other workers share the flow (worker_flows\' sharedWith), say before saving that it will become this worker\'s own copy. ' +
         'It never changes which model a step uses: what it asked for and kept is in notChanged; say so. ' +
         'To have it post results to Slack, just say so ("post the top 10 to channel C…"): it adds a step that uses the server\'s notify call.',
-      inputSchema: { worker: z.string(), flowId: z.string(), ask: z.string().min(1).max(2000), yaml: z.string().optional() },
+      inputSchema: { worker: z.string(), flowId: z.string(), ask: z.string().min(1).max(2000), draftId: z.string().optional(), yaml: z.string().optional().describe('Only for a flow you wrote by hand; a draft goes by draftId.') },
     },
-    async ({ worker, flowId, ask, yaml }) => out(await org.suggestFlow(caller, worker, flowId, ask, yaml)),
+    async ({ worker, flowId, ask, draftId, yaml }) => {
+      const src = draftYaml(worker, flowId, draftId, yaml);
+      return out(src.ok ? await org.suggestFlow(caller, worker, flowId, ask, src.yaml) : src);
+    },
   );
 
   tool(
     'save_flow_change',
     {
       description:
-        "Save a drafted flow change, from draft_flow_change, so the worker works that way from its next run. " +
+        "Save a drafted flow change by its draftId, from draft_flow_change, so the worker works that way from its next run. " +
         "If other workers run the same flow (worker_flows' sharedWith), the worker gets its own copy and theirs is left as it was, unless everyone is set: " +
         "then it changes for all of them, which needs you to manage them all or be an admin. Tell the person which happened: the result's said and copied, and anything in notChanged (a flow change never changes a step's model).",
-      inputSchema: { worker: z.string(), flowId: z.string(), yaml: z.string().min(1), everyone: z.boolean().optional() },
+      inputSchema: { worker: z.string(), flowId: z.string(), draftId: z.string().optional(), yaml: z.string().optional().describe('Only for a flow you wrote by hand; a draft goes by draftId.'), everyone: z.boolean().optional() },
     },
-    async ({ worker, flowId, yaml, everyone }) => out(org.saveFlowEdit(caller, worker, flowId, yaml, everyone === true)),
+    async ({ worker, flowId, draftId, yaml, everyone }) => {
+      const src = draftYaml(worker, flowId, draftId, yaml);
+      if (src.ok && !src.yaml) return out({ ok: false, error: 'Pass the draftId from draft_flow_change.' });
+      return out(src.ok ? org.saveFlowEdit(caller, worker, flowId, src.yaml!, everyone === true) : src);
+    },
   );
 
   tool(
     'try_flow_change',
     {
-      description: "Try a drafted flow change on one of the worker's past runs, to compare before and after without saving it. Returns an id: check it with flow_trial.",
-      inputSchema: { worker: z.string(), flowId: z.string(), runId: z.string(), yaml: z.string().optional() },
+      description: "Try a drafted flow change, by its draftId, on one of the worker's past runs, to compare before and after without saving it. Returns an id: check it with flow_trial.",
+      inputSchema: { worker: z.string(), flowId: z.string(), runId: z.string(), draftId: z.string().optional(), yaml: z.string().optional().describe('Only for a flow you wrote by hand; a draft goes by draftId.') },
     },
-    async ({ worker, flowId, runId, yaml }) => out(await org.tryFlowChange(caller, worker, { flowId, runId, ...(yaml ? { yaml } : {}) })),
+    async ({ worker, flowId, runId, draftId, yaml }) => {
+      const src = draftYaml(worker, flowId, draftId, yaml);
+      return out(src.ok ? await org.tryFlowChange(caller, worker, { flowId, runId, ...(src.yaml ? { yaml: src.yaml } : {}) }) : src);
+    },
   );
 
   tool(

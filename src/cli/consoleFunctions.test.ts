@@ -554,3 +554,41 @@ describe('a report shown or copied without its output markers', () => {
     expect(noOutputTags(src)).toBe(src);
   });
 });
+
+describe('pull requests a worker names', () => {
+  const from = CONSOLE_JS.indexOf('function prContext');
+  const to = CONSOLE_JS.indexOf('/// Set while md() draws');
+  type Ctx = { only: { name: string } | null } | null;
+  const fns = new Function(`${CONSOLE_JS.slice(from, to)}\nreturn { prContext: prContext, prSplit: prSplit };`)() as {
+    prContext: (src: string, list: Array<{ name: string; pr: string }>) => Ctx;
+    prSplit: (text: string, ctx: Ctx) => Array<{ text: string; href?: string }>;
+  };
+  const list = [
+    { name: 'acme-web', pr: 'https://bitbucket.org/acme/acme-web/pull-requests/' },
+    { name: 'acme-web-admin', pr: 'https://bitbucket.org/acme/acme-web-admin/pull-requests/' },
+    { name: 'flags', pr: 'https://github.com/acme/flags/pull/' },
+  ];
+  const links = (text: string, src = text) => fns.prSplit(text, fns.prContext(src, list)).filter((p) => p.href).map((p) => `${p.text} -> ${p.href}`);
+
+  it('links a repo named with its pull request, either way round', () => {
+    expect(from).toBeGreaterThan(0);
+    expect(to).toBeGreaterThan(from);
+    expect(links('Follow-up review of acme-web-admin PR 11435 (ACME-1)')).toEqual(['acme-web-admin PR 11435 -> https://bitbucket.org/acme/acme-web-admin/pull-requests/11435']);
+    expect(links('see acme-web #596 and flags#12')).toEqual(['acme-web #596 -> https://bitbucket.org/acme/acme-web/pull-requests/596', 'flags#12 -> https://github.com/acme/flags/pull/12']);
+    expect(links('PR 1764 in acme-web, then PR #9 on flags')).toEqual(['PR 1764 in acme-web -> https://bitbucket.org/acme/acme-web/pull-requests/1764', 'PR #9 on flags -> https://github.com/acme/flags/pull/9']);
+  });
+
+  it('links a bare PR only when the text names one repo', () => {
+    expect(links('PR: 11435, the badges one', 'Review plan: acme-web PR 11435\nPR: 11435')).toEqual(['PR: 11435 -> https://bitbucket.org/acme/acme-web/pull-requests/11435']);
+    expect(links('PR 7', 'acme-web and flags both')).toEqual([]);
+    expect(links('PR 7', 'no repo here')).toEqual([]);
+  });
+
+  it('leaves text alone with no repos, and keeps every character', () => {
+    expect(fns.prContext('acme-web PR 1', [])).toBeNull();
+    expect(fns.prSplit('acme-web PR 1', null)).toEqual([{ text: 'acme-web PR 1' }]);
+    const text = 'x acme-web PR 3 y PR 4 z';
+    expect(fns.prSplit(text, fns.prContext(text, list)).map((p) => p.text).join('')).toBe(text);
+    expect(links('my-acme-web PR 3 and acme-webby #4')).toEqual([]);
+  });
+});

@@ -11,7 +11,7 @@ import { applyRepoGrants, bindAllowList } from './repoGrants';
 import { BranchLander, PR_STEP_OUTPUT, branchFor, pullRequestText, ticketed, describe as describeLanded, landedBranches, testUserRefusal } from './landBranches';
 import { TRIGGER_STARTS } from './askPreface';
 import type { FlowRun } from '../../shared/flows/schema';
-import { RepoService, serverGitNote, checkTestCommand, credentialHelper, newPullRequestLink, parseRepoUrl, prFlowId, prFlowYaml, prePushHook, workspaceFlowYaml, type ConnectedRepo, type OrgWorkspace } from './repos';
+import { RepoService, serverGitNote, checkTestCommand, credentialHelper, newPullRequestLink, parseRepoUrl, pullRequestBase, prFlowId, prFlowYaml, prePushHook, workspaceFlowYaml, type ConnectedRepo, type OrgWorkspace } from './repos';
 
 // These tests run real git — clones, branches and pushes into temp repos —
 // and on a slow CI runner one can pass the 5s default, so they get longer.
@@ -766,5 +766,14 @@ describe('the coverage rule', () => {
     expect(svc.coverageRule()).toEqual({ minPercent: 70, check: 'codecov/patch' });
     expect(svc.setCoverageRule({ minPercent: '' }).ok).toBe(true);
     expect(svc.coverageRule()).toBeUndefined();
+  });
+});
+
+describe('pullRequestBase', () => {
+  it('is where a pull request lives, less its number, on hosts it knows', () => {
+    expect(pullRequestBase('https://github.com/acme/app.git')).toBe('https://github.com/acme/app/pull/');
+    expect(pullRequestBase('git@bitbucket.org:acme/web.git')).toBe('https://bitbucket.org/acme/web/pull-requests/');
+    expect(pullRequestBase('https://git.acme.dev/acme/app.git')).toBeNull();
+    expect(pullRequestBase('not a url')).toBeNull();
   });
 });

@@ -2005,7 +2005,11 @@ export class WorkerEngine {
     /// pull request's new head commit). Planned in a session of its own, from
     /// the job, journal and the event alone: never today's desk, which every
     /// such wake used to resume and grow, so each one paid for all before it.
-    opts: { conversation?: string; untrusted?: boolean; mayLaunch?: boolean; atDesk?: boolean; prLinks?: PrLink[]; place?: ErrandPlace; holdLaunch?: boolean; standalone?: boolean } = {},
+    /// `managerSaid`: an untrusted ask that is still its manager speaking (a
+    /// Slack message Slack signed as theirs, in a thread that also holds
+    /// others' words): their own words, which alone decide whether what it
+    /// records from this ask is kept as their standing change.
+    opts: { conversation?: string; untrusted?: boolean; mayLaunch?: boolean; atDesk?: boolean; prLinks?: PrLink[]; place?: ErrandPlace; holdLaunch?: boolean; standalone?: boolean; managerSaid?: string } = {},
   ): Promise<{ ok: true; result: WorkerErrandResult } | { ok: false; error: string }> {
     const w = this.workers.get(id);
     if (!w) return { ok: false, error: 'Worker not found.' };
@@ -2031,6 +2035,7 @@ export class WorkerEngine {
       ...(opts.place ? { place: opts.place } : {}),
       ...(opts.holdLaunch ? { holdLaunch: true } : {}),
       ...(opts.standalone && !opts.conversation ? { standalone: true } : {}),
+      ...(opts.untrusted && opts.managerSaid?.trim() ? { managerSaid: opts.managerSaid.trim() } : {}),
     });
     this.arm();
     if (!res.ok) return res;
@@ -2490,6 +2495,8 @@ export class WorkerEngine {
       holdLaunch?: boolean;
       /// See `runErrand`.
       standalone?: boolean;
+      /// See `runErrand`.
+      managerSaid?: string;
       /// Checked when the turn reaches the front of the queue: true means the
       /// caller has put the work back on hold, so skip it.
       deferIfAway?: () => boolean;
@@ -2550,6 +2557,8 @@ export class WorkerEngine {
       holdLaunch?: boolean;
       /// See `runErrand`.
       standalone?: boolean;
+      /// See `runErrand`.
+      managerSaid?: string;
     },
   ): Promise<{ ok: true; errand?: WorkerErrandResult } | { ok: false; error: string }> {
     const now = this.now();
@@ -2613,7 +2622,7 @@ export class WorkerEngine {
 
     // Errands share the firing guard and budget gate, but they are not shifts:
     // never stamp cadence bookkeeping before their planning turn.
-    if (opts.errand) return await this.fireErrand(w, opts.errand, opts.attachments, opts.from, opts.conversation, opts.untrusted, opts.mayLaunch, opts.atDesk, opts.prLinks, opts.place, opts.holdLaunch, opts.standalone);
+    if (opts.errand) return await this.fireErrand(w, opts.errand, opts.attachments, opts.from, opts.conversation, opts.untrusted, opts.mayLaunch, opts.atDesk, opts.prLinks, opts.place, opts.holdLaunch, opts.standalone, opts.managerSaid);
 
     // Stamp BEFORE awaiting the planning turn — it can run for minutes, long
     // enough for another tick to read a stale lastShiftAt and double-fire.
@@ -2836,12 +2845,17 @@ export class WorkerEngine {
     place?: ErrandPlace,
     holdLaunch?: boolean,
     standalone?: boolean,
+    managerSaid?: string,
   ): Promise<{ ok: true; errand: WorkerErrandResult } | { ok: false; error: string }> {
+    // Its manager's own words: the whole errand at the desk; in a Slack thread
+    // they speak in, only the message Slack signed as theirs, never the rest
+    // of the thread or the prompt wrapped around it.
+    const managerWord = from ? undefined : untrusted ? managerSaid : errand;
     // Taking back what an ask told it to remember: no model turn, and the
     // conversation that heard it starts over, or it would still act on it.
-    if (!from && !untrusted && asksToForget(errand)) return { ok: true, errand: this.forgetLastNoted(w, conversation) };
+    if (managerWord && asksToForget(managerWord)) return { ok: true, errand: this.forgetLastNoted(w, conversation) };
     // The answer to "Should I keep doing this from now on?": no model turn either.
-    if (!from && !untrusted && (asksToKeep(errand) || asksJustOnce(errand))) return { ok: true, errand: this.answerOffer(w, asksToKeep(errand)) };
+    if (managerWord && (asksToKeep(managerWord) || asksJustOnce(managerWord))) return { ok: true, errand: this.answerOffer(w, asksToKeep(managerWord)) };
     const at = this.now();
     const rejected = this.journal.rejectedTitles(w.id);
     // What starts on its own: one rule for the drafted answer flow and for
@@ -3008,16 +3022,19 @@ export class WorkerEngine {
     // Standing changes it was told about, into its journal for every later
     // turn: only from its manager, only when the ask said so, and said back.
     // Not said? Asked instead: kept only on "Yes, keep doing this".
+    // Its manager in a Slack thread counts as its manager here too, but the
+    // turn also read others' words there: nothing carrying a link or code.
     const remembers = from ? [] : errandRemembers(rawReply);
-    const proposed = untrusted ? [] : remembers;
-    const told = asksToRemember(errand);
+    const managerInThread = !!untrusted && !!managerWord;
+    const proposed = !untrusted ? remembers : managerInThread ? remembers.filter((l) => !carriesLinkOrCode(l)) : [];
+    const told = !!managerWord && asksToRemember(managerWord);
     const noted = told ? this.rememberFromAsk(fresh, proposed) : [];
     const offered = !told ? proposed : [];
     if (offered.length) this.offeredNotes.set(fresh.id, offered);
     // From someone else, in a conversation (never an event that only names an
     // item): not kept, and not dropped either. It waits for the manager, and
     // the reply says so, since "from now on" would not be true yet.
-    const held = untrusted && !standalone ? this.suggestFromAsk(fresh, remembers) : { taken: [], full: [], linked: [] };
+    const held = untrusted && !managerInThread && !standalone ? this.suggestFromAsk(fresh, remembers) : { taken: [], full: [], linked: [] };
     const suggested = held.taken;
     const shown = withSuggested(withNoted(reply, choices, noted, offered), suggested, held);
     // What the worker decided to call this. Falls back to the raw ask, which

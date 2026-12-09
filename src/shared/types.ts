@@ -3895,7 +3895,9 @@ export type FileInfoResult =
   /// `missing` means the path resolved to nothing on disk — usually a file
   /// the agent deleted. The file view treats that as "show me the deletion
   /// diff", not as a hard error.
-  | { ok: false; error: string; missing?: boolean };
+  /// `outside` means the file exists at `resolvedPath` but sits outside every
+  /// root the viewer reads from; the pane offers the default app and Finder.
+  | { ok: false; error: string; missing?: boolean; outside?: boolean; resolvedPath?: string };
 
 /// One row in the documents view: a single level of a folder, with the
 /// modified time a file card shows. Distinct from `FileTreeEntry` (a flat
