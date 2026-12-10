@@ -5,6 +5,7 @@ import { anyBackendReady, useStore } from './store';
 import { useConversation } from './hooks';
 import { findConversation } from './conversationLookup';
 import { useThemeEffect } from './useThemeEffect';
+import { useStatusFeed } from './statusFeed';
 import { useShortcuts } from './useShortcuts';
 import { useRunningReconcile } from './useRunningReconcile';
 import { useFileScope } from './fileScope';
@@ -487,6 +488,9 @@ export function App() {
   }, [ingest, runMenuCommand]);
 
   useShortcuts();
+
+  // The menu-bar item and the floating pill read this window's state.
+  useStatusFeed();
 
   // Retract per-conversation running flags main no longer stands behind —
   // otherwise one lost `running: false` spins a conversation (and any flow

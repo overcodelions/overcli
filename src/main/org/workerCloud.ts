@@ -19,6 +19,12 @@
 //   - The session is named after the worker, so CloudTrail says which worker
 //     made each call.
 //   - A role that is the server's own is refused, whatever the setting says.
+//   - A repo's setup and checks, which the server runs itself in a fresh
+//     checkout (repoSetup.ts), get a role the same way: the one set for the
+//     purpose (OVERGO_AWSWORKER_ROLE_CHECKS, which may hold the same ARN as a
+//     worker role), else the run's worker's, else none (a trial from the
+//     Repos page has no worker). Their token names the repo and runs out, and
+//     the session is checks-<repo>.
 //
 // The SDK env switch is not a wall: a worker can unset it. The deploy blocks
 // the metadata service for the worker user at the host's firewall
@@ -38,6 +44,14 @@ const NAMED_ROLE_SECRET = /^OVERGO_AWSWORKER_ROLE_([A-Z0-9]{1,30})$/;
 export const NO_CLOUD_ROLE = 'none';
 /// What the console calls the role from OVERGO_AWSWORKER_ROLE.
 export const DEFAULT_CLOUD_ROLE = 'default';
+/// The role a repo's setup and checks run with, when it is set.
+export const CHECKS_ROLE_SECRET = `${WORKER_ROLE_SECRET}_CHECKS`;
+/// How long a setup or check's token is good for: longer than any one command
+/// may run (SETUP_TIMEOUT_MS), so one read from a process's environment
+/// stops working soon after.
+export const CHECKS_TOKEN_MS = 30 * 60_000;
+/// Starts the payload of a setup or check's token. A conversation id never does.
+const CHECKS_TAG = '\u0000checks\u0000';
 
 /// The names an admin may set on Setup → Secrets for worker roles.
 export function isWorkerRoleSecret(name: string): boolean {
@@ -102,8 +116,24 @@ export function roleOfIdentity(arn: string | undefined): { account: string; name
 /// The session name CloudTrail shows: the worker's name, in the characters
 /// a session name may hold.
 export function sessionNameFor(worker: string): string {
-  const clean = worker.replace(/[^\w+=,.@-]+/g, '-').replace(/^-+|-+$/g, '') || 'worker';
-  return `overgo-${clean}`.slice(0, 64);
+  return `overgo-${sessionPart(worker, 'worker')}`.slice(0, 64);
+}
+
+/// The session name for a repo's setup and checks: checks-<repo>.
+export function checksSessionName(repo: string): string {
+  return `checks-${sessionPart(repo, 'repo')}`.slice(0, 64);
+}
+
+/// `s` in the characters a session name may hold, without leading or
+/// trailing dashes. Trimmed by index, not `/^-+|-+$/`: that regex backtracks
+/// polynomially on a long run of dashes.
+function sessionPart(s: string, fallback: string): string {
+  const clean = s.replace(/[^\w+=,.@-]+/g, '-');
+  let start = 0;
+  let end = clean.length;
+  while (start < end && clean[start] === '-') start++;
+  while (end > start && clean[end - 1] === '-') end--;
+  return clean.slice(start, end) || fallback;
 }
 
 /// What in an environment hands out the server's own cloud identity.
@@ -117,6 +147,8 @@ export const CLOUD_CREDENTIAL_VARS = [
   'AWS_DEFAULT_PROFILE',
   'AWS_CONFIG_FILE',
   'AWS_SHARED_CREDENTIALS_FILE',
+  // The Java SDK v1's name for the credentials file (Gradle's S3 repositories).
+  'AWS_CREDENTIAL_PROFILES_FILE',
   'AWS_CONTAINER_CREDENTIALS_RELATIVE_URI',
   'AWS_CONTAINER_CREDENTIALS_FULL_URI',
   'AWS_CONTAINER_AUTHORIZATION_TOKEN',
@@ -142,6 +174,9 @@ export function lockedCloudEnv(env: NodeJS.ProcessEnv, emptyConfig: string): Nod
   out.AWS_EC2_METADATA_DISABLED = 'true';
   out.AWS_CONFIG_FILE = emptyConfig;
   out.AWS_SHARED_CREDENTIALS_FILE = emptyConfig;
+  // The Java SDK v1 ignores AWS_SHARED_CREDENTIALS_FILE and would read
+  // ~/.aws/credentials, which in a shared HOME may be the server's.
+  out.AWS_CREDENTIAL_PROFILES_FILE = emptyConfig;
   return out;
 }
 
@@ -188,6 +223,9 @@ export interface CloudCredentials {
 export interface WorkerCloudDeps {
   /// The worker a run's conversation belongs to, and the role it is set to.
   workerFor(conversationId: string): { name: string; cloudRole?: string } | undefined;
+  /// A worker by its id, for setup run in its checkout. Absent: setup only
+  /// ever gets the checks role.
+  workerById?(workerId: string): { name: string; cloudRole?: string } | undefined;
   /// Where the role secrets are read from: the server's environment.
   env(): NodeJS.ProcessEnv;
   /// Assume `arn` as the server, under `sessionName`.
@@ -240,11 +278,21 @@ export class WorkerCloudBroker {
 
   /// The token that names a run: its conversation, and the server's MAC of it.
   tokenFor(conversationId: string): string {
-    const id = Buffer.from(conversationId).toString('base64url');
+    return this.sign(conversationId);
+  }
+
+  /// The token for a repo's setup or checks: the repo, the worker whose
+  /// checkout it is (none for a trial), and when it runs out.
+  checksTokenFor(repo: string, workerId?: string): string {
+    return this.sign(`${CHECKS_TAG}${JSON.stringify({ repo, ...(workerId ? { workerId } : {}), until: this.now() + CHECKS_TOKEN_MS })}`);
+  }
+
+  private sign(payload: string): string {
+    const id = Buffer.from(payload).toString('base64url');
     return `${id}.${createHmac('sha256', this.key).update(id).digest('base64url')}`;
   }
 
-  private conversationOf(token: string): string | undefined {
+  private payloadOf(token: string): string | undefined {
     const [id, mac] = token.split('.');
     if (!id || !mac) return undefined;
     const want = Buffer.from(createHmac('sha256', this.key).update(id).digest('base64url'));
@@ -256,10 +304,20 @@ export class WorkerCloudBroker {
   /// What a run's process needs to reach its worker's role. Empty before
   /// `start`.
   envFor(conversationId: string): Record<string, string> {
+    return this.endpointEnv(() => this.tokenFor(conversationId));
+  }
+
+  /// What a repo's setup or check needs to reach the role it runs with.
+  /// Empty before `start`.
+  envForChecks(repo: string, workerId?: string): Record<string, string> {
+    return this.endpointEnv(() => this.checksTokenFor(repo, workerId));
+  }
+
+  private endpointEnv(token: () => string): Record<string, string> {
     if (!this.server) return {};
     return {
       AWS_CONTAINER_CREDENTIALS_FULL_URI: `http://127.0.0.1:${this.port}/credentials`,
-      AWS_CONTAINER_AUTHORIZATION_TOKEN: this.tokenFor(conversationId),
+      AWS_CONTAINER_AUTHORIZATION_TOKEN: token(),
     };
   }
 
@@ -277,8 +335,28 @@ export class WorkerCloudBroker {
   async roleFor(worker: { name: string; cloudRole?: string }): Promise<{ ok: true; arn: string; secret: string } | { ok: false; why: string }> {
     const secret = roleSecretFor(worker.cloudRole);
     if (!secret) return { ok: false, why: `${worker.name} is set to no cloud access.` };
+    return this.usable(secret, `${worker.name} has no cloud role`);
+  }
+
+  /// The role a repo's setup and checks run with: the checks role when it is
+  /// set, else the worker's whose checkout it is, else none (a trial has no
+  /// worker).
+  async roleForChecks(repo: string, workerId?: string): Promise<{ ok: true; arn: string; secret: string } | { ok: false; why: string }> {
+    if (this.deps.env()[CHECKS_ROLE_SECRET]?.trim()) return this.usable(CHECKS_ROLE_SECRET, `Checks for ${repo} have no cloud role`);
+    if (workerId) {
+      const worker = this.deps.workerById?.(workerId);
+      if (worker) return this.roleFor(worker);
+      return { ok: false, why: `Setup for ${repo} has no cloud role: its worker is gone, and ${CHECKS_ROLE_SECRET} is not set on Setup → Secrets.` };
+    }
+    // A trial from the Repos page has no worker: only the checks role, set on
+    // purpose (it may be the same ARN as a worker role).
+    return { ok: false, why: `Trying ${repo}'s checks gives no cloud role unless ${CHECKS_ROLE_SECRET} is set on Setup → Secrets (it may be the same ARN as ${WORKER_ROLE_SECRET}).` };
+  }
+
+  /// The role in `secret`, if it is one the server may hand out.
+  private async usable(secret: string, missing: string): Promise<{ ok: true; arn: string; secret: string } | { ok: false; why: string }> {
     const arn = this.deps.env()[secret]?.trim();
-    if (!arn) return { ok: false, why: `${worker.name} has no cloud role: ${secret} is not set on Setup → Secrets.` };
+    if (!arn) return { ok: false, why: `${missing}: ${secret} is not set on Setup → Secrets.` };
     const role = parseRoleArn(arn);
     if (!role) return { ok: false, why: `${secret} is not an IAM role ARN (arn:aws:iam::<account>:role/<name>).` };
     let hosting: { account: string; name: string } | undefined;
@@ -295,13 +373,32 @@ export class WorkerCloudBroker {
 
   /// One credentials request, judged when it arrives.
   async answer(token: string): Promise<Answer> {
-    const conversationId = this.conversationOf(token.trim());
-    if (!conversationId) return { status: 403, body: { code: 'AccessDenied', message: 'Not a token this server gave out.' } };
-    const worker = this.deps.workerFor(conversationId);
+    const payload = this.payloadOf(token.trim());
+    if (!payload) return { status: 403, body: { code: 'AccessDenied', message: 'Not a token this server gave out.' } };
+    if (payload.startsWith(CHECKS_TAG)) return this.answerChecks(payload.slice(CHECKS_TAG.length));
+    const worker = this.deps.workerFor(payload);
     if (!worker) return { status: 403, body: { code: 'AccessDenied', message: 'Only a worker\'s run gets a cloud role, and this is not one.' } };
     const role = await this.roleFor(worker);
     if (!role.ok) return { status: 403, body: { code: 'AccessDenied', message: role.why } };
-    const session = sessionNameFor(worker.name);
+    return this.issue(role, sessionNameFor(worker.name), worker.name);
+  }
+
+  private async answerChecks(json: string): Promise<Answer> {
+    let claim: { repo?: unknown; workerId?: unknown; until?: unknown };
+    try {
+      claim = JSON.parse(json) as typeof claim;
+    } catch {
+      return { status: 403, body: { code: 'AccessDenied', message: 'Not a token this server gave out.' } };
+    }
+    if (typeof claim.repo !== 'string' || typeof claim.until !== 'number') return { status: 403, body: { code: 'AccessDenied', message: 'Not a token this server gave out.' } };
+    if (claim.until <= this.now()) return { status: 403, body: { code: 'AccessDenied', message: `This token for ${claim.repo}'s setup and checks has run out.` } };
+    const role = await this.roleForChecks(claim.repo, typeof claim.workerId === 'string' ? claim.workerId : undefined);
+    if (!role.ok) return { status: 403, body: { code: 'AccessDenied', message: role.why } };
+    return this.issue(role, checksSessionName(claim.repo), `checks for ${claim.repo}`);
+  }
+
+  /// Credentials for `role` under `session`, reused until near their end.
+  private async issue(role: { arn: string; secret: string }, session: string, who: string): Promise<Answer> {
     const key = `${role.arn}\n${session}`;
     const held = this.cache.get(key);
     let creds: CloudCredentials;
@@ -320,12 +417,12 @@ export class WorkerCloudBroker {
         }
         entry.creds = creds;
         delete entry.pending;
-        this.deps.log(`worker-cloud: ${worker.name} took ${role.secret} (${role.arn}) as ${session}`);
+        this.deps.log(`worker-cloud: ${who} took ${role.secret} (${role.arn}) as ${session}`);
       }
     } catch (err) {
       const why = err instanceof Error ? err.message : String(err);
-      this.deps.log(`worker-cloud: ${worker.name} could not take ${role.secret} (${role.arn}): ${why}`);
-      return { status: 403, body: { code: 'AccessDenied', message: `The server could not assume ${role.secret} for ${worker.name}: ${why}` } };
+      this.deps.log(`worker-cloud: ${who} could not take ${role.secret} (${role.arn}): ${why}`);
+      return { status: 403, body: { code: 'AccessDenied', message: `The server could not assume ${role.secret} for ${who}: ${why}` } };
     }
     return {
       status: 200,

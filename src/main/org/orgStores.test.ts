@@ -4,7 +4,7 @@ import path from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useTestHost } from '../testHost';
 import { DEFAULT_ORG_POLICY } from '../../shared/org/policy';
-import { callerForToken, createToken, listTokens, loadOrgPolicy, orgPolicyPath, revokeOwnToken, revokeToken, updateOrgFile } from './orgStores';
+import { callerForToken, createToken, fileAskStore, listTokens, loadOrgPolicy, orgPolicyPath, revokeOwnToken, revokeToken, updateOrgFile, type AskRecord } from './orgStores';
 import { resolveWorkPlace } from './defaultProject';
 
 let dir = '';
@@ -100,5 +100,33 @@ describe('where org workers may work', () => {
     expect(resolveWorkPlace(withEveryday, undefined, '/etc')).toEqual({ ok: true, path: '/data/projects/Workers' });
     // A place the job named still wins.
     expect(resolveWorkPlace(withEveryday, undefined, '/srv/acme')).toEqual({ ok: true, path: '/srv/acme' });
+  });
+});
+
+describe('ask traces', () => {
+  const ask = (i: number, extra: Partial<AskRecord> = {}): AskRecord => ({ id: `a${i}`, workerId: 'w1', workerName: 'Acme', by: 'Pat', text: 'q', at: Date.now() - 1000 + i, status: 'answered', ...extra });
+
+  it('keeps who launched a batch after the ask falls out of asks.json', () => {
+    fileAskStore.save([ask(0, { orchestrationId: 'o-old', via: 'mcp', slackUserId: 'U0ACMEPAT' })]);
+    fileAskStore.save(Array.from({ length: 1001 }, (_, i) => ask(i + 1, i === 0 ? { orchestrationId: 'o-new', via: 'slack' } : {})));
+    expect(fileAskStore.list().some((a) => a.orchestrationId === 'o-old')).toBe(false);
+    const traces = fileAskStore.traces!();
+    expect(traces.find((t) => t.orchestrationId === 'o-old')).toMatchObject({ workerId: 'w1', by: 'Pat', via: 'mcp', slackUserId: 'U0ACMEPAT' });
+    expect(traces.find((t) => t.orchestrationId === 'o-new')?.via).toBe('slack');
+    const file = fs.readFileSync(path.join(dir, 'org', 'ask-traces.json'), 'utf8');
+    expect(file).not.toContain('"text"');
+  });
+
+  it('seeds from asks.json the first time, and forgets a purged worker', () => {
+    fs.mkdirSync(path.join(dir, 'org'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'org', 'asks.json'), JSON.stringify([ask(0, { orchestrationId: 'o1', via: 'trigger' }), ask(1, { orchestrationId: 'o2', workerId: 'w2' })]));
+    expect(fileAskStore.traces!().map((t) => t.orchestrationId).sort()).toEqual(['o1', 'o2']);
+    fileAskStore.dropTraces!('w2');
+    expect(fileAskStore.traces!().map((t) => t.orchestrationId)).toEqual(['o1']);
+  });
+
+  it('drops traces older than a year or so', () => {
+    fileAskStore.save([ask(0, { orchestrationId: 'ancient', at: Date.now() - 500 * 86_400_000 }), ask(1, { orchestrationId: 'recent' })]);
+    expect(fileAskStore.traces!().map((t) => t.orchestrationId)).toEqual(['recent']);
   });
 });

@@ -12,7 +12,7 @@
 // name must be one overcli knows, or look like a credential for a tool
 // (…_TOKEN, …_API_KEY), and never one of the prefixes those live under.
 
-import { isWorkerRoleSecret, WORKER_ROLE_SECRET } from '../workerCloud';
+import { CHECKS_ROLE_SECRET, isWorkerRoleSecret, WORKER_ROLE_SECRET } from '../workerCloud';
 import { SECRETS_KEY_ENV, type SecretMeta, type SecretStore } from './store';
 
 /// What a secret is for, so the Secrets page can show them together.
@@ -138,6 +138,13 @@ export const KNOWN_SECRETS: KnownSecret[] = [
     label: 'Cloud role for workers (an IAM role ARN)',
     why: 'The role workers use for AWS: their shell and their tools get it, never the role this server is hosted with. Name more, like OVERGO_AWSWORKER_ROLE_QA, and set a worker to QA on its Access tab, to give different workers different read-only access.',
     how: 'IAM → Roles → Create role, trusting this server\'s own role, with read-only access to what workers need (logs for QA, say, or ReadOnlyAccess for DevOps). Paste its ARN, arn:aws:iam::<account>:role/<name>. Unset: workers get no AWS access.',
+  },
+  {
+    name: CHECKS_ROLE_SECRET,
+    group: 'cloud',
+    label: 'Cloud role for repo setup and Save & try (an IAM role ARN; may be the same as OVERGO_AWSWORKER_ROLE)',
+    why: 'Builds that fetch from the cloud, such as a Maven repository in an S3 bucket, need a role during a repo\'s setup (Repos → Setup) and its Save & try. This is that role. Set: setup and Save & try use it. Unset: setup in a worker\'s checkout uses that worker\'s role, and Save & try gets no cloud access at all. Never the server\'s own role. CloudTrail shows each call as checks-<repo>.',
+    how: 'Paste the ARN of a role that can read what the builds fetch (s3:GetObject on the artifact path, say), arn:aws:iam::<account>:role/<name>. If OVERGO_AWSWORKER_ROLE already has that access, paste the same ARN. A role of its own needs IAM → Roles → Create role, trusting this server\'s own role.',
   },
 ];
 

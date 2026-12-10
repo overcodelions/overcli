@@ -7,6 +7,7 @@ import {
   placeholderName,
   readTitleReply,
   shouldRetitle,
+  refMissing,
 } from './conversationTitle';
 
 describe('findRefs', () => {
@@ -37,17 +38,23 @@ describe('leadingRef / composeTitle', () => {
 });
 
 describe('shouldRetitle', () => {
-  const base = { name: 'Something', ref: null };
-  it('titles after the first reply, then turn 3, then every 8', () => {
-    expect(shouldRetitle({ ...base, turnCount: 1 })).toBe(true);
-    expect(shouldRetitle({ ...base, turnCount: 2, titledAtTurn: 1 })).toBe(false);
-    expect(shouldRetitle({ ...base, turnCount: 3, titledAtTurn: 1 })).toBe(true);
-    expect(shouldRetitle({ ...base, turnCount: 10, titledAtTurn: 3 })).toBe(false);
-    expect(shouldRetitle({ ...base, turnCount: 11, titledAtTurn: 3 })).toBe(true);
+  it('titles after the first reply, then turn 12, then every 30', () => {
+    expect(shouldRetitle({ turnCount: 1 })).toBe(true);
+    expect(shouldRetitle({ turnCount: 2, titledAtTurn: 1 })).toBe(false);
+    expect(shouldRetitle({ turnCount: 3, titledAtTurn: 1 })).toBe(false);
+    expect(shouldRetitle({ turnCount: 11, titledAtTurn: 1 })).toBe(false);
+    expect(shouldRetitle({ turnCount: 12, titledAtTurn: 1 })).toBe(true);
+    expect(shouldRetitle({ turnCount: 41, titledAtTurn: 12 })).toBe(false);
+    expect(shouldRetitle({ turnCount: 42, titledAtTurn: 12 })).toBe(true);
   });
-  it('retitles at once when a new ref shows up', () => {
-    expect(shouldRetitle({ name: 'Login retry', ref: 'ACME-4', turnCount: 2, titledAtTurn: 1 })).toBe(true);
-    expect(shouldRetitle({ name: 'ACME-4 · Login retry', ref: 'ACME-4', turnCount: 2, titledAtTurn: 1 })).toBe(false);
+});
+
+describe('refMissing', () => {
+  it('spots a ref the name lacks', () => {
+    expect(refMissing('Login retry', 'ACME-4')).toBe(true);
+    expect(refMissing('ACME-4 · Login retry', 'ACME-4')).toBe(false);
+    expect(refMissing('ACME-4 · Login retry', 'ACME-4 · #12')).toBe(true);
+    expect(refMissing('Login retry', null)).toBe(false);
   });
 });
 

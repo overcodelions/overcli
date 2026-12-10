@@ -7,7 +7,9 @@ import { TerminalWindow } from './components/TerminalWindow';
 import { ExplorerWindow } from './components/ExplorerWindow';
 import { FileWindow } from './components/FileWindow';
 import { ConversationWindow } from './components/ConversationWindow';
+import { StatusPillWindow } from './components/StatusPillWindow';
 import {
+  isStatusPillWindow,
   popoutConversationId,
   popoutExplorerRoot,
   popoutFilePath,
@@ -28,11 +30,13 @@ const container = document.getElementById('root');
 if (!container) throw new Error('root element missing');
 // A popped-out terminal, explorer, file or conversation is this same bundle
 // opened with `?terminal=<id>`, `?explorer=<root>`, `?file=<path>` or
-// `?conversation=<id>`.
+// `?conversation=<id>`; the floating status pill is `?statusPill=1`.
 createRoot(container).render(
   <React.StrictMode>
     <CrashBoundary>
-      {popoutTerminalId ? (
+      {isStatusPillWindow ? (
+        <StatusPillWindow />
+      ) : popoutTerminalId ? (
         <TerminalWindow id={popoutTerminalId} />
       ) : popoutExplorerRoot ? (
         <ExplorerWindow root={popoutExplorerRoot} />

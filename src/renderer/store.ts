@@ -62,6 +62,7 @@ import {
   leadingRef,
   placeholderName,
   shouldRetitle,
+  refMissing,
 } from '@shared/conversationTitle';
 import { appendContextNotice, wrapAgentContext } from '@shared/contextNotices';
 import {
@@ -5517,7 +5518,18 @@ async function autoNameConversation(
       conv.workBranch ?? conv.branchName,
     ),
   );
-  if (!shouldRetitle({ turnCount: conv.turnCount, titledAtTurn: conv.autoNamedAtTurn, name: conv.name, ref })) return;
+  if (!shouldRetitle({ turnCount: conv.turnCount, titledAtTurn: conv.autoNamedAtTurn })) {
+    // Not due for a new title, but a ticket or PR turned up: put it in
+    // front of the name as it stands, no model call.
+    if (refMissing(conv.name, ref)) {
+      const prefixed = composeTitle(ref, conv.name);
+      mutateConversation(set, get, id, (c) =>
+        c.nameSource === 'auto' && c.name === conv.name ? { ...c, name: prefixed } : c,
+      );
+      await saveConversationState(get);
+    }
+    return;
+  }
 
   const firstTitle = conv.autoNamedAtTurn === undefined;
   naming.add(id);
@@ -5529,7 +5541,7 @@ async function autoNameConversation(
     });
     if (res.ok && 'title' in res) next = composeTitle(ref, res.title);
     // Kept, or no model to ask: still make sure the ref leads the name.
-    else if (ref && !ref.split(' · ').every((r) => conv.name.includes(r))) next = composeTitle(ref, conv.name);
+    else if (refMissing(conv.name, ref)) next = composeTitle(ref, conv.name);
     if (!res.ok && !next) return; // try again next turn
   } catch {
     return;

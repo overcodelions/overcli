@@ -4,13 +4,16 @@
 // from the Repos page, in a throwaway checkout of the default branch.
 //
 // It runs as the worker's own user, with the worker's environment (the
-// toolchains on PATH, no server secrets): install scripts are the repo's
-// code, and get exactly what the worker's own shell would. What happened is
-// kept per checkout, for the note every step of the run reads.
+// toolchains on PATH, no server secrets, none of the server's cloud
+// identity): install scripts are the repo's code, and get exactly what the
+// worker's own shell would. Its cloud role comes from the server's broker
+// like a worker run's (workerCloud.ts): the checks role, else the worker's,
+// else none. What happened is kept per checkout, for the note every step of
+// the run reads.
 
 import { execFile as nodeExecFile } from 'node:child_process';
 import { stripSecrets } from './secrets';
-import { runEnv } from '../runEnv';
+import { checkoutEnv, runEnv, type CheckoutContext } from '../runEnv';
 import { workerLaunch } from './workerUser';
 import type { ConnectedRepo, SetupOutcome } from './repos';
 
@@ -64,12 +67,13 @@ export interface CheckTrial {
   steps: TrialStep[];
 }
 
-/// Run `command` in `cwd` as the worker would. `tail`: the end of what it printed.
-export function runSetup(command: string, cwd: string, exec: SetupExec = nodeExecFile as unknown as SetupExec, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; tail: string }> {
+/// Run `command` in `cwd` as the worker would, for `ctx`'s repo (and worker).
+/// `tail`: the end of what it printed.
+export function runSetup(command: string, cwd: string, ctx: CheckoutContext, exec: SetupExec = nodeExecFile as unknown as SetupExec, env: NodeJS.ProcessEnv = process.env): Promise<{ ok: boolean; tail: string }> {
   return new Promise((resolve) => {
     try {
       const launch = workerLaunch('/bin/sh', ['-c', command]);
-      exec(launch.command, launch.args, { cwd, timeout: SETUP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: stripSecrets(runEnv(env, cwd)) }, (err, stdout, stderr) => {
+      exec(launch.command, launch.args, { cwd, timeout: SETUP_TIMEOUT_MS, maxBuffer: 16 * 1024 * 1024, env: { ...stripSecrets(runEnv(env, cwd)), ...checkoutEnv(ctx) } }, (err, stdout, stderr) => {
         const said = `${stdout ?? ''}${stderr ?? ''}`.trim();
         resolve({ ok: !err, tail: (said || (err ? err.message : '')).slice(-TAIL_CHARS) });
       });
@@ -91,7 +95,7 @@ export class RepoSetup {
 
   /// Run each checkout's repo setup, side by side. Checkouts of repos with
   /// none are left alone. Never throws: a failed setup is told to the run.
-  async prepare(checkouts: Array<{ projectPath: string; worktreePath: string }>, progress?: (message: string) => void): Promise<void> {
+  async prepare(checkouts: Array<{ projectPath: string; worktreePath: string }>, progress?: (message: string) => void, run?: { workerId?: string }): Promise<void> {
     const repos = this.deps.repos();
     const commands = [...new Set(checkouts.map((c) => repos.find((r) => r.path === c.projectPath)?.setup).filter((s): s is string => !!s))];
     if (!commands.length) return;
@@ -101,16 +105,16 @@ export class RepoSetup {
     const queue = checkouts.filter((c) => repos.find((r) => r.path === c.projectPath)?.setup);
     await Promise.all(
       Array.from({ length: Math.min(SETUP_AT_ONCE, queue.length) }, async () => {
-        for (let c = queue.shift(); c; c = queue.shift()) await this.prepareOne(c, repos);
+        for (let c = queue.shift(); c; c = queue.shift()) await this.prepareOne(c, repos, run?.workerId);
       }),
     );
   }
 
-  private async prepareOne(c: { projectPath: string; worktreePath: string }, repos: ConnectedRepo[]): Promise<void> {
+  private async prepareOne(c: { projectPath: string; worktreePath: string }, repos: ConnectedRepo[], workerId: string | undefined): Promise<void> {
     const repo = repos.find((r) => r.path === c.projectPath);
     if (!repo?.setup) return;
     const startedAt = this.now();
-    const res = await runSetup(repo.setup, c.worktreePath, this.deps.exec, this.deps.env);
+    const res = await runSetup(repo.setup, c.worktreePath, { repo: repo.name, ...(workerId ? { workerId } : {}) }, this.deps.exec, this.deps.env);
     const secs = Math.round((this.now() - startedAt) / 1000);
     this.deps.log?.(`${repo.name}: ${repo.setup} ${res.ok ? 'finished' : 'failed'} in ${secs}s (${c.worktreePath}).`);
     this.remember(c.worktreePath, { repo: repo.name, command: repo.setup, ok: res.ok, ...(res.ok ? {} : { tail: res.tail }) });
@@ -169,7 +173,8 @@ export class RepoSetup {
         }
         step.state = 'running';
         const startedAt = this.now();
-        const res = await runSetup(step.command, forked.worktreePath, this.deps.exec, this.deps.env);
+        // No worker: a trial gets the checks role, or none.
+        const res = await runSetup(step.command, forked.worktreePath, { repo: repo.name }, this.deps.exec, this.deps.env);
         step.secs = Math.round((this.now() - startedAt) / 1000);
         step.state = res.ok ? 'passed' : 'failed';
         step.tail = res.tail;

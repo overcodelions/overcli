@@ -2606,8 +2606,11 @@ export class OrgService {
     const teamRuns = (this.deps.teams?.list().tasks ?? []).flatMap((t) =>
       t.stages.flatMap((s) => s.assignments.flatMap((a) => (a.runId ? [{ runId: a.runId, teamName: t.teamName, ...(t.requestedBy ? { by: t.requestedBy.name, ...(t.requestedBy.slackUserId ? { slackUserId: t.requestedBy.slackUserId } : {}) } : {}) }] : []))),
     );
-    const asks = this.allAsks().map((a) => ({ workerId: a.workerId, by: a.by, ...(a.slackUserId ? { slackUserId: a.slackUserId } : {}), ...(a.orchestrationId ? { orchestrationId: a.orchestrationId } : {}), ...(a.via ? { via: a.via } : {}) }));
-    return { asks, teamRuns };
+    const live = this.allAsks().map((a) => ({ workerId: a.workerId, by: a.by, ...(a.slackUserId ? { slackUserId: a.slackUserId } : {}), ...(a.orchestrationId ? { orchestrationId: a.orchestrationId } : {}), ...(a.via ? { via: a.via } : {}) }));
+    // Traces outlive the asks file, which keeps only the newest; the live
+    // asks come last so they win where both have the same batch.
+    const kept = (this.deps.asks?.traces?.() ?? []).map((t) => ({ workerId: t.workerId, by: t.by, orchestrationId: t.orchestrationId, ...(t.slackUserId ? { slackUserId: t.slackUserId } : {}), ...(t.via ? { via: t.via } : {}) }));
+    return { asks: [...kept, ...live], teamRuns };
   }
 
   /// Who has cost each worker what this month, as far as it can be traced.

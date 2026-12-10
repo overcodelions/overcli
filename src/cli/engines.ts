@@ -92,7 +92,7 @@ import { lockedCloudEnv, relayToolCloudEnv, WorkerCloudBroker, writeEmptyCloudCo
 import { setRelayToolEnv } from '../main/org/runToolRelay';
 import { OVERDB_TOOL } from '../shared/overdbConnection';
 import { TEST_SYSTEMS_TOOL } from '../shared/testSystems';
-import { addConversationEnv, addRunEnv } from '../main/runEnv';
+import { addCheckoutEnv, addConversationEnv, addRunEnv } from '../main/runEnv';
 import { closeToolGateway, openToolGateway, type ToolGateway } from '../main/org/toolGateway';
 import { ToolEnvVault, toolEnvVaultExists } from '../main/org/toolEnvVault';
 import { activeWorkerUser } from '../main/org/workerUser';
@@ -594,6 +594,10 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
         const w = workerRecordFor(id);
         return w ? { name: w.name, ...(w.cloudRole ? { cloudRole: w.cloudRole } : {}) } : undefined;
       },
+      workerById: (id) => {
+        const w = workerEngine.get(id as Parameters<typeof workerEngine.get>[0]);
+        return w ? { name: w.name, ...(w.cloudRole ? { cloudRole: w.cloudRole } : {}) } : undefined;
+      },
       env: () => process.env,
       assume: async (arn, session) => (await stsCalls()).assume(arn, session),
       identity: async () => (await stsCalls()).identity(),
@@ -623,6 +627,9 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     }
     addRunEnv((env) => ({ ...lockedCloudEnv(env, emptyConfig), ...(onBedrock ? (proxy?.env() ?? {}) : {}), ...(proxy?.gatewayEnv() ?? {}) }));
     addConversationEnv((id) => broker.envFor(id));
+    // A repo's setup and checks, run by the server in a checkout: the checks
+    // role, else the run's worker's, else none; session checks-<repo>.
+    addCheckoutEnv((ctx) => broker.envForChecks(ctx.repo, ctx.workerId));
     // Saved tools run as the server through the relay: give them the
     // worker's role too, except the server's own.
     setRelayToolEnv((ctx, env, toolEnv) => relayToolCloudEnv(ctx.tool, env, toolEnv, { serverTools: [OVERDB_TOOL, TEST_SYSTEMS_TOOL], emptyConfig, worker: broker.envFor(ctx.conversationId) }));

@@ -94,24 +94,30 @@ export function placeholderName(prompt: string): string {
   return prompt.trim().replace(/\s+/g, ' ').slice(0, PLACEHOLDER_MAX);
 }
 
-/// Should a finished turn re-title the chat? First reply always; then
-/// turn 3 (the point a chat usually shows what it's really about); then
-/// every 8 turns; and straight away when a ref turns up that the name
-/// doesn't carry. Rare on purpose — a name that keeps moving is harder to
-/// find than a slightly stale one.
-export function shouldRetitle(args: {
-  turnCount: number;
-  titledAtTurn?: number;
-  name: string;
-  ref: string | null;
-}): boolean {
-  const { turnCount, titledAtTurn, name, ref } = args;
+/// The first turn the chat is looked at again after its first title, and
+/// how many turns apart later looks are.
+export const RETITLE_FIRST_REFINE = 12;
+export const RETITLE_EVERY = 30;
+
+/// Should a finished turn ask the model to re-title the chat? The first
+/// reply always; then once more after a good number of back-and-forths,
+/// when the chat has shown what it's really about; then only rarely. A name
+/// that keeps moving is harder to find than a slightly stale one. A ref the
+/// name is missing doesn't count here: that's prefixed without a new title
+/// (see `refMissing`).
+export function shouldRetitle(args: { turnCount: number; titledAtTurn?: number }): boolean {
+  const { turnCount, titledAtTurn } = args;
   if (turnCount < 1) return false;
   if (titledAtTurn === undefined) return true;
-  if (ref && !ref.split(' · ').every((r) => name.includes(r))) return true;
   if (turnCount <= titledAtTurn) return false;
-  if (titledAtTurn < 3) return turnCount >= 3;
-  return turnCount - titledAtTurn >= 8;
+  if (titledAtTurn < RETITLE_FIRST_REFINE) return turnCount >= RETITLE_FIRST_REFINE;
+  return turnCount - titledAtTurn >= RETITLE_EVERY;
+}
+
+/// Does the name lack part of the ref (ticket key, PR number) the chat now
+/// carries?
+export function refMissing(name: string, ref: string | null): boolean {
+  return !!ref && !ref.split(' · ').every((r) => name.includes(r));
 }
 
 /// The model's reply as a description, `'keep'` when it said the current

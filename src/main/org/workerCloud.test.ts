@@ -4,6 +4,8 @@ import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
+  CHECKS_TOKEN_MS,
+  checksSessionName,
   cloudRoleChoices,
   isWorkerRoleSecret,
   lockedCloudEnv,
@@ -36,6 +38,7 @@ function harness(opts: Partial<Omit<WorkerCloudDeps, 'env'>> & { workers?: Recor
   const assume = vi.fn(async (_arn: string, _session: string) => creds(++n, 3600_000, clock));
   const deps: WorkerCloudDeps = {
     workerFor: (id) => (workers ?? { 'conv-ada': { name: 'Ada' }, 'conv-quinn': { name: 'Quinn QA', cloudRole: 'QA' }, 'conv-off': { name: 'Off', cloudRole: 'none' } })[id],
+    workerById: (id) => ({ 'w-ada': { name: 'Ada' }, 'w-quinn': { name: 'Quinn QA', cloudRole: 'QA' } } as Record<string, { name: string; cloudRole?: string }>)[id],
     env: () => env ?? { OVERGO_AWSWORKER_ROLE: DEFAULT, OVERGO_AWSWORKER_ROLE_QA: QA },
     assume,
     identity: async () => HOSTING,
@@ -110,7 +113,12 @@ describe('lockedCloudEnv', () => {
       AWS_EC2_METADATA_DISABLED: 'true',
       AWS_CONFIG_FILE: '/data/worker-cloud/worker-cloud-config',
       AWS_SHARED_CREDENTIALS_FILE: '/data/worker-cloud/worker-cloud-config',
+      AWS_CREDENTIAL_PROFILES_FILE: '/data/worker-cloud/worker-cloud-config',
     });
+  });
+
+  it('points the Java SDK v1 credentials file away from ~/.aws too', () => {
+    expect(lockedCloudEnv({ AWS_CREDENTIAL_PROFILES_FILE: '/data/home/.aws/credentials' }, '/empty')).toMatchObject({ AWS_CREDENTIAL_PROFILES_FILE: '/empty' });
   });
 
   it('writes a config with the region and nothing else', () => {
@@ -217,6 +225,69 @@ describe('WorkerCloudBroker', () => {
   });
 });
 
+describe('WorkerCloudBroker, for a repo\'s setup and checks', () => {
+  const CHECKS = `arn:aws:iam::${ACCT}:role/overgo-checks-acme`;
+
+  it('uses the checks role when it is set, whoever the checkout is for, as checks-<repo>', async () => {
+    const { broker, assume } = harness({ env: { OVERGO_AWSWORKER_ROLE: DEFAULT, OVERGO_AWSWORKER_ROLE_QA: QA, OVERGO_AWSWORKER_ROLE_CHECKS: CHECKS } });
+    expect((await broker.answer(broker.checksTokenFor('acme-billing', 'w-quinn'))).body).toMatchObject({ RoleArn: CHECKS });
+    expect((await broker.answer(broker.checksTokenFor('acme-billing'))).body).toMatchObject({ RoleArn: CHECKS });
+    expect(assume).toHaveBeenCalledWith(CHECKS, 'checks-acme-billing');
+  });
+
+  it('falls back to the worker\'s role for setup in its checkout', async () => {
+    const { broker, assume } = harness();
+    expect((await broker.answer(broker.checksTokenFor('api', 'w-quinn'))).body).toMatchObject({ RoleArn: QA });
+    expect(assume).toHaveBeenCalledWith(QA, 'checks-api');
+  });
+
+  it('gives a trial nothing without the checks role, and says how to give it one', async () => {
+    const { broker, assume } = harness();
+    const a = await broker.answer(broker.checksTokenFor('api'));
+    expect(a.status).toBe(403);
+    expect(String(a.body.message)).toContain('OVERGO_AWSWORKER_ROLE_CHECKS');
+    expect(assume).not.toHaveBeenCalled();
+  });
+
+  it('takes the same ARN as a worker role in the checks role, under its own session', async () => {
+    const { broker, assume } = harness({ env: { OVERGO_AWSWORKER_ROLE: DEFAULT, OVERGO_AWSWORKER_ROLE_CHECKS: DEFAULT } });
+    expect((await broker.answer(broker.checksTokenFor('api'))).body).toMatchObject({ RoleArn: DEFAULT });
+    expect(assume).toHaveBeenCalledWith(DEFAULT, 'checks-api');
+  });
+
+  it('gives setup for a worker that is gone nothing', async () => {
+    const { broker, assume } = harness();
+    expect((await broker.answer(broker.checksTokenFor('api', 'w-retired'))).status).toBe(403);
+    expect(assume).not.toHaveBeenCalled();
+  });
+
+  it('never hands the server\'s own role to checks either', async () => {
+    const { broker } = harness({ env: { OVERGO_AWSWORKER_ROLE_CHECKS: `arn:aws:iam::${ACCT}:role/acme-server` } });
+    expect((await broker.answer(broker.checksTokenFor('api'))).status).toBe(403);
+  });
+
+  it('stops honouring a checks token once it runs out', async () => {
+    const { broker, tick } = harness({ env: { OVERGO_AWSWORKER_ROLE_CHECKS: CHECKS } });
+    const token = broker.checksTokenFor('api');
+    tick(CHECKS_TOKEN_MS + 1);
+    const a = await broker.answer(token);
+    expect(a.status).toBe(403);
+    expect(String(a.body.message)).toContain('run out');
+  });
+
+  it('refuses a checks token changed to name another repo', async () => {
+    const { broker } = harness({ env: { OVERGO_AWSWORKER_ROLE_CHECKS: CHECKS } });
+    const [, mac] = broker.checksTokenFor('api').split('.');
+    const forged = `${Buffer.from('\u0000checks\u0000{"repo":"other","until":9e15}').toString('base64url')}.${mac}`;
+    expect((await broker.answer(forged)).status).toBe(403);
+  });
+
+  it('names the session after the repo, in the characters STS allows', () => {
+    expect(checksSessionName('acme/web app')).toBe('checks-acme-web-app');
+    expect(checksSessionName('x'.repeat(80))).toHaveLength(64);
+  });
+});
+
 describe('relayToolCloudEnv', () => {
   const opts = { serverTools: ['overdb', 'test-systems'], emptyConfig: '/data/worker-cloud/worker-cloud-config', worker: { AWS_CONTAINER_CREDENTIALS_FULL_URI: 'http://127.0.0.1:9/credentials', AWS_CONTAINER_AUTHORIZATION_TOKEN: 't' } };
   const server = { PATH: '/bin', AWS_REGION: 'us-east-1', AWS_PROFILE: 'server', HOME: '/data/tool-home' };
@@ -224,7 +295,7 @@ describe('relayToolCloudEnv', () => {
   it('gives a saved tool the worker\'s role, not the server\'s', () => {
     expect(relayToolCloudEnv('cloudwatch', server, {}, opts)).toEqual({
       PATH: '/bin', AWS_REGION: 'us-east-1', HOME: '/data/tool-home', AWS_EC2_METADATA_DISABLED: 'true',
-      AWS_CONFIG_FILE: opts.emptyConfig, AWS_SHARED_CREDENTIALS_FILE: opts.emptyConfig, ...opts.worker,
+      AWS_CONFIG_FILE: opts.emptyConfig, AWS_SHARED_CREDENTIALS_FILE: opts.emptyConfig, AWS_CREDENTIAL_PROFILES_FILE: opts.emptyConfig, ...opts.worker,
     });
   });
 

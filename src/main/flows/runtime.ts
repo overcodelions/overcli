@@ -709,8 +709,9 @@ export class FlowRuntimeImpl {
   /// person's own checkout alone.
   beforeFork?: (repoPaths: string[]) => Promise<void>;
   /// Readies fresh checkouts before the run starts in them: the server runs
-  /// each connected repo's setup (`npm ci`) there (org/repoSetup.ts).
-  afterFork?: (checkouts: Array<{ projectPath: string; worktreePath: string }>, progress: (message: string) => void) => Promise<void>;
+  /// each connected repo's setup (`npm ci`) there (org/repoSetup.ts), with the
+  /// worker the run is for, whose cloud role setup may borrow.
+  afterFork?: (checkouts: Array<{ projectPath: string; worktreePath: string }>, progress: (message: string) => void, run: { workerId?: string }) => Promise<void>;
   /// The backends this machine can run. Set, a flow's step on any other
   /// backend moves to one of these at the same tier when its run starts.
   /// Whether a worker runs through its flows' own checkpoints. Set by the
@@ -1387,6 +1388,7 @@ export class FlowRuntimeImpl {
         baseBranch: args.baseBranch,
         // Continuing a pushed branch: build on what origin has, so the push can add to it.
         preferRemote: !!args.continues,
+        ...(args.workerId ? { workerId: args.workerId } : {}),
       });
       if (!forked.ok) return forked;
       if (forked.members) {
@@ -5410,6 +5412,8 @@ export class FlowRuntimeImpl {
     baseBranch?: string;
     /// Each checkout starts from origin's copy of its branch (CreateWorktreeArgs.preferRemote).
     preferRemote?: boolean;
+    /// The worker the run is for: its checkouts' setup may use its cloud role.
+    workerId?: string;
   }): Promise<
     | {
         ok: true;
@@ -5522,7 +5526,7 @@ export class FlowRuntimeImpl {
           branchName: ok.branchName,
         };
       });
-      await this.prepareCheckouts(args.projectPath, minted);
+      await this.prepareCheckouts(args.projectPath, minted, args.workerId);
       return { ok: true, members: minted };
     } else {
       // Single-project worktree (original behavior). Async git so the
@@ -5551,17 +5555,17 @@ export class FlowRuntimeImpl {
         return { ok: false, error: `Failed to create worktree: ${result.error}` };
       }
       this.emitLaunchProgress(args.projectPath, { completed: 1, total: 1, message: 'Worktree ready' });
-      await this.prepareCheckouts(args.projectPath, [{ projectPath: args.projectPath, worktreePath: result.worktreePath }]);
+      await this.prepareCheckouts(args.projectPath, [{ projectPath: args.projectPath, worktreePath: result.worktreePath }], args.workerId);
       return { ok: true, worktreePath: result.worktreePath, branchName: result.branchName };
     }
   }
 
   /// Never stops a launch: a checkout whose setup fails still runs, and the
   /// run is told (afterFork's owner keeps what happened).
-  private async prepareCheckouts(launchPath: string, checkouts: Array<{ projectPath: string; worktreePath: string }>): Promise<void> {
+  private async prepareCheckouts(launchPath: string, checkouts: Array<{ projectPath: string; worktreePath: string }>, workerId: string | undefined): Promise<void> {
     if (!this.afterFork) return;
     try {
-      await this.afterFork(checkouts, (message) => this.emitLaunchProgress(launchPath, { completed: checkouts.length, total: checkouts.length, message }));
+      await this.afterFork(checkouts, (message) => this.emitLaunchProgress(launchPath, { completed: checkouts.length, total: checkouts.length, message }), workerId ? { workerId } : {});
     } catch (err) {
       log('warn', 'flows', `Couldn't ready the checkouts: ${(err as Error).message}`);
     }

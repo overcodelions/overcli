@@ -13,13 +13,31 @@
     <div id="root">
       <div class="boot" role="status" aria-label="Starting overcli">
         <div class="boot__lockup">
-          <span class="boot__line"></span>
-          <svg class="boot__prompt" viewBox="0 0 300 290" aria-hidden="true">
-            <polyline pathLength="1" points="29,29 271,145 29,261" />
+          <span class="boot__halo" aria-hidden="true"></span>
+          <!-- The app icon itself (build/icon.svg), cropped to its plate. -->
+          <svg class="boot__icon" viewBox="100 100 824 846" aria-hidden="true">
+            <defs>
+              <linearGradient id="boot-plate" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0" stop-color="#ffffff" />
+                <stop offset="1" stop-color="#ecece7" />
+              </linearGradient>
+            </defs>
+            <rect x="100" y="100" width="824" height="824" rx="185" ry="185" fill="url(#boot-plate)" />
+            <g fill="none" stroke="#111113" stroke-width="58" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="364" y1="318" x2="664" y2="318" />
+              <polyline points="364,420 664,565 364,710" />
+            </g>
           </svg>
-          <span class="boot__name">overcli</span>
+          <div class="boot__name">overcli</div>
+          <div class="boot__tagline">One window over your coding-agent CLIs</div>
+          <div class="boot__track"><span></span></div>
         </div>
-        <div class="boot__version">Version %VITE_APP_VERSION%</div>
+        <div class="boot__footer">
+          <span>Version %VITE_APP_VERSION%</span>
+          <span class="boot__clis">
+            <span>claude</span><span>codex</span><span>gemini</span><span>ollama</span><span>copilot</span>
+          </span>
+        </div>
       </div>
     </div>
     <script type="module" src="./main.tsx"></script>

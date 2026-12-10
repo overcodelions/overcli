@@ -20,6 +20,20 @@ export interface ResolveFilePathDeps {
   /// Recursive file listing for a root, already pruned of node_modules
   /// and friends. May throw — callers treat that as "no files".
   listFiles: (root: string) => string[];
+  /// The user's home folder, for expanding a `~/` hint. Omit and `~/…`
+  /// hints are left as written.
+  home?: string;
+}
+
+/// `~/git/app/package.json` is an absolute path in everything but spelling.
+/// Left alone, path.isAbsolute says no, it misses every direct join, and the
+/// basename search hands back whichever `package.json` is nearest: usually
+/// the caller's own project, a different file from the one that was clicked.
+export function expandHome(hint: string, home?: string): string {
+  if (!home) return hint;
+  if (hint === '~') return home;
+  if (hint.startsWith('~/')) return path.join(home, hint.slice(2));
+  return hint;
 }
 
 // Tool output (grep, glob, etc.) emits paths relative to the conversation
@@ -43,8 +57,9 @@ export interface ResolveFilePathDeps {
 // Only steps 3 and 5 touch the disk beyond a stat, and only for a relative
 // hint that resolved nowhere — keep them scoped and short-circuited.
 export function resolveFilePath(hint: string, deps: ResolveFilePathDeps): string | null {
-  const { rootPath, roots, scopeRoots, exists, listFiles } = deps;
+  const { rootPath, roots, scopeRoots, exists, listFiles, home } = deps;
   if (!hint) return null;
+  hint = expandHome(hint, home);
   if (path.isAbsolute(hint) && exists(hint)) return hint;
 
   const tried = new Set<string>();
@@ -124,8 +139,9 @@ export function resolveFilePath(hint: string, deps: ResolveFilePathDeps): string
 ///
 /// The target need not exist: saving a file an agent deleted underneath
 /// the editor recreates it at the anchored location, which is correct.
-export function resolveWriteTarget(hint: string, rootPath?: string): string | null {
+export function resolveWriteTarget(hint: string, rootPath?: string, home?: string): string | null {
   if (!hint) return null;
+  hint = expandHome(hint, home);
   if (path.isAbsolute(hint)) return hint;
   if (!rootPath) return null;
   return path.resolve(rootPath, hint);
