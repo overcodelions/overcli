@@ -265,7 +265,10 @@ Each repo's **Setup and checks** let a worker install the repo's dependencies an
 - **Setup** (`npm ci`, `./gradlew dependencies`): run by the server in every fresh checkout, before the worker starts. The worker isn't given it to run.
 - **Checks** (`npm run lint-changed`, `npm test`), up to 6: commands the worker may run in its checkout. Each becomes a narrowed grant, `Bash(npm test:*)`, and the build step is told to run them and fix what they report. No other shell command is allowed. In a workspace, each repo's checks run from inside it (`cd api && npm test`).
 - **What they may be:** one plain command each, at most 80 characters, with no quotes, `;`, `&&`, pipes, redirects or `$`. Blank lines and repeats are dropped. `nvm`, `sdk`, `pyenv` and `asdf` are refused: the server already puts the version the repo asks for on `PATH` (see [Toolchains](#setup--toolchains)).
+  - **A command that won't fit** (a long `tsc` line, several flags) goes in the repo as a script, and the check runs that: `"typecheck": "tsc -p src/tsconfig.app.json --noEmit --skipLibCheck"` in `package.json`, then `npm run typecheck`. Developers get the same command locally.
+  - **An app in a subfolder** (no `package.json` at the repo's top) is reached with npm's own flag rather than `cd`: `npm ci --prefix web`, `npm run lint --prefix web`.
 - **Who it runs as:** the worker's own user (`OVERCLI_WORKER_UID`; the server where that isn't set), with the toolchains on `PATH` and the server's secrets taken out of the environment. Install scripts are the repo's code, and get exactly what the worker's own shell would. Setup runs whether or not repo tests are turned on.
+- **Cloud access:** never the server's own role. Like a worker's run, setup and trials start with the server's cloud identity taken out, and get credentials from the server's loopback endpoint for one role: `OVERGO_AWSWORKER_ROLE_CHECKS` when it's set on [Secrets](#setup--secrets) (it may be the same ARN as `OVERGO_AWSWORKER_ROLE`); else, for setup in a worker's checkout, that worker's role; else none, so a trial from this page reaches nothing until the checks role is set. The session is named `checks-<repo>`, so the cloud's audit log says which repo's setup made each call. The token behind it names the repo and runs out after 30 minutes. A check the worker runs itself, during its run, is the worker's own shell, with the worker's role.
 - **Limits:** 15 minutes per command, and two checkouts set up at a time, so a workspace run with many repos doesn't install them all at once.
 - **When setup fails** the run still starts. Every step is told it failed, with the end of what it printed, and to say so in its reply.
 - **Changes apply** from each worker's next run; runs under way keep theirs.
@@ -273,6 +276,40 @@ Each repo's **Setup and checks** let a worker install the repo's dependencies an
 **Try** runs the saved setup and checks the way a worker's checkout would get them: in a throwaway checkout of the default branch as origin has it, in the background. Each command shows passed, failed or skipped, how long it took and the end of what it printed. Checks are skipped after a failed setup. One trial runs per repo at a time, and the checkout is removed when it ends. The repo's row shows how the last trial went.
 
 **Toolchain gaps** show on each repo's row: a kit the repo needs with none installed, or a version it asks for that isn't installed, so runs get the default instead. When the catalog has that version, the row names it; install it on [Toolchains](#setup--toolchains). An admin's pick for the repo is never a gap. Workers are told the same, and to say so in their reply when their change needs it.
+
+### Private package registries
+
+When a repo's dependencies come from a private registry (an npm registry, a Maven repository, a Python index), setup fails until the server can log in to it: `npm ci` with `E401` or `ENOTFOUND`, or Gradle with `Could not get unknown property 'REGISTRY_USER'`. The login goes in a file under the worker's HOME, `/data/home` in the image, which is where package managers look for it. No rebuild or restart is needed: the next setup reads it, and the data volume keeps it across upgrades.
+
+[Secrets](#setup--secrets) won't reach it: the server takes them out of the environment that setup and checks get, so a file is the way in.
+
+| Tool | File under `/data/home` | What goes in it |
+|---|---|---|
+| npm | `.npmrc` | `//npm.acme.example/repository/npm/:_auth=<base64 of user:password>` and `always-auth=true`, or `:_authToken=<token>` in place of `:_auth=` |
+| Gradle | `.gradle/gradle.properties` | the property names the build reads for its credentials, for example `REGISTRY_USER=…` and `REGISTRY_PASSWORD=…` (a plain password, not base64) |
+| Maven | `.m2/settings.xml` | a `<server>` whose `<id>` matches the repository's id in `pom.xml` |
+| pip | `.config/pip/pip.conf` | `index-url = https://user:password@pypi.acme.example/simple` under `[global]` |
+
+The repo's own `.npmrc`, `settings.gradle` or `pom.xml` still says *which* registry; the file here only adds the login. Write it from the host, as root, readable by the worker user:
+
+```
+docker compose -f deploy/docker-compose.yml exec -T -u root overcli sh -c 'mkdir -p /data/home/.gradle && cat > /data/home/.gradle/gradle.properties && chmod 644 /data/home/.gradle/gradle.properties' <<'EOF'
+REGISTRY_USER=ci-reader
+REGISTRY_PASSWORD=…
+EOF
+```
+
+Check it before and after as the worker user. For npm, `npm ping` says whether the server can reach the registry at all (a timeout is the network, not the login):
+
+```
+docker compose -f deploy/docker-compose.yml exec -u 1001 overcli npm ping --registry https://npm.acme.example/repository/npm/
+```
+
+Then **Try** on the repo's row.
+
+- **Use a read-only account.** Every worker can read `/data/home`, so give the server a login that can only download packages, never a person's own.
+- **Outside the compose file** (a task definition, Kubernetes) the path is the same, on the data volume: write it from a one-off shell in the running container, or mount the file there read-only.
+- **A registry reached through the cloud's own credentials** (a Maven repository in an S3 bucket, say) needs no file, and never uses the server's role (see **Cloud access** above). Give a role read access to it, for example `s3:GetObject` on `acme-artifacts/maven/*`, and set it as `OVERGO_AWSWORKER_ROLE_CHECKS`: a role of its own, or the same ARN as `OVERGO_AWSWORKER_ROLE` if the workers' role already has that access. A worker's own checks during its run use its own role, so give that role the same read access.
 
 ## Setup → Databases
 
@@ -370,7 +407,7 @@ Every secret the server uses, with why it's needed and how to get one. Values go
 
 - **The environment wins.** A secret set in the server's environment (`deploy/.env` or the task definition) shows as "set by the environment" and is changed there.
 - **Read-only mode:** with `OVERCLI_SECRETS_READONLY=1`, for secrets managed in Terraform, the page lists them and changes nothing. The server re-reads them every five minutes either way.
-- **Workers' AWS roles:** `OVERGO_AWSWORKER_ROLE` is the IAM role ARN workers use for AWS; until it's set, they have none. Add `OVERGO_AWSWORKER_ROLE_<NAME>` (`_QA`, `_DEVOPS`) for other roles, and pick one per worker on its **Setup** tab, under **Where it works** → **Cloud role**. Only an admin changes a worker's role, and it applies on its next AWS call. Each role must trust the server's role, and the server's role must be allowed to assume it. See [Workers' AWS roles](../aws.md#workers-aws-roles).
+- **Workers' AWS roles:** `OVERGO_AWSWORKER_ROLE` is the IAM role ARN workers use for AWS; until it's set, they have none. Add `OVERGO_AWSWORKER_ROLE_<NAME>` (`_QA`, `_DEVOPS`) for other roles, and pick one per worker on its **Setup** tab, under **Where it works** → **Cloud role**. `OVERGO_AWSWORKER_ROLE_CHECKS` is also what repos' setup and trials run with (see [Setup and checks](#setup-and-checks)). Only an admin changes a worker's role, and it applies on its next AWS call. Each role must trust the server's role, and the server's role must be allowed to assume it. See [Workers' AWS roles](../aws.md#workers-aws-roles).
 
 ## Setup → Toolchains
 
@@ -379,7 +416,7 @@ Build tools for workers and repo tests, without rebuilding the image. The server
 | Kit | From | Versions | Also sets |
 |---|---|---|---|
 | Java | Amazon Corretto | 8, 11, 17, 21, 25 | `JAVA_HOME` |
-| Node.js | nodejs.org (latest of each major) | 18 to 26 | |
+| Node.js | nodejs.org (latest of each major) | 12, and 18 to 26 | |
 | Python | python-build-standalone, through `uv` (in the image) | 3.9 to 3.14 | |
 | Go | go.dev | 1.22 to 1.26 | `GOROOT` |
 | Gradle | services.gradle.org (latest final release of each major) | 7, 8, 9 | `GRADLE_HOME` |

@@ -205,6 +205,7 @@ export function purgeEphemeral(deps: EphemeralPurgeDeps): Map<string, PurgeCount
       const kept = all.filter((a) => a.workerId !== w.id || a.status === 'working' || (a.doneAt ?? a.at) > idleBefore);
       counts.asks = all.length - kept.length;
       if (counts.asks) deps.asks.save(kept);
+      deps.asks.dropTraces?.(w.id);
     }
 
     // Its journal (notes, things it was told to remember) and its files.

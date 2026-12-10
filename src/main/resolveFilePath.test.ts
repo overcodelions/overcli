@@ -31,6 +31,18 @@ function deps(rootPath?: string) {
 }
 
 describe('resolveFilePath', () => {
+  it('expands ~/ instead of basename-matching it into the caller\'s root', () => {
+    // The regression: `~/git/ai-analysis/src/store.ts` clicked in a workspace
+    // conversation opened the workspace's own store.ts.
+    expect(resolveFilePath('~/git/ai-analysis/src/store.ts', { ...deps(WORKSPACE), home: '/Users/x' })).toBe(
+      `${AI_ANALYSIS}/src/store.ts`,
+    );
+  });
+
+  it('returns nothing for a ~/ path that is not on disk, rather than a lookalike', () => {
+    expect(resolveFilePath('~/git/gone/main.py', { ...deps(WORKSPACE), home: '/Users/x' })).toBeNull();
+  });
+
   it('keeps a bare filename inside the caller\'s own root', () => {
     // The regression: `main.py` clicked in a workspace conversation used to
     // land on aws-cost-redux/main.py, a project the user never opened.
@@ -177,6 +189,12 @@ describe('resolveWriteTarget', () => {
 
   it('anchors a path that is not on disk, so saving restores a deleted file', () => {
     expect(resolveWriteTarget('src/gone.ts', AI_ANALYSIS)).toBe(`${AI_ANALYSIS}/src/gone.ts`);
+  });
+
+  it('expands ~/ rather than anchoring it under the root', () => {
+    expect(resolveWriteTarget('~/git/ai-analysis/src/store.ts', COORDINATOR, '/Users/x')).toBe(
+      `${AI_ANALYSIS}/src/store.ts`,
+    );
   });
 
   it('rejects an empty hint', () => {

@@ -12,6 +12,7 @@ import type { ImportSet, ImportedService } from './servicesImport';
 import type { SharePreview, SharedRepoMatch, SharedStack } from './stackShare';
 import type { WorktreeChoice } from './worktrees';
 import type { BranchChoice } from './refChoices';
+import type { StatusAction, StatusPrefsPatch, StatusSummary, StatusSurfacePrefs } from './statusSurface';
 import type { MachineValueForm } from './machineValues';
 import type {
   LeaseDecision,
@@ -2512,6 +2513,29 @@ export interface IPCInvokeMap {
   'terminal:popOut': (args: { id: string }) => { ok: true } | { ok: false; error: string };
   /// Close a shell's own window, putting it back in the drawer.
   'terminal:popIn': (args: { id: string }) => void;
+  /// The main window's summary of running, waiting and finished
+  /// conversations, for the menu-bar item and the status pill. Ignored from
+  /// any other window.
+  'status:publish': (summary: StatusSummary) => void;
+  /// The pill's first look at the summary; updates arrive as `statusSummary`.
+  'statusPill:summary': () => StatusSummary | null;
+  /// Open a conversation, or answer a request, from the pill.
+  'statusPill:action': (action: StatusAction) => void;
+  /// The pill's content size changed (hover expand, rows came and went).
+  'statusPill:resize': (size: { width: number; height: number }) => void;
+  /// Menu-bar item and pill switches. Main owns these, apart from settings,
+  /// so they apply at once and no Settings save can undo them.
+  'statusSurface:getPrefs': () => StatusSurfacePrefs;
+  'statusSurface:setPrefs': (patch: StatusPrefsPatch) => StatusSurfacePrefs;
+  /// Right-click on the pill: mute, peeks, chime, hide.
+  'statusPill:menu': () => void;
+  /// The pill is being dragged: put its window's top-left here.
+  'statusPill:dragTo': (to: { x: number; y: number }) => void;
+  /// The drag ended: snap and remember the place.
+  'statusPill:dragEnd': () => void;
+  /// The pointer came onto or left the card. Off it, the window's clear
+  /// margin passes clicks through to whatever is behind.
+  'statusPill:mouse': (args: { over: boolean }) => void;
   /// Move an explorer (tree + editor) rooted at `root` into its own overcli
   /// window, carrying its tabs, or focus the window if it's already out.
   'explorer:popOut': (args: { root: string; tabs?: PersistedScopeTabs }) => { ok: true } | { ok: false; error: string };
@@ -4381,6 +4405,18 @@ export type MainToRendererEvent =
   | { type: 'conversationChangesFromWindow'; changes: ConversationChange[] }
   /// To a conversation window: its conversation as the main window last saved it.
   | { type: 'conversationSynced'; conversation: Conversation }
+  /// The status pill's copy of what's going on (see shared/statusSurface.ts).
+  /// Sent to the pill window only.
+  | { type: 'statusSummary'; summary: StatusSummary | null }
+  /// The pill's switches changed (its own right-click menu, the tray,
+  /// Settings). Sent to the pill window only.
+  | { type: 'statusPrefs'; prefs: StatusSurfacePrefs }
+  /// Which corner the pill hangs from, so its card stays pinned there while
+  /// the window around it grows and shrinks. Sent to the pill window only.
+  | { type: 'statusAnchor'; x: 'left' | 'center' | 'right'; bottom: boolean }
+  /// Something the pill or the menu-bar item asked for, carried out by the
+  /// main window (see renderer/statusFeed.ts). Sent to the main window only.
+  | { type: 'statusAction'; action: StatusAction }
   | {
       /// Live text from an in-flight document rewrite. The rewrite runs on
       /// the hidden one-shot transport, which has no conversation to stream

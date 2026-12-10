@@ -7,6 +7,7 @@ import { validateFlow } from '../../shared/flows/validation';
 import { enabledToolsFor } from '../flows/runtime';
 import { RepoService, checkGrantWarning, checkRepoChecks, prFlowId, prFlowYaml, repoChecksNote, workspaceFlowYaml, type ConnectedRepo, type OrgWorkspace } from './repos';
 import { RepoSetup, type SetupExec } from './repoSetup';
+import { addCheckoutEnv, type CheckoutContext } from '../runEnv';
 
 const app: ConnectedRepo = { name: 'app', url: 'https://github.com/acme/app.git', path: '/data/repos/app', defaultBranch: 'main', setup: 'npm ci', checks: ['npm run lint-changed', 'npm test'], addedBy: 'Bo', at: 0 };
 const api: ConnectedRepo = { name: 'api', url: 'https://github.com/acme/api.git', path: '/data/repos/api', defaultBranch: 'main', addedBy: 'Bo', at: 0 };
@@ -190,6 +191,33 @@ describe('running setup in a fresh checkout', () => {
     expect(setupFails.trial('app')!.steps.map((s) => s.state)).toEqual(['failed', 'skipped', 'skipped']);
 
     expect(new RepoSetup({ repos: () => [api], fork }).startTrial('api')).toMatchObject({ ok: false, error: expect.stringContaining('no setup or checks') });
+  });
+
+  it('gives setup and a trial the cloud role for their repo, and the run\'s worker when there is one', async () => {
+    const asked: CheckoutContext[] = [];
+    const undo = addCheckoutEnv((ctx) => {
+      asked.push(ctx);
+      return { AWS_CONTAINER_AUTHORIZATION_TOKEN: `token-${ctx.repo}` };
+    });
+    try {
+      const envs: NodeJS.ProcessEnv[] = [];
+      const exec: SetupExec = (_f, _a, options, cb) => {
+        envs.push(options.env);
+        cb(null, '', '');
+        return undefined;
+      };
+      const fork = async () => ({ ok: true as const, worktreePath: '/wt/trial', remove: async () => undefined });
+      const setup = new RepoSetup({ repos: () => [app], exec, fork, env: { PATH: '/bin' } });
+      await setup.prepare([{ projectPath: app.path, worktreePath: '/wt/run' }], undefined, { workerId: 'w-ada' });
+      const trial = setup.startTrial('app');
+      if (!trial.ok) throw new Error(trial.error);
+      await trial.done;
+      expect(asked[0]).toEqual({ repo: 'app', workerId: 'w-ada' });
+      expect(asked.slice(1)).toEqual([{ repo: 'app' }, { repo: 'app' }, { repo: 'app' }]);
+      expect(envs.every((e) => e.AWS_CONTAINER_AUTHORIZATION_TOKEN === 'token-app')).toBe(true);
+    } finally {
+      undo();
+    }
   });
 
   it('runs nothing and says nothing when no repo has a setup', async () => {

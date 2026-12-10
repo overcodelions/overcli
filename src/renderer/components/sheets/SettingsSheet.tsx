@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import type { StatusPrefsPatch, StatusSurfacePrefs } from '@shared/statusSurface';
 import { useStore } from '../../store';
 import { useFlowsStore } from '../../flowsStore';
 import { overrideState } from '@shared/flows/sandboxOverrides';
@@ -164,6 +165,49 @@ function NavItem({ label, active, onClick }: { label: string; active: boolean; o
   );
 }
 
+
+/// The menu-bar item and the floating pill. Main owns these switches (they
+/// are not part of `settings`), so they apply at once, outside the sheet's Save.
+function StatusSurfaceGroup() {
+  const [prefs, setPrefs] = useState<StatusSurfacePrefs | null>(null);
+  useEffect(() => {
+    void window.overcli.invoke('statusSurface:getPrefs').then(setPrefs);
+  }, []);
+  const set = (patch: StatusPrefsPatch) =>
+    void window.overcli.invoke('statusSurface:setPrefs', patch).then(setPrefs);
+  return (
+    <Group title="On other screens" description="See what your conversations are doing without the overcli window. These apply right away.">
+      <Toggle
+        label="Show in the menu bar"
+        help="A dot in the menu bar: filled when a conversation needs you, with a count. Its menu lists what is running and waiting, and can allow or deny a request."
+        value={prefs?.menuBar ?? false}
+        disabled={!prefs}
+        onChange={(v) => set({ menuBar: v })}
+      />
+      <Toggle
+        label="Floating status"
+        help="A small pill that stays on top of every app and Space. Drag its dot to any screen; hover to see each conversation and flow run, and answer requests. It stays where you leave it. Until you choose, it shows by itself whenever a second screen is attached."
+        value={prefs?.pill ?? false}
+        disabled={!prefs}
+        onChange={(v) => set({ pill: v })}
+      />
+      <Toggle
+        label="Open on new requests"
+        help="When something new needs you, the pill opens for a few seconds with Allow and Deny (⌥⌘A / ⌥⌘D work from any app while it shows), then folds back. Right-click the pill to mute it for an hour."
+        value={prefs?.peek ?? true}
+        disabled={!prefs || !prefs.pill}
+        onChange={(v) => set({ peek: v })}
+      />
+      <Toggle
+        label="Chime on new requests"
+        help="A soft two-note chime with it."
+        value={prefs?.chime ?? false}
+        disabled={!prefs || !prefs.pill}
+        onChange={(v) => set({ chime: v })}
+      />
+    </Group>
+  );
+}
 
 function Toggle({
   label,
@@ -1755,6 +1799,7 @@ function AdvancedPane({ local, patch }: { local: AppSettings; patch: (p: Partial
           onChange={(v) => patch({ useSystemTerminal: v })}
         />
       </Group>
+      <StatusSurfaceGroup />
       <Group title="Layout" description="Tuning reserved for when the defaults don't fit.">
         <Toggle
           label="Show Working on section"

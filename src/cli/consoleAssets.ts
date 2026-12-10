@@ -21110,7 +21110,7 @@ export const CONSOLE_JS = String.raw`
         ['slack', 'Slack', 'Workers asking and answering in Slack.'],
         ['signin', 'Sign-in', 'Company sign-in to this console.'],
         ['google', 'Google Drive', 'Saving team tasks to people’s own Drive.'],
-        ['cloud', 'Workers’ AWS access', 'The roles workers use for AWS, never this server’s own. Pick one per worker on its Access tab.'],
+        ['cloud', 'Workers’ AWS access', 'The roles workers, and repos’ setup and Save & try, use for AWS, never this server’s own. Pick one per worker on its Access tab.'],
         ['tools', 'Tool credentials', 'Credentials you added for tools.']];
       var rowFor = function (s) {
         var chip = s.state === 'environment' ? h('span', { class: 'tag go', text: 'Set by the environment' })

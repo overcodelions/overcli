@@ -40,6 +40,36 @@ export function conversationEnv(conversationId: string): Record<string, string> 
   }, {});
 }
 
+/// Who a repo's setup or check runs for: the repo, and the worker whose
+/// checkout it is (none for a trial from the Repos page).
+export interface CheckoutContext {
+  repo: string;
+  workerId?: string;
+}
+type CheckoutExtender = (ctx: CheckoutContext) => Record<string, string>;
+
+let checkoutExtenders: CheckoutExtender[] = [];
+
+/// What a repo's setup and checks add, run by the server in a checkout (the
+/// role they run with, workerCloud.ts). Returns the undo, for tests.
+export function addCheckoutEnv(fn: CheckoutExtender): () => void {
+  checkoutExtenders = [...checkoutExtenders, fn];
+  return () => {
+    checkoutExtenders = checkoutExtenders.filter((f) => f !== fn);
+  };
+}
+
+/// The additions for one setup or check. One that throws is skipped.
+export function checkoutEnv(ctx: CheckoutContext): Record<string, string> {
+  return checkoutExtenders.reduce<Record<string, string>>((acc, fn) => {
+    try {
+      return { ...acc, ...fn(ctx) };
+    } catch {
+      return acc;
+    }
+  }, {});
+}
+
 export function runEnv(env: NodeJS.ProcessEnv, cwd?: string): NodeJS.ProcessEnv {
   return extenders.reduce((acc, fn) => {
     try {

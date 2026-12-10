@@ -306,7 +306,7 @@ export function createOrgService(
       return { ok: true, worktreePath: made.worktreePath, remove: () => removeWorktreeAsync({ projectPath: r.path, worktreePath: made.worktreePath, branchName: made.branchName }).then(() => undefined) };
     },
   });
-  flowRuntime.afterFork = (checkouts, progress) => repoSetup.prepare(checkouts, progress);
+  flowRuntime.afterFork = (checkouts, progress, run) => repoSetup.prepare(checkouts, progress, run);
   // ...and every step of a worker's run there is told so, and not to fetch.
   flowRuntime.runNote = (run) => {
     if (!run.workerId) return undefined;

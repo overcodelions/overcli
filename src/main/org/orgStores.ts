@@ -777,9 +777,53 @@ export function jsonOrgStore<T>(name: string, fallback: () => T): { load(): T; s
   };
 }
 
+/// What spend needs of an ask that launched work, kept long after the ask
+/// itself: asks.json holds only the newest 1000 (each carries its answer),
+/// which on a busy org is a few days, and a run whose ask is gone would
+/// show as its worker's own work.
+export interface AskTrace {
+  orchestrationId: string;
+  workerId: string;
+  by: string;
+  slackUserId?: string;
+  via?: AskRecord['via'];
+  at: number;
+}
+
 export interface AskStore {
   list(): AskRecord[];
   save(asks: AskRecord[]): void;
+  /// Every ask that launched work, as far back as traces are kept.
+  traces?(): AskTrace[];
+  /// Forgets a worker's traces, when the worker's own records are purged.
+  dropTraces?(workerId: string): void;
+}
+
+/// How long and how many traces are kept: a year of reports, and a ceiling.
+export const ASK_TRACE_DAYS = 400;
+const ASK_TRACE_MAX = 100_000;
+
+const traceOf = (a: AskRecord): AskTrace | null =>
+  a.orchestrationId ? { orchestrationId: a.orchestrationId, workerId: a.workerId, by: a.by, ...(a.slackUserId ? { slackUserId: a.slackUserId } : {}), ...(a.via ? { via: a.via } : {}), at: a.at } : null;
+
+/// Traces read once per directory and written only when one is added.
+let traceCache: { file: string; byId: Map<string, AskTrace> } | null = null;
+
+function loadTraces(): { file: string; byId: Map<string, AskTrace> } {
+  const file = path.join(orgDir(), 'ask-traces.json');
+  if (traceCache?.file === file) return traceCache;
+  const raw = readJson(file);
+  const byId = new Map<string, AskTrace>();
+  for (const t of Array.isArray(raw) ? (raw as AskTrace[]) : []) if (t && typeof t.orchestrationId === 'string' && typeof t.workerId === 'string') byId.set(t.orchestrationId, t);
+  traceCache = { file, byId };
+  return traceCache;
+}
+
+function saveTraces(c: { file: string; byId: Map<string, AskTrace> }): void {
+  const cutoff = Date.now() - ASK_TRACE_DAYS * 86_400_000;
+  const kept = [...c.byId.values()].filter((t) => t.at >= cutoff).sort((a, b) => a.at - b.at).slice(-ASK_TRACE_MAX);
+  c.byId = new Map(kept.map((t) => [t.orchestrationId, t]));
+  writeAtomic(c.file, kept);
 }
 
 export const fileAskStore: AskStore = {
@@ -788,7 +832,38 @@ export const fileAskStore: AskStore = {
     return Array.isArray(raw) ? (raw as AskRecord[]) : [];
   },
   save(asks) {
+    // Traces first, so an ask about to fall off the end is still kept.
+    const c = loadTraces();
+    let added = false;
+    for (const a of asks) {
+      const t = traceOf(a);
+      if (!t) continue;
+      const had = c.byId.get(t.orchestrationId);
+      if (had && had.workerId === t.workerId && had.by === t.by && had.via === t.via && had.slackUserId === t.slackUserId) continue;
+      c.byId.set(t.orchestrationId, t);
+      added = true;
+    }
+    if (added) saveTraces(c);
     writeAtomic(path.join(orgDir(), 'asks.json'), asks.slice(-1000));
+  },
+  traces() {
+    const c = loadTraces();
+    // Asks from before traces were kept: whatever asks.json still holds.
+    if (!c.byId.size) {
+      const asks = fileAskStore.list();
+      for (const a of asks) {
+        const t = traceOf(a);
+        if (t) c.byId.set(t.orchestrationId, t);
+      }
+      if (c.byId.size) saveTraces(c);
+    }
+    return [...c.byId.values()];
+  },
+  dropTraces(workerId) {
+    const c = loadTraces();
+    let dropped = false;
+    for (const [id, t] of c.byId) if (t.workerId === workerId) (c.byId.delete(id), (dropped = true));
+    if (dropped) saveTraces(c);
   },
 };
 

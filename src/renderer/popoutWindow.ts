@@ -17,10 +17,13 @@ export const popoutFilePath: string | null = params.get('file');
 /// and streams like the main window but saves through it — see
 /// conversationSync.ts.
 export const popoutConversationId: string | null = params.get('conversation');
+/// True in the floating status pill (see components/StatusPillWindow.tsx).
+export const isStatusPillWindow: boolean = params.get('statusPill') === '1';
 /// True in any popped-out window. These hold a slice of the app's state, not
 /// all of it, so they must never write the main window's state back to disk.
 export const isPopoutWindow =
   popoutTerminalId !== null ||
   popoutExplorerRoot !== null ||
   popoutFilePath !== null ||
-  popoutConversationId !== null;
+  popoutConversationId !== null ||
+  isStatusPillWindow;

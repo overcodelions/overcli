@@ -84,7 +84,7 @@ import { scanWorktrees, sweepWorktrees, missingManagedWorktrees, conversationWor
 import { flowRunClaims } from './flowRunClaims';
 import { scanOrphanTranscripts, removeOrphanTranscripts } from './transcriptSweep';
 import { computeStatsOffThread, stopStatsWorker } from './statsService';
-import { refreshClaudeUsage } from './claudeUsage';
+import { readClaudeUsage, refreshClaudeUsage } from './claudeUsage';
 import { scanCapabilities } from './capabilities';
 import { recordMcpSeenFromEvent } from './flows/mcpToolCache';
 import { ensureMcpSeen } from './flows/mcpProbe';
@@ -138,6 +138,8 @@ import {
 import { deleteOllamaSession } from './ollamaStore';
 import { auditOllama, updateOllama } from './ollamaSecurity';
 import { clearSilentLog, listSilentLog, log, type LogLevel } from './diagnostics';
+import { StatusSurface } from './statusSurface';
+import { DEFAULT_STATUS_PREFS, type StatusAction, type StatusPrefsPatch, type StatusSummary } from '../shared/statusSurface';
 import { checkBeforeQuit, initAutoUpdater, refreshUpdateChannel, quitAndInstall, updateStatus } from './updater';
 import { getWhatsNew, markWhatsNewSeen, seedWhatsNewBaseline } from './whatsNew';
 import { host } from './host';
@@ -299,6 +301,9 @@ const MAX_TEXT_FILE_BYTES = 1 * 1024 * 1024;
 const LARGE_TEXT_PREVIEW_BYTES = 256 * 1024;
 
 let mainWindow: BrowserWindow | null = null;
+/// The menu-bar item and the floating status pill (see statusSurface.ts).
+/// Null until the app is ready, and in the IPC test.
+let statusSurface: StatusSurface | null = null;
 let runner: RunnerManager | null = null;
 // FlowRuntime is constructed alongside the RunnerManager so it can drive
 // step conversations through the existing send pipeline. Stays null until
@@ -390,6 +395,13 @@ function createWindow(): void {
 
   mainWindow.on('closed', () => {
     mainWindow = null;
+    // Nobody left to publish or to answer: the pill says so. Off macOS a
+    // window left up would also keep the app from quitting.
+    if (process.platform === 'darwin') statusSurface?.setSummary(null);
+    else {
+      statusSurface?.dispose();
+      statusSurface = null;
+    }
     // A conversation window saves through the main window; with that gone
     // its changes would have nowhere to land, so it goes too.
     for (const { win } of conversationWindows.values()) {
@@ -1028,6 +1040,38 @@ export function registerIpc(): void {
       }
       return { backend: preferred ?? 'claude', binary: null };
     },
+  });
+
+  ipcMain.handle('status:publish', (e, summary) => {
+    if (!mainWindow || mainWindow.isDestroyed() || e.sender !== mainWindow.webContents) return;
+    statusSurface?.setSummary(summary);
+  });
+  ipcMain.handle('statusPill:summary', () => statusSurface?.getSummary() ?? null);
+  ipcMain.handle('statusPill:action', (e, action: StatusAction) => {
+    if (!statusSurface?.isPill(e.sender)) return;
+    runStatusAction(action);
+  });
+  ipcMain.handle('statusPill:resize', (e, size: { width: number; height: number }) => {
+    if (!statusSurface?.isPill(e.sender)) return;
+    if (!Number.isFinite(size?.width) || !Number.isFinite(size?.height)) return;
+    statusSurface.resizePill(size);
+  });
+  ipcMain.handle('statusSurface:getPrefs', () => statusSurface?.getPrefs() ?? { ...DEFAULT_STATUS_PREFS, menuBar: false });
+  ipcMain.handle('statusSurface:setPrefs', (_e, patch: StatusPrefsPatch) =>
+    statusSurface ? statusSurface.setPrefs(patch ?? {}) : { ...DEFAULT_STATUS_PREFS, menuBar: false },
+  );
+  ipcMain.handle('statusPill:menu', (e) => {
+    if (statusSurface?.isPill(e.sender)) statusSurface.showPillMenu();
+  });
+  ipcMain.handle('statusPill:dragTo', (e, to: { x: number; y: number }) => {
+    if (!statusSurface?.isPill(e.sender) || !Number.isFinite(to?.x) || !Number.isFinite(to?.y)) return;
+    statusSurface.dragTo(to);
+  });
+  ipcMain.handle('statusPill:dragEnd', (e) => {
+    if (statusSurface?.isPill(e.sender)) statusSurface.dragEnd();
+  });
+  ipcMain.handle('statusPill:mouse', (e, args: { over: boolean }) => {
+    if (statusSurface?.isPill(e.sender)) statusSurface.setPointerOver(args?.over === true);
   });
 
   ipcMain.handle('store:load', async () => {
@@ -1688,7 +1732,7 @@ export function registerIpc(): void {
     //
     // `resolveWriteTarget`, not the read cascade: see the note there for
     // why a write anchors on the caller's root instead of searching.
-    const target = resolveWriteTarget(p, rootPath);
+    const target = resolveWriteTarget(p, rootPath, os.homedir());
     if (!target) {
       return {
         ok: false,
@@ -4401,6 +4445,7 @@ function resolveFilePath(hint: string, rootPath?: string): string | null {
     scopeRoots: searchScope(rootPath),
     exists: (c) => fs.existsSync(c),
     listFiles: listFilesRecursive,
+    home: os.homedir(),
   });
 }
 
@@ -4949,6 +4994,16 @@ app.whenReady().then(() => {
   // already sees a baseline and a fresh install isn't handed four changelogs.
   seedWhatsNewBaseline();
   createWindow();
+  statusSurface = new StatusSurface({
+    prefsPath: path.join(app.getPath('userData'), 'status-surface.json'),
+    preloadPath: path.join(__dirname, '..', 'preload', 'index.js'),
+    loadRenderer: loadRendererInto,
+    onAction: runStatusAction,
+    mainWindowBounds: () => (mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : null),
+    readLimit: statusLimit,
+    log,
+  });
+  statusSurface.start();
   readyForFiles = true;
   for (const f of filesToOpen.splice(0)) openFileWindow(f);
 
@@ -5057,6 +5112,37 @@ function popOutTerminal(id: string): { ok: true } | { ok: false; error: string }
   return { ok: true };
 }
 
+/// The renderer bundle, told by its query string which one thing to show
+/// (see the renderer's main.tsx).
+function loadRendererInto(win: BrowserWindow, query: Record<string, string>): void {
+  if (isDev && DEV_URL) {
+    const url = new URL(DEV_URL);
+    for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
+    void win.loadURL(url.toString());
+  } else {
+    void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query });
+  }
+}
+
+/// The rolling usage window for the pill's footer, from the last `/usage`
+/// the app captured. Older than six hours says nothing useful about now.
+function statusLimit(): StatusSummary['limit'] | null {
+  const snap = readClaudeUsage();
+  if (!snap || Date.now() - snap.capturedAt > 6 * 60 * 60 * 1000) return null;
+  const w = snap.windows.find((x) => x.windowMinutes === 300 && x.usedPercent !== null);
+  return w && w.usedPercent !== null ? { label: '5h limit', usedPercent: w.usedPercent } : null;
+}
+
+/// Carry out what the pill or the menu-bar item asked for. Opening anything
+/// brings the main window forward; an answer is given without stealing focus.
+/// Either way the main window does the work, with the chat's own code.
+function runStatusAction(action: StatusAction): void {
+  if (action.type !== 'answer') showMainWindow();
+  if (action.type === 'showApp') return;
+  if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
+  mainWindow.webContents.send('main:event', { type: 'statusAction', action });
+}
+
 /// A second overcli window: the same renderer bundle, told by its query
 /// string which one thing to show (see the renderer's main.tsx).
 function createPopoutWindow(
@@ -5074,13 +5160,7 @@ function createPopoutWindow(
       sandbox: true,
     },
   });
-  if (isDev && DEV_URL) {
-    const url = new URL(DEV_URL);
-    for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
-    void win.loadURL(url.toString());
-  } else {
-    void win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'), { query });
-  }
+  loadRendererInto(win, query);
   win.webContents.on('did-finish-load', () => {
     if (!win.isDestroyed()) win.webContents.setZoomFactor(Store.load().settings.uiScale);
   });
@@ -5235,6 +5315,8 @@ let flushedRuns = false;
 let localOrgServer: LocalOrgServer | null = null;
 app.on('before-quit', (event) => {
   runner?.killAll();
+  statusSurface?.dispose();
+  statusSurface = null;
   localOrgServer?.stop();
   ptyManager?.closeAll();
   // A service left running after the window closes is a port held by a
