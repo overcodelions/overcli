@@ -4,6 +4,21 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.29.1] - 2026-12-10
+
+### Added
+- **Status outside the window.** An optional menu bar item and a floating status pill (Settings → Advanced → On other screens). The pill floats over every app and Space without taking focus, snaps to corners, remembers its place for each set of screens, and opens briefly on a new request with **Allow** and **Deny** (⌥⌘A / ⌥⌘D while something is waiting). It can be muted or given a chime. (#1564)
+- **A launch screen:** the app icon, tagline and a progress sweep, with the version and CLIs found in the footer. Respects reduced motion. (#1565)
+- **Admin guide:** private package registries (npm, Gradle, Maven, pip), long checks as package scripts, `--prefix` for an app in a subfolder, and Node.js 12 in toolchains. (#1563)
+
+### Changed
+- **Repo setup and checks get a cloud role (org server).** Setup and **Save & try** get short-lived credentials from the server's broker: the checks role secret if set, else the worker's own role, else none. They're scoped to the repo and last 30 minutes. The new secret is listed on Setup → Secrets. (#1562)
+- **Spend stays attributed to whoever asked (org server).** A small trace of who launched each batch (never the question or answer) is kept for about 400 days, so older runs keep their person after the ask history rolls over. It goes when a worker is purged. (#1561)
+- **Calmer conversation titles.** The title is asked of the model at turn 1, then 12, then every 30. A new ticket or pull request reference goes in front of the name without a model call. (#1560)
+
+### Fixed
+- **`~/` file links open the right file.** A home-relative path in chat is expanded before it's resolved, instead of matching a same-named file in the current project. (#1559)
+
 ## [0.29.0] - 2026-12-09
 
 ### Added
@@ -1826,7 +1841,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.29.0...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.29.1...HEAD
+[0.29.1]: https://github.com/overcodelions/overcli/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/overcodelions/overcli/compare/v0.28.10...v0.29.0
 [0.28.10]: https://github.com/overcodelions/overcli/compare/v0.28.9...v0.28.10
 [0.28.9]: https://github.com/overcodelions/overcli/compare/v0.28.8...v0.28.9
