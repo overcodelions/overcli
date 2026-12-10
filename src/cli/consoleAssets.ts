@@ -1785,7 +1785,7 @@ table.sp-split td.r { text-align: right; font-family: var(--mono); font-size: 12
 .sd-x span { position: absolute; transform: translateX(-50%); font-size: 11.5px; color: var(--faint); white-space: nowrap; }
 .sd-x span.first { transform: none; }
 .sd-x span.last { transform: translateX(-100%); }
-.sd-tip { position: absolute; z-index: 5; top: -8px; transform: translate(-50%, -100%); min-width: 170px; max-width: 260px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28); font-size: 12.5px; pointer-events: none; }
+.sd-tip { position: fixed; z-index: 60; top: 0; left: 0; min-width: 170px; max-width: 260px; padding: 8px 10px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--panel); box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28); font-size: 12.5px; pointer-events: none; }
 .sd-tip .sd-tip-row { display: flex; justify-content: space-between; gap: 12px; color: var(--muted); }
 .sd-tip b { color: var(--ink); }
 .sd-table { width: 100%; font-size: 13px; }
@@ -3432,14 +3432,17 @@ export const CONSOLE_JS = String.raw`
   /// handles, emails or ids; the directory (/api/directory, loaded at sign-in)
   /// turns them into the name a person goes by. Anything unknown reads as it came.
   function loadDirectory() {
-    if (state.directory) return Promise.resolve();
-    return api('GET', '/api/directory').then(function (r) {
+    // With it, where each repo's pull requests live: md() links "acme-web
+    // PR 596" in a worker's words. A server without it just links nothing.
+    var links = state.repoLinks ? null : api('GET', '/api/repo-links').then(function (r) { state.repoLinks = (r && r.repos) || []; }, function () { state.repoLinks = []; });
+    if (state.directory) return Promise.resolve(links);
+    return Promise.all([links, api('GET', '/api/directory').then(function (r) {
       var map = {};
       ((r && r.people) || []).forEach(function (p) {
         [p.id, p.handle, p.email, p.name].concat(p.aliases || []).forEach(function (k) { if (k) map[String(k).trim().toLowerCase()] = p; });
       });
       state.directory = map;
-    }, function () { state.directory = {}; });
+    }, function () { state.directory = {}; })]);
   }
   function personOf(raw) {
     // A Slack mention (<@U0…>) is the id it carries.
@@ -3513,7 +3516,44 @@ export const CONSOLE_JS = String.raw`
     }).join('\n');
     return text.replace(/\n{3,}/g, '\n\n').trim();
   }
+  /// Pull requests a worker names in passing: "acme-web PR 596", "acme-web
+  /// #596", "PR 596 in acme-web", and a bare "PR 596" when the text names
+  /// only one connected repo. list is /api/repo-links: [{ name, pr }], pr
+  /// the repo's pull request address less the number. Null: nothing to link.
+  function prContext(src, list) {
+    list = (list || []).filter(function (r) { return r && r.name && r.pr; });
+    if (!list.length) return null;
+    var esc = function (s) { return String(s).replace(/[.*+?^$|{}()[\]\\]/g, '\\$&'); };
+    var names = list.slice().sort(function (a, b) { return b.name.length - a.name.length; }).map(function (r) { return esc(r.name); }).join('|');
+    var byName = {}, seen = {}, s = String(src || ''), re = new RegExp('(?<![\\w-])(' + names + ')(?![\\w-])', 'gi'), m;
+    list.forEach(function (r) { byName[r.name.toLowerCase()] = r; });
+    while ((m = re.exec(s))) seen[m[1].toLowerCase()] = true;
+    var hits = Object.keys(seen);
+    return { names: names, byName: byName, only: hits.length === 1 ? byName[hits[0]] : null };
+  }
+  /// Text cut into plain runs and pull request links: [{ text }, { text, href }].
+  function prSplit(text, ctx) {
+    if (!ctx || !text) return text ? [{ text: text }] : [];
+    var W = '(?:PR|pull request)', N = ctx.names;
+    var re = new RegExp(
+      '(?<![\\w-])(' + N + ')(?:\\s+' + W + ':?\\s*#?|\\s*#)(\\d+)(?!\\w)' +
+      '|(?<![\\w-])' + W + ':?\\s*#?(\\d+)\\s+(?:in|on|of|for|at)\\s+(' + N + ')(?![\\w-])' +
+      (ctx.only ? '|(?<![\\w-])' + W + ':?\\s*#?(\\d+)(?!\\w)' : ''), 'gi');
+    var out = [], last = 0, m;
+    while ((m = re.exec(text))) {
+      var repo = m[1] ? ctx.byName[m[1].toLowerCase()] : m[4] ? ctx.byName[m[4].toLowerCase()] : ctx.only;
+      if (m.index > last) out.push({ text: text.slice(last, m.index) });
+      out.push({ text: m[0], href: repo.pr + (m[2] || m[3] || m[5]) });
+      last = re.lastIndex;
+    }
+    if (last < text.length) out.push({ text: text.slice(last) });
+    return out;
+  }
+  /// Set while md() draws, for inline(): the pull requests its text can link.
+  var mdPrs = null;
   function md(src) {
+    var outer = mdPrs;
+    mdPrs = prContext(src, state.repoLinks);
     var root = h('div', { class: 'prose' });
     var lines = noOutputTags(src).split('\n');
     var FENCE = /^\s*(\x60{3}|~{3})/;
@@ -3564,14 +3604,25 @@ export const CONSOLE_JS = String.raw`
       list = null; para.push(ln.trim()); i++;
     }
     flush();
+    mdPrs = outer;
     return root;
   }
   function inline(el, text) {
     var re = /\*\*([^*]+)\*\*|__([^_]+)__|\x60([^\x60]+)\x60|\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>()]*[^\s<>().,;:!?'"])|\*([^*\s][^*]*)\*/g;
-    var last = 0, m;
+    var last = 0, m, ctx = mdPrs, lead = false;
+    var prLink = function (href, label) { return h('a', { href: href, target: '_blank', rel: 'noopener noreferrer', title: href, text: label }); };
+    // Plain text, its pull requests linked. Lead: the bold just before was
+    // "PR:", so a number this opens with is that pull request.
+    var plain = function (s) {
+      var k = lead && ctx && ctx.only ? /^(\s*)(#?(\d+))(?!\w)/.exec(s) : null;
+      lead = false;
+      if (k) { if (k[1]) el.appendChild(document.createTextNode(k[1])); el.appendChild(prLink(ctx.only.pr + k[3], k[2])); s = s.slice(k[0].length); }
+      prSplit(s, ctx).forEach(function (p) { el.appendChild(p.href ? prLink(p.href, p.text) : document.createTextNode(p.text)); });
+    };
     while ((m = re.exec(text))) {
-      if (m.index > last) el.appendChild(document.createTextNode(text.slice(last, m.index)));
-      if (m[1] || m[2]) el.appendChild(h('strong', { text: m[1] || m[2] }));
+      if (m.index > last) plain(text.slice(last, m.index));
+      lead = false;
+      if (m[1] || m[2]) { el.appendChild(h('strong', { text: m[1] || m[2] })); lead = /^(?:PR|pull request)\s*:?$/i.test((m[1] || m[2]).trim()); }
       else if (m[3]) el.appendChild(h('code', { text: m[3] }));
       // A bare link, or one whose words are its address, reads as its site
       // and page, not a line of query string; the whole address is its title.
@@ -3580,7 +3631,7 @@ export const CONSOLE_JS = String.raw`
       else if (m[7]) el.appendChild(h('em', { text: m[7] }));
       last = re.lastIndex;
     }
-    if (last < text.length) el.appendChild(document.createTextNode(text.slice(last)));
+    if (last < text.length) plain(text.slice(last));
     return el;
   }
   function thinking(text) { return h('div', { class: 'thinking', role: 'status' }, h('span', { class: 'dots' }, h('i'), h('i'), h('i')), text); }
@@ -17356,10 +17407,20 @@ export const CONSOLE_JS = String.raw`
       if (d.byWorker.length > 4) rows.push(h('div', { class: 'faint', text: plural(d.byWorker.length - 4, 'more worker', 'more workers') }));
       fill(tip, [h('div', { class: 'sd-tip-row', style: 'margin-bottom:' + (rows.length ? '4px' : '0') }, h('b', { text: spendDay(d.date, true) }), h('b', { text: money(d.totalUSD) })), rows.length ? rows : h('div', { class: 'faint', text: 'Nothing spent.' })]);
       tip.hidden = false;
-      var mid = col.offsetLeft + col.offsetWidth / 2, half = tip.offsetWidth / 2, w = plot.clientWidth;
-      tip.style.left = Math.min(Math.max(mid, half), w - half) + 'px';
+      // Placed against the window, not the card: the card clips what spills
+      // out of it, and a busy day's tip is taller than the room above the
+      // bars. Above the plot when it fits, else below it, always on screen.
+      var cr = col.getBoundingClientRect(), pr = plot.getBoundingClientRect();
+      var tw = tip.offsetWidth, th = tip.offsetHeight, gap = 8;
+      var vw = document.documentElement.clientWidth, vh = window.innerHeight;
+      var x = Math.min(Math.max(cr.left + cr.width / 2 - tw / 2, gap), vw - tw - gap);
+      var y = pr.top - gap - th;
+      if (y < gap) y = Math.max(gap, Math.min(pr.bottom + gap, vh - th - gap));
+      tip.style.left = Math.round(x) + 'px';
+      tip.style.top = Math.round(y) + 'px';
+      window.addEventListener('scroll', hide, true);
     };
-    var hide = function () { if (at >= 0) cols[at].classList.remove('on'); at = -1; tip.hidden = true; plot.classList.remove('hovering'); };
+    var hide = function () { window.removeEventListener('scroll', hide, true); if (at >= 0) cols[at].classList.remove('on'); at = -1; tip.hidden = true; plot.classList.remove('hovering'); };
     plot.onmouseleave = hide;
     plot.onblur = hide;
     plot.onkeydown = function (e) {
@@ -18103,7 +18164,7 @@ export const CONSOLE_JS = String.raw`
   /// opens on what it wrote and the tools it used), what it changed, and the
   /// thread around it. What a link from the Inbox, the Library, a worker's
   /// runs or Slack opens. Polled while it's going, so it can be watched here.
-  var RUN_BADGE = { running: ['working', 'Running'], paused: ['waiting', 'Paused'], done: ['ok', 'Done'], failed: ['bad', 'Failed'], stopped: ['bad', 'Stopped'] };
+  var RUN_BADGE = { running: ['working', 'Running'], paused: ['waiting', 'Paused'], done: ['ok', 'Done'], failed: ['bad', 'Failed'], stopped: ['bad', 'Stopped'], ended: ['', 'Ended'] };
   function viewRun() {
     var id = state.runId;
     var page = h('div', { class: 'stack', style: 'gap:20px' });
@@ -18126,14 +18187,21 @@ export const CONSOLE_JS = String.raw`
       // Merged like the conversation, but this page has no composer of its
       // own at the bottom, so the thread keeps its Reply box.
       var ctx = { waiting: x.waiting, youManage: x.youManage, merge: true, reply: true };
-      var main = t ? h('div', { class: 'run-thread' }, threadCard(t, w, ctx)) : runStepsList(r, w);
+      // A run old enough that the server only kept a line for it in its run
+      // log: what it was and when, but its steps, what it wrote and its
+      // thread are gone. Said plainly instead of an error.
+      var main = r.archived
+        ? h('div', { class: 'panel pad stack', style: 'gap:6px' },
+            h('b', { text: 'This run is too old to show in full' }),
+            h('p', { class: 'muted', style: 'margin:0;font-size:13.5px', text: 'overgo keeps the step-by-step record of only ' + w.name + '’s most recent runs. What this one was, when it ran and what it cost are kept; its steps, what it wrote and its conversation aren’t.' }))
+        : t ? h('div', { class: 'run-thread' }, threadCard(t, w, ctx)) : runStepsList(r, w);
       var facts = [
         ['Worker', h('button', { class: 'linkish', style: 'color:var(--go)', text: w.name, onclick: function () { openWorker(w.id); } })],
         t ? ['Why it ran', threadSource(t)] : null,
         t && t.team ? ['For', h('button', { class: 'linkish', style: 'color:var(--go)', text: t.team.name, onclick: function () { openTask(t.team.taskId); } })] : null,
         ['Started', when(r.startedAt) + ', ' + clock(r.startedAt)],
         took ? ['Took', took.replace(/^took /, '')] : null,
-        ['Steps', String(r.steps)],
+        r.archived ? null : ['Steps', String(r.steps)],
         ['Cost', r.costUSD ? money(r.costUSD) : '—'],
         w.manager ? ['Manager', who(w.manager)] : null
       ].filter(Boolean);
@@ -18161,7 +18229,7 @@ export const CONSOLE_JS = String.raw`
           h('div', { class: 'run-main' }, r.error && !t ? h('div', { class: 'msg err', text: r.error }) : null, main),
           h('aside', { class: 'run-side', 'aria-label': 'About this run' },
             h('dl', { class: 'panel run-facts' }, facts.map(function (f) { return [h('dt', { text: f[0] }), h('dd', null, f[1])]; })),
-            h('div', { class: 'row', style: 'gap:8px' },
+            r.archived ? null : h('div', { class: 'row', style: 'gap:8px' },
               h('button', { class: 'btn small', text: 'Open in ' + w.name + '’s conversation', onclick: function () { state.wlFindRun = { worker: w.id, runId: r.id }; openWorker(w.id); } })),
             x.recent.length > 1 ? h('section', { class: 'stack', style: 'gap:8px' },
               h('h2', { class: 'label', text: w.name + '’s last runs' }),
@@ -22357,15 +22425,29 @@ export const CONSOLE_JS = String.raw`
         h('span', { class: 'muted', style: 'font-size:13px', text: m.line }));
     };
 
-    var testedLine = function (t) {
+    // The test run beside the job it was tried on. Once real runs since the
+    // change have a verdict (settled), that is the better evidence: this
+    // folds away beneath it.
+    var testedLine = function (t, settled) {
       var res = t.result;
       if (!res) return h('p', { class: 'faint', style: 'margin:0;font-size:12.5px', text: 'overgo is trying this on a past job now.' });
       if (res.error || !res.after) return h('p', { class: 'faint', style: 'margin:0;font-size:12.5px', text: 'overgo tried this on a past job, but the test didn’t finish: ' + (res.error || 'no result') });
-      return h('div', { class: 'tu-compare' },
+      var stopped = function (o) { return o === 'aborted' || o === 'failed'; };
+      var compare = h('div', { class: 'tu-compare' },
         [[res.before, res.before ? 'Before · run #' + res.before.number : 'Before', ''], [res.after, 'With this fix · test run', 'after']].map(function (x) {
-          return x[0] ? h('div', { class: 'tu-side ' + x[2] }, h('b', { text: x[1] }), h('dl', { class: 'tu-facts' },
-            h('dt', { text: 'Result' }), h('dd', { text: x[0].outcome }), h('dt', { text: 'Took' }), h('dd', { text: x[0].minutes + ' min' }), h('dt', { text: 'Tools refused' }), h('dd', { text: String(x[0].refused) }))) : null;
+          if (!x[0]) return null;
+          var facts = [h('dt', { text: 'Result' }), h('dd', { text: x[0].outcome }),
+            h('dt', { text: 'Took' }), h('dd', { text: x[0].minutes + ' min' + (stopped(x[0].outcome) ? ', then stopped' : '') }),
+            h('dt', { text: 'Tools refused' }), h('dd', { text: String(x[0].refused) })];
+          if (x[0].held) facts.push(h('dt', { text: 'Held back' }), h('dd', { text: x[0].held + ' (a test changes nothing outside)' }));
+          return h('div', { class: 'tu-side ' + x[2] }, h('b', { text: x[1] }), h('dl', { class: 'tu-facts' }, facts));
         }));
+      var longer = res.before && stopped(res.before.outcome) && !stopped(res.after.outcome) && res.after.minutes > res.before.minutes
+        ? h('p', { class: 'faint', style: 'margin:0;font-size:12.5px', text: 'Run #' + res.before.number + ' was quicker only because it stopped. With the fix it saw the job through.' })
+        : null;
+      if (!settled) return longer ? h('div', { class: 'stack', style: 'gap:6px' }, compare, longer) : compare;
+      return h('details', { class: 'tu-held' }, h('summary', { text: 'The test run, before it went in' }),
+        h('div', { class: 'stack', style: 'gap:6px;margin-top:8px' }, compare, longer));
     };
 
     var drawSuggestion = function (s) {
@@ -22418,7 +22500,7 @@ export const CONSOLE_JS = String.raw`
           s.runs.length ? h('span', { class: 'faint', style: 'font-size:12.5px;margin-left:auto', text: 'Seen in run' + (s.runs.length === 1 ? ' ' : 's ') + s.runs.map(function (n) { return '#' + n; }).join(', ') }) : null),
         s.why ? h('p', { class: 'muted', style: 'margin:0;font-size:13.5px', text: s.why }) : null,
         h('p', { class: 'wr-change', text: s.change }),
-        s.tested ? testedLine(s.tested) : null,
+        s.tested ? testedLine(s.tested, s.state === 'applied' && s.impact && /^(better|worse|same)$/.test(s.impact.kind)) : null,
         actions, s.state === 'applied' ? changeImpact(s.impact) : null, slot);
     };
 

@@ -2,14 +2,23 @@
 // before you push", "stop for me after the plan". The model revises the
 // flow (reviseFlowFromPrompt); what comes back is held to what the flow
 // could already do before anyone reads it, so a sentence can't widen a
-// worker: no tool its steps didn't have, the same models, every outside
-// step still asking, and only an admin takes a checkpoint out. Nothing here
-// saves.
+// worker: no tool its steps didn't have, every outside step still asking,
+// and only an admin takes a checkpoint out. Models stay as they were unless
+// the caller may move them (`models`: its manager or an admin, who reads the
+// change before it's saved). Nothing here saves.
 
 import { resolveStepModel, type Flow, type FlowModelRef, type FlowStep } from '../../shared/flows/schema';
-import { friendlyModelLabel, modelTier, type ModelSpeed } from '../../shared/modelCatalog';
+import { canonicalizePremiumModel, friendlyModelLabel, isSupportedPremiumModel, modelTier, PREMIUM_MODELS, type ModelSpeed } from '../../shared/modelCatalog';
+import { commandGrant } from '../../shared/org/access';
 import { SERVER_TOOL } from '../../shared/org/roleTools';
 import { resolveStepEffect } from '../flows/stepEffect';
+
+/// A narrowed shell grant a step may list (`Bash(git -C /data/repos/* log:*)`):
+/// one command by how it starts, nothing chained or redirected. Bare `Bash`
+/// (any command) is not one.
+export function isCommandRule(t: string): boolean {
+  return /^Bash\(.+\)$/.test(t) && commandGrant(t) !== null;
+}
 
 /// More than any flow a manager would read as a list.
 export const FLOW_EDIT_MAX_STEPS = 12;
@@ -65,18 +74,42 @@ export function stepsOf(flow: Pick<Flow, 'steps'> & Partial<Pick<Flow, 'particip
 /// hears it instead of the save quietly doing less: models, for now.
 type Held = { ok: true; flow: Flow; kept: string[] } | { ok: false; error: string };
 
-/// A flow change keeps every model as it was: what a step costs and how
-/// well it thinks is the manager's call on Models, not a sentence's.
-export const MODELS_KEPT = 'A flow change keeps the models as they are: change a step’s model on the worker’s Models section.';
+/// Said beside the models it put back: what a step costs and how well it
+/// thinks is its manager's call (or an admin's), and they see it moving.
+export const MODELS_KEPT = 'Only its manager or an admin can change which model a step runs on.';
 
 const sameModel = (a: FlowModelRef, b: FlowModelRef) => a.backend === b.backend && a.model === b.model;
+
+/// A model this server offers, in its catalog spelling, or why not. One the
+/// flow already ran on stays, offered or not: only a new pick is checked. A
+/// local (ollama) model is whatever the machine has, so any name goes.
+function offered(ref: FlowModelRef, who: string, had: FlowModelRef[]): { ok: true; ref: FlowModelRef } | { ok: false; error: string } {
+  if (had.some((h) => sameModel(h, ref))) return { ok: true, ref };
+  const model = (ref.model ?? '').trim();
+  if (ref.backend === 'ollama') return model ? { ok: true, ref: { ...ref, model } } : { ok: false, error: `Pick a model for ${who}.` };
+  if (!(ref.backend in PREMIUM_MODELS)) return { ok: false, error: `${who} names ${ref.backend}, which isn’t a backend flows run on.` };
+  const id = canonicalizePremiumModel(ref.backend, model);
+  if (!id || !isSupportedPremiumModel(ref.backend, id)) return { ok: false, error: `${model || 'No model'} isn’t a ${ref.backend} model this server offers (${who}).` };
+  return { ok: true, ref: { ...ref, model: id } };
+}
+
+export interface FlowEditRules { admin: boolean; servers?: string[]; models?: boolean; granted?: string[]; anyCommand?: boolean }
 
 /// `after` kept within what `before` allowed. Errors say what to ask for
 /// instead; quiet repairs (models, permission modes, approvals) are made.
 /// `servers` are the MCP servers the worker already holds: its flow may take
 /// up their tools, since whoever gave it the server already said it may use
-/// them. Anything else new is refused.
-export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; servers?: string[] }): Held {
+/// them. Anything else new is refused. `models`: the caller may change which
+/// model each step runs on (participants, a step's own model, its critic),
+/// held to the models this server offers. Without it they're put back and
+/// `kept` says so.
+///
+/// `granted`: tools the org already lets every worker use (Setup → Workers →
+/// Permissions, e.g. `Bash(git log:*)`), so a step may take them up as it may a
+/// server's. `anyCommand`: a new narrowed shell grant (isCommandRule) is
+/// fine too: an admin, who could grant it org-wide anyway, or an org whose
+/// workers may already run any command.
+export function holdFlowEdit(before: Flow, after: Flow, opts: FlowEditRules): Held {
   if (!after.steps.length) return { ok: false, error: 'It needs at least one step.' };
   if (after.steps.length > FLOW_EDIT_MAX_STEPS) return { ok: false, error: `Keep it to ${FLOW_EDIT_MAX_STEPS} steps or fewer.` };
   const was = new Map(before.steps.map((s) => [s.id, s]));
@@ -86,16 +119,33 @@ export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; 
   const critics: FlowModelRef[] = [
     ...before.participants.map((p) => ({ backend: p.backend, model: p.model })),
     ...before.steps.flatMap((s) => (s.rebound ? [s.rebound.critic] : [])),
+    ...before.steps.flatMap((s) => (s.model ? [s.model] : [])),
   ];
   const people = new Set(before.steps.flatMap((s) => s.handsOff ?? []));
-  const participants = new Set(before.participants.map((p) => p.id));
-  const primary = before.participants[0]?.id;
+  // The participants it keeps: as asked when models may move, else as they were.
+  let cast = before.participants;
+  if (opts.models) {
+    if (!after.participants?.length) return { ok: false, error: 'It needs at least one participant to run its steps.' };
+    const ids = new Set<string>();
+    cast = [];
+    for (const p of after.participants) {
+      if (!p.id?.trim()) return { ok: false, error: 'Every participant needs an id.' };
+      if (ids.has(p.id)) return { ok: false, error: `Two participants are called “${p.id}”.` };
+      ids.add(p.id);
+      const ok = offered({ backend: p.backend, model: p.model }, `“${p.name || p.id}”`, critics);
+      if (!ok.ok) return ok;
+      cast.push({ ...structuredClone(p), model: ok.ref.model });
+    }
+  }
+  const participants = new Set(cast.map((p) => p.id));
+  const primary = cast[0]?.id;
   // The server's own tool (notify, ask_desktop) comes with every worker's run,
   // so nobody installs it: "post the top 10 to #triage" is a step it may add.
   // Each call is still judged when it's made (toolGateway.ts, runtime.ts).
   const servers = new Set([...(opts.servers ?? []), SERVER_TOOL]);
   // An MCP tool is `mcp__<server>__<tool>`; `mcp__<server>` alone is all of them.
-  const held = (t: string) => [...servers].some((n) => t === `mcp__${n}` || t.startsWith(`mcp__${n}__`));
+  const granted = new Set(opts.granted ?? []);
+  const held = (t: string) => granted.has(t) || (opts.anyCommand === true && isCommandRule(t)) || [...servers].some((n) => t === `mcp__${n}` || t.startsWith(`mcp__${n}__`));
 
   if (!opts.admin) {
     const stops = before.steps.filter((s, i) => i > 0 && s.pauseBefore);
@@ -118,9 +168,27 @@ export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; 
       return { ok: false, error: `That needs the ${missing.join(' and ')} tool${missing.length === 1 ? '' : 's'}. Give it ${missing.length === 1 ? 'that' : 'those'} on Setup → Tools first.` };
     }
     if (extra.length) {
-      return { ok: false, error: `That needs ${extra.join(', ')}, which none of its steps can use now.` };
+      const how = extra.some(isCommandRule) ? ' An admin can allow a command for every worker on Setup → Workers → Permissions, or save this change themselves.' : '';
+      return { ok: false, error: `That needs ${extra.join(', ')}, which none of its steps can use now.${how}` };
     }
-    const { model: _model, rebound, ...rest } = s;
+    const { model: asked, rebound, ...rest } = s;
+    if (opts.models) {
+      // Its model is its manager's to move: take the participant, its own
+      // model and its critic as asked, each one the server offers.
+      const step: FlowStep = { ...rest, ...(readOnly ? { tools: list } : {}), participantId: participants.has(s.participantId) ? s.participantId : (old && participants.has(old.participantId) ? old.participantId : primary ?? s.participantId) };
+      if (asked?.model) {
+        const ok = offered(asked, `“${stepLabel(s)}”`, critics);
+        if (!ok.ok) return ok;
+        step.model = ok.ref;
+      }
+      if (rebound) {
+        const ok = offered(rebound.critic, `the check on “${stepLabel(s)}”`, critics);
+        if (!ok.ok) return ok;
+        step.rebound = { ...rebound, critic: ok.ref };
+      }
+      steps.push(keepAsking(step, old, modes, people));
+      continue;
+    }
     // Moving a step it already had to another participant on a different
     // model is a model change by another name: it stays where it was, and
     // modelsKept says so. One on the same model is only a relabel.
@@ -136,25 +204,14 @@ export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; 
     };
     if (old?.rebound) step.rebound = rebound ? { ...rebound, critic: old.rebound.critic } : old.rebound;
     else if (rebound && critics.some((c) => sameModel(c, rebound.critic))) step.rebound = rebound;
-    if (step.permissionMode && !modes.has(step.permissionMode)) {
-      if (old?.permissionMode) step.permissionMode = old.permissionMode;
-      else delete step.permissionMode;
-    }
-    if (step.handsOff) {
-      const to = step.handsOff.filter((n) => people.has(n));
-      if (to.length) step.handsOff = to;
-      else delete step.handsOff;
-    }
-    // A step that asked before still asks, whatever its new words say.
-    if (old && resolveStepEffect(old) === 'external') step.effect = 'external';
-    steps.push(step);
+    steps.push(keepAsking(step, old, modes, people));
   }
   const flow: Flow = {
       ...after,
       id: before.id,
       name: after.name?.trim() || before.name,
       input: before.input,
-      participants: structuredClone(before.participants),
+      participants: structuredClone(cast),
       steps,
       ...(before.tags ? { tags: [...before.tags] } : {}),
       ...(before.archived ? { archived: true } : {}),
@@ -162,6 +219,23 @@ export function holdFlowEdit(before: Flow, after: Flow, opts: { admin: boolean; 
       filePath: before.filePath,
   };
   return { ok: true, flow, kept: modelsKept(after, flow) };
+}
+
+/// What a step may not widen whatever else moves: its permission mode, who it
+/// hands off to, and asking before it acts outside.
+function keepAsking(step: FlowStep, old: FlowStep | undefined, modes: Set<string>, people: Set<string>): FlowStep {
+  if (step.permissionMode && !modes.has(step.permissionMode)) {
+    if (old?.permissionMode) step.permissionMode = old.permissionMode;
+    else delete step.permissionMode;
+  }
+  if (step.handsOff) {
+    const to = step.handsOff.filter((n) => people.has(n));
+    if (to.length) step.handsOff = to;
+    else delete step.handsOff;
+  }
+  // A step that asked before still asks, whatever its new words say.
+  if (old && resolveStepEffect(old) === 'external') step.effect = 'external';
+  return step;
 }
 
 /// Each step whose model the change asked to move and that stays put, or
@@ -207,7 +281,12 @@ export function describeFlowEdit(before: Flow, after: Flow): string[] {
     if ((a.systemPromptOverride ?? '') !== (s.systemPromptOverride ?? '') || a.role !== s.role || a.output !== s.output) out.push(`Changes what “${stepLabel(s)}” does.`);
     if (!a.onlyIfChanged && s.onlyIfChanged) out.push(`Skips “${stepLabel(s)}” when nothing changed.`);
     if (a.onlyIfChanged && !s.onlyIfChanged) out.push(`Always runs “${stepLabel(s)}”.`);
-    if (JSON.stringify(a.inputs) !== JSON.stringify(s.inputs) || JSON.stringify(a.onFail ?? null) !== JSON.stringify(s.onFail ?? null) || JSON.stringify(a.rebound ?? null) !== JSON.stringify(s.rebound ?? null)) {
+    const from = resolveStepModel(before, a);
+    const to = resolveStepModel(after, s);
+    if (from.model && to.model && !sameModel(from, to)) out.push(`“${stepLabel(s)}” runs on ${friendlyModelLabel(to.backend, to.model)} instead of ${friendlyModelLabel(from.backend, from.model)}.`);
+    if (a.rebound && s.rebound && !sameModel(a.rebound.critic, s.rebound.critic)) out.push(`“${stepLabel(s)}” is checked by ${friendlyModelLabel(s.rebound.critic.backend, s.rebound.critic.model)} instead of ${friendlyModelLabel(a.rebound.critic.backend, a.rebound.critic.model)}.`);
+    const loop = (x: FlowStep) => (x.rebound ? { ...x.rebound, critic: null } : null);
+    if (JSON.stringify(a.inputs) !== JSON.stringify(s.inputs) || JSON.stringify(a.onFail ?? null) !== JSON.stringify(s.onFail ?? null) || JSON.stringify(loop(a)) !== JSON.stringify(loop(s))) {
       if (!out.some((x) => x.includes(`“${stepLabel(s)}” does`))) out.push(`Changes how “${stepLabel(s)}” is checked or fed.`);
     }
   });

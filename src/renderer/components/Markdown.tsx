@@ -31,7 +31,11 @@ marked.setOptions({
   gfm: true,
 });
 
-const FILE_PATH_RE = /^[a-zA-Z0-9_.\-/]+\.(?:ts|tsx|js|jsx|py|rs|go|swift|kt|java|rb|md|json|yaml|yml|toml|html|css|scss|sh)(?::\d+(?:[-:]\d+)?)?$/i;
+/// Bare and relative names only link when the extension is one that reads as a
+/// file, not as a property access: `queries.sql` is a file, `console.log` and
+/// `process.env` are code. So `log`, `env`, `lock` and `properties` stay off
+/// this list on purpose.
+const FILE_PATH_RE = /^[a-zA-Z0-9_.\-/]+\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs|vue|svelte|py|ipynb|rs|go|swift|kt|kts|java|scala|gradle|rb|php|c|cc|h|cpp|hpp|cs|dart|lua|ex|exs|md|mdx|rst|txt|json|jsonl|ndjson|yaml|yml|toml|ini|cfg|conf|xml|html|css|scss|less|sh|bash|zsh|sql|csv|tsv|proto|graphql|gql|tf|hcl|svg|png|jpe?g|gif|webp|pdf|docx|xlsx|pptx)(?::\d+(?:[-:]\d+)?)?$/i;
 /// Absolute or home-relative paths are unambiguous enough to link whatever
 /// the extension — `.env.chat`, `Dockerfile.dev`, `.overcli/config`. The last
 /// segment still needs a dot so a bare route like `/api/users` stays code.

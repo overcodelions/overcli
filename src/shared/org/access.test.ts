@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accessTools, commandGrant, levelOf } from './access';
+import { accessTools, commandGrant, commandOf, levelOf } from './access';
 
 describe('worker access levels', () => {
   it('builds each level on the one below', () => {
@@ -25,6 +25,15 @@ describe('worker access levels', () => {
     expect(commandGrant('npm test; rm -rf /')).toBeNull();
     expect(commandGrant('cat $(x)')).toBeNull();
     expect(commandGrant('jq > out')).toBeNull();
+  });
+
+  it('takes a pasted Claude Code rule for the command inside it', () => {
+    expect(commandOf('Bash(git -C /data/repos/* log:*)')).toBe('git -C /data/repos/* log');
+    expect(commandOf('Bash(npm test)')).toBe('npm test');
+    expect(commandOf('  jq  ')).toBe('jq');
+    expect(commandGrant('Bash(git -C /data/repos/* for-each-ref:*)')).toBe('Bash(git -C /data/repos/* for-each-ref:*)');
+    expect(commandGrant('Bash()')).toBeNull();
+    expect(commandGrant('Bash(npm test; rm -rf /:*)')).toBeNull();
   });
 
   it('reads the server\'s ceiling off its own flags', () => {

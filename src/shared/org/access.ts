@@ -27,9 +27,19 @@ export function rank(level: AccessLevel): number {
   return ACCESS_LEVELS.indexOf(level);
 }
 
+/// The command a listed line names. A rule copied from Claude Code settings
+/// (`Bash(npm test:*)`, `Bash(npm test)`) is taken for the command inside it,
+/// so pasting the grant itself works the same as typing the command.
+export function commandOf(line: string): string {
+  let c = line.trim().replace(/\s+/g, ' ');
+  const wrapped = /^Bash\((.*)\)$/.exec(c);
+  if (wrapped) c = wrapped[1].trim().replace(/\s*:\*$/, '').trim();
+  return c;
+}
+
 /// A command as the CLI's narrowed grant: `Bash(npm test:*)`.
 export function commandGrant(command: string): string | null {
-  const c = command.trim().replace(/\s+/g, ' ');
+  const c = commandOf(command);
   if (!c || c.length > 200 || /[()`$;&|<>\n]/.test(c)) return null;
   return `Bash(${c}:*)`;
 }

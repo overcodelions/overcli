@@ -116,6 +116,15 @@ describe('how a worker works, changed by saying so', () => {
     expect(h.saved[0].steps.map((x) => x.id)).toEqual(['plan', 'change', 'check']);
   });
 
+  it('lets its manager move a step to another model from the editor, and saves it', () => {
+    const two: Flow = { ...fix, participants: [...fix.participants, { id: 'big', name: 'Big', backend: 'claude', model: 'claude-opus-5-5', kind: 'primary' }] };
+    const h = harness([worker('triage')], [two]);
+    const yaml = serializeFlow({ ...two, steps: [step('plan', { participantId: 'big' }), step('change')] });
+    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', yaml, false)).toMatchObject({ ok: true, changes: ['“Plan” runs on Claude Opus 5.5 instead of Claude Sonnet 5.5.'] });
+    expect(h.saved[0].steps[0].participantId).toBe('big');
+    expect(h.svc.saveFlowEdit(sam, 'Triage', 'fix', yaml, false).ok).toBe(false);
+  });
+
   it('undoes an applied step change from its suggestion, in one go', async () => {
     const h = harness([worker('triage')], [fix], addCheck);
     const s = await h.svc.suggestFlow(pat, 'Triage', 'fix', 'check it before you finish');
@@ -361,5 +370,45 @@ describe('org tuning, applied', () => {
     expect(h.workers.get('triage')!.audience).toEqual({ people: ['U0KEEP', 'U0EMM'] });
     const after = h.svc.orgTuning(admin);
     expect(after.ok && after.suggestions.filter((x) => x.action.kind === 'shareWorker')).toEqual([]);
+  });
+});
+
+describe('a drafted flow change, saved by its id', () => {
+  it('saves and tries the draft without the flow being sent back', async () => {
+    const h = harness([worker('triage')], [fix], addCheck);
+    const s = await h.svc.suggestFlow(pat, 'Triage', 'fix', 'check it before you finish');
+    if (!s.ok) throw new Error(s.error);
+    const d = h.svc.flowDraft(pat, 'Triage', 'fix', s.draftId);
+    expect(d).toEqual({ ok: true, yaml: s.yaml });
+    if (!d.ok) return;
+    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', d.yaml, false)).toMatchObject({ ok: true });
+    expect(h.saved[0].steps.map((x) => x.id)).toEqual(['plan', 'change', 'check']);
+  });
+
+  it('is only for the worker, flow and people it was drafted for', async () => {
+    const h = harness([worker('triage'), worker('scout')], [fix], addCheck);
+    const s = await h.svc.suggestFlow(pat, 'Triage', 'fix', 'check it before you finish');
+    if (!s.ok) throw new Error(s.error);
+    expect(h.svc.flowDraft(pat, 'Scout', 'fix', s.draftId).ok).toBe(false);
+    expect(h.svc.flowDraft(pat, 'Triage', 'other', s.draftId).ok).toBe(false);
+    expect(h.svc.flowDraft(sam, 'Triage', 'fix', s.draftId).ok).toBe(false);
+    expect(h.svc.flowDraft(pat, 'Triage', 'fix', 'nope').ok).toBe(false);
+  });
+});
+
+describe('a shell command the org grants, in a changed flow', () => {
+  const gitLog = 'Bash(git -C /data/repos/* log:*)';
+  const yaml = serializeFlow({ ...fix, steps: [step('plan', { tools: ['Read', gitLog] }), step('change')] });
+
+  it('needs the org to grant it before its manager can save it', () => {
+    const h = harness([worker('triage')], [fix]);
+    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', yaml, false).ok).toBe(false);
+    (h.svc as unknown as { deps: Record<string, unknown> }).deps.policy = () => ({ ...DEFAULT_ORG_POLICY, workerAccess: { level: 'shell', commands: ['git -C /data/repos/* log'] } });
+    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', yaml, false)).toMatchObject({ ok: true });
+  });
+
+  it('is an admin’s to add without an org grant', () => {
+    const h = harness([worker('triage')], [fix]);
+    expect(h.svc.saveFlowEdit(admin, 'Triage', 'fix', yaml, false)).toMatchObject({ ok: true });
   });
 });

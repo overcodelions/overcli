@@ -865,7 +865,12 @@ describe('a worker’s Tuning tab', () => {
       ...base,
       workers: { ...base.workers, trial: async (_w, a) => (trials.push(a), { ok: true, orchestrationId: 'o9' }) },
       runs: { listRuns: () => runs, getRun: (id: string) => runs.find((r) => r.id === id) ?? null } as never,
-      runActivity: (id) => (id === 'r2' ? [{ at: 0, kind: 'denied', text: 'Not allowed: Bash' }, { at: 1500 * 60_000, kind: 'tool', text: 'x' }] : []),
+      runActivity: (id) =>
+        id === 'r2'
+          ? [{ at: 0, kind: 'denied', text: 'Not allowed: Bash' }, { at: 1500 * 60_000, kind: 'tool', text: 'x' }]
+          : id === 't'
+            ? [{ at: 0, kind: 'denied', text: 'Not allowed: add_comment', tool: 'mcp__tracker__add_comment' }, { at: 1, kind: 'denied', text: 'Not allowed: Bash', tool: 'Bash' }]
+            : [],
       ratings: { list: () => ratings as never, save: (r) => (ratings = r as never) },
       reviews: { list: () => reviews, save: (r) => (reviews = structuredClone(r)) },
       reviewWork: async () => ({ summary: 'Fine.', suggestions: [{ id: 's1', area: 'job', title: 'T', why: 'W', change: 'C', runs: [] }] }),
@@ -987,7 +992,9 @@ describe('a worker’s Tuning tab', () => {
   it('shows a test run beside the job it was tried on, with what it held back', () => {
     const { svc } = setup();
     const res = svc.trialResult(pat, 'open', 'o9', 'r2');
-    expect(res).toMatchObject({ ok: true, done: true, before: { number: 2, refused: 1 }, after: { number: 3 }, held: [{ tool: 'mcp__tracker__add_comment', input: '{"body":"done"}' }] });
+    expect(res).toMatchObject({ ok: true, done: true, before: { number: 2, refused: 1 }, after: { number: 3, refused: 1, held: 1 }, held: [{ tool: 'mcp__tracker__add_comment', input: '{"body":"done"}' }] });
+    // The job it was tried on was a real run: nothing of it is held back.
+    expect(res.ok && res.before?.held).toBeUndefined();
     expect(svc.trialResult(sam, 'open', 'o9')).toMatchObject({ ok: false });
     expect(svc.trialResult(pat, 'open', 'nope')).toMatchObject({ ok: false });
     const notATrial = setup({ orch: { origin: { kind: 'worker', workerId: 'open' }, items: [] } });

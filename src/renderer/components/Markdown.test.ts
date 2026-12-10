@@ -60,6 +60,18 @@ describe('inline code file paths', () => {
     expect(renderMarkdownHtml('`/api/users`')).not.toContain('file-path');
     expect(renderMarkdownHtml('`.env.chat`')).not.toContain('file-path');
   });
+
+  it('links bare names with data and document extensions', () => {
+    expect(renderMarkdownHtml('wrote `acme-test-dataset.sql` here')).toContain('data-path="acme-test-dataset.sql"');
+    expect(renderMarkdownHtml('`out/rows.ndjson`')).toContain('class="file-path"');
+    expect(renderMarkdownHtml('`report.csv`')).toContain('class="file-path"');
+  });
+
+  it('leaves property accesses that look like filenames as plain code', () => {
+    expect(renderMarkdownHtml('`console.log`')).not.toContain('file-path');
+    expect(renderMarkdownHtml('`process.env`')).not.toContain('file-path');
+    expect(renderMarkdownHtml('`field_definition.field_type`')).not.toContain('file-path');
+  });
 });
 
 describe('local file links from codex', () => {

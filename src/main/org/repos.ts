@@ -321,6 +321,17 @@ export function newPullRequestLink(repo: Pick<ConnectedRepo, 'url' | 'defaultBra
   return null;
 }
 
+/// Where pull request N of a repo lives, less the number: the console links
+/// "acme-app PR 123" in a worker's words with it. Null for a host we don't
+/// know the pages of.
+export function pullRequestBase(repoUrl: string): string | null {
+  const parsed = parseRepoUrl(repoUrl);
+  if (!parsed.ok) return null;
+  if (parsed.host === 'github') return `${parsed.web}/pull/`;
+  if (parsed.host === 'bitbucket') return `${parsed.web}/pull-requests/`;
+  return null;
+}
+
 /// The note every step of a run on a connected repo or workspace ends with:
 /// a worker has no git credentials (the token stays in the server), so
 /// without it a worker reaches for `git fetch`, fails, and asks its manager

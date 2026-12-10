@@ -26,7 +26,14 @@ import {
   isBinaryPreviewKind,
   isUnsupportedBinaryFile,
 } from '../filePreview';
-import { dropBuffer, readBuffer, stashBuffer } from '../fileBuffers';
+import {
+  diskMovedUnder,
+  dropBuffer,
+  readBuffer,
+  readDiskBaseline,
+  setDiskBaseline,
+  stashBuffer,
+} from '../fileBuffers';
 import { dirName, fileName, tabLabels } from '../tabLabels';
 import { FileActionItems, FileMenuItem, useMenuDismiss } from './FileActionsMenu';
 import { FilePreview } from './FilePreview';
@@ -198,6 +205,9 @@ export const FileEditorPane = memo(function FileEditorPane({
   const clearFileDirty = useStore((s) => s.clearFileDirty);
   const dirty = useStore((s) => (path ? !!s.dirtyFiles[path] : false));
   const [reverting, setReverting] = useState(false);
+  // The newer text on disk, when the file changed underneath unsaved edits.
+  // Drives the "changed on disk" bar; null when there's nothing to decide.
+  const [diskChange, setDiskChange] = useState<string | null>(null);
   // The header's file menu — Copy/Open/Download/Revert live in here rather
   // than as four chips in the bar. See the header's own comment for why.
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
@@ -234,6 +244,11 @@ export const FileEditorPane = memo(function FileEditorPane({
       fileInfo.ok &&
       (fileInfo.tooLarge || fileInfo.unsupportedBinary)) ||
     (unsupportedBinary && !!error);
+  // The file exists but outside every root the viewer reads from (a file
+  // the agent named in another checkout, say). Offer the default app and
+  // Finder rather than a bare error.
+  const outsideFile =
+    fileInfo?.requestedPath === path && !fileInfo.ok && fileInfo.outside ? (fileInfo.resolvedPath ?? path) : null;
 
   const openFile = useStore((s) => s.openFile);
   const tabs = useStore((s) => s.tabs);
@@ -440,8 +455,10 @@ export const FileEditorPane = memo(function FileEditorPane({
         }
         const res = await window.overcli.invoke('fs:readFile', { path, rootPath: rootPath ?? undefined });
         if (cancelled) return;
-        if (res.ok) setContent(res.content);
-        else setError(res.error);
+        if (res.ok) {
+          setDiskBaseline(path, res.content);
+          setContent(res.content);
+        } else setError(res.error);
       }
     })()
       .catch((e: unknown) => {
@@ -650,6 +667,9 @@ export const FileEditorPane = memo(function FileEditorPane({
     if (res.ok) {
       clearFileDirty(path);
       dropBuffer(path);
+      // Saving over a newer disk version is the "keep mine" answer.
+      setDiskBaseline(path, content);
+      setDiskChange(null);
       // What's on disk moved, so the marks the gutter is showing are now
       // one edit out of date.
       setDiffToken((t) => t + 1);
@@ -697,6 +717,7 @@ export const FileEditorPane = memo(function FileEditorPane({
   // bar would splice a reply into the new one at the old one's offsets.
   useEffect(() => {
     setSelection(null);
+    setDiskChange(null);
     editedRef.current = false;
   }, [path]);
 
@@ -797,10 +818,20 @@ export const FileEditorPane = memo(function FileEditorPane({
     });
     const unsub = window.overcli.onMainEvent((e) => {
       if (e.type === 'fileTreeChanged' && watchedKey && e.root === watchedKey) {
-        // Unsaved edits beat disk, always. Re-reading here would either be a
-        // no-op (the load effect prefers the buffer) or, if the flag ever got
-        // out of step, silently discard the user's typing. Skip outright.
-        if (useStore.getState().dirtyFiles[pathRef.current ?? '']) return;
+        // Unsaved edits beat disk, always: never reload over them. But don't
+        // stay silent either. A pane quietly showing an old version is how
+        // you end up debugging text the agent already replaced, so read disk
+        // and, if it moved since the edits began, ask what to do.
+        const current = pathRef.current;
+        if (current && useStore.getState().dirtyFiles[current]) {
+          void window.overcli
+            .invoke('fs:readFile', { path: current, rootPath: rootPath ?? undefined })
+            .then((res) => {
+              if (disposed || pathRef.current !== current || !res.ok) return;
+              if (diskMovedUnder(readDiskBaseline(current), res.content)) setDiskChange(res.content);
+            });
+          return;
+        }
         setRefreshToken((t) => t + 1);
       }
     });
@@ -1194,6 +1225,37 @@ export const FileEditorPane = memo(function FileEditorPane({
             </button>
           </div>
         </div>
+        {diskChange !== null && (
+          <div className="shrink-0 flex items-center gap-2 px-3 py-1.5 border-b border-card bg-amber-500/10 text-xs">
+            <span className="text-amber-700 dark:text-amber-300 font-medium">Changed on disk.</span>
+            <span className="text-ink-muted truncate">
+              Something else saved this file while you had unsaved edits.
+            </span>
+            <button
+              onClick={() => {
+                if (!path) return;
+                clearFileDirty(path);
+                dropBuffer(path);
+                setDiskChange(null);
+                setRefreshToken((t) => t + 1);
+              }}
+              title="Discard your unsaved edits and load the version on disk"
+              className="ml-auto shrink-0 text-[11px] font-medium px-2 py-0.5 rounded bg-accent text-surface hover:bg-accent-600"
+            >
+              Reload
+            </button>
+            <button
+              onClick={() => {
+                if (path) setDiskBaseline(path, diskChange);
+                setDiskChange(null);
+              }}
+              title="Keep your edits. Saving will overwrite the version on disk."
+              className="shrink-0 text-[11px] px-2 py-0.5 rounded border border-card-strong text-ink-muted hover:text-ink hover:bg-card-strong"
+            >
+              Keep mine
+            </button>
+          </div>
+        )}
         <div ref={bodyRef} className="relative flex-1 min-h-0 overflow-auto">
           <SelectionMenu
             container={bodyRef}
@@ -1217,6 +1279,13 @@ export const FileEditorPane = memo(function FileEditorPane({
             <div className="p-4 text-xs text-ink-faint">Loading…</div>
           ) : blockedFile ? (
             <BlockedFilePanel path={path} message={error ?? 'This file cannot be previewed in Overcli.'} />
+          ) : outsideFile ? (
+            <BlockedFilePanel
+              path={outsideFile}
+              title="Outside this workspace"
+              message="Overcli only shows files inside your projects, workspaces and worktrees. You can still open it in its default app or find it in Finder."
+              showPath
+            />
           ) : error ? (
             <div className="p-4 text-xs text-red-300">{error}</div>
           ) : missingFile ? (
@@ -1922,8 +1991,9 @@ function SymbolNavOverlay({
 }
 
 /// Shown when the open path isn't on disk *and* git has no deletion diff for
-/// it — the file was deleted in an earlier commit, or the path is stale.
-/// Either way there's nothing to read: say so instead of leaking an ENOENT.
+/// it — the file was deleted in an earlier commit, the path is stale, or a
+/// bare name from chat matched nothing in scope. Don't claim "deleted": the
+/// agent may simply have named a file that never existed here.
 function MissingFilePanel({ path }: { path: string }) {
   return (
     <div className="h-full min-h-0 bg-surface-muted p-4">
@@ -1933,8 +2003,9 @@ function MissingFilePanel({ path }: { path: string }) {
           {path.split(/[/\\]/).pop() ?? path}
         </div>
         <div className="mt-3 text-xs text-ink-muted leading-relaxed">
-          This file has been deleted, so there's nothing to open. Its contents are still in git
-          history if you need them back.
+          Overcli couldn't find this file. It may have been deleted, or it lives somewhere this
+          conversation's projects don't cover. If it was committed, its contents are still in git
+          history.
         </div>
         <div className="mt-3 text-[11px] text-ink-faint font-mono break-all">{path}</div>
       </div>
@@ -1942,14 +2013,25 @@ function MissingFilePanel({ path }: { path: string }) {
   );
 }
 
-function BlockedFilePanel({ path, message }: { path: string; message: string }) {
+function BlockedFilePanel({
+  path,
+  message,
+  title = 'Preview unavailable',
+  showPath = false,
+}: {
+  path: string;
+  message: string;
+  title?: string;
+  showPath?: boolean;
+}) {
   const [openError, setOpenError] = useState<string | null>(null);
   return (
     <div className="h-full min-h-0 bg-surface-muted p-4">
       <div className="max-w-xl border border-card-strong bg-surface rounded-lg p-4">
-        <div className="text-[11px] uppercase tracking-wider text-ink-faint">Preview unavailable</div>
+        <div className="text-[11px] uppercase tracking-wider text-ink-faint">{title}</div>
         <div className="mt-1 text-sm font-semibold text-ink truncate">{path.split(/[/\\]/).pop() ?? path}</div>
         <div className="mt-3 text-xs text-ink-muted leading-relaxed">{message}</div>
+        {showPath && <div className="mt-3 text-[11px] text-ink-faint font-mono break-all">{path}</div>}
         <div className="mt-4 flex items-center gap-2">
           <button
             onClick={async () => {
@@ -1965,7 +2047,7 @@ function BlockedFilePanel({ path, message }: { path: string; message: string }) 
             onClick={() => window.overcli.invoke('fs:openInFinder', path)}
             className="text-xs px-3 py-1.5 rounded border border-card-strong text-ink-muted hover:text-ink hover:bg-card-strong"
           >
-            Reveal
+            Reveal in Finder
           </button>
         </div>
         {openError && <div className="mt-3 text-xs text-red-300">{openError}</div>}

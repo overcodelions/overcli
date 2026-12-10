@@ -52,3 +52,37 @@ export function bufferCount(): number {
 export function clearBuffers(): void {
   buffers.clear();
 }
+
+// What was on disk when each file was last read or saved. With unsaved edits
+// the buffer always differs from disk, so it can't tell you whether someone
+// ELSE (usually the agent) wrote the file since. This can: a disk read that
+// differs from the baseline means the file moved underneath the edits.
+// Kept beside the buffers so it survives a tab switch the same way they do.
+const diskBaselines = new Map<string, string>();
+
+export function setDiskBaseline(path: string, content: string): void {
+  diskBaselines.delete(path);
+  diskBaselines.set(path, content);
+  while (diskBaselines.size > MAX_BUFFERS * 2) {
+    const oldest = diskBaselines.keys().next();
+    if (oldest.done) break;
+    diskBaselines.delete(oldest.value);
+  }
+}
+
+export function readDiskBaseline(path: string): string | undefined {
+  return diskBaselines.get(path);
+}
+
+/// True when `disk` is a different version from the one the edits started
+/// from. No baseline means we never saw the file load (the app restarted with
+/// the tab open, say), so there's nothing to compare against: say nothing
+/// rather than raise a bar on every watcher tick.
+export function diskMovedUnder(baseline: string | undefined, disk: string): boolean {
+  return baseline !== undefined && disk !== baseline;
+}
+
+/// Test seam.
+export function clearDiskBaselines(): void {
+  diskBaselines.clear();
+}

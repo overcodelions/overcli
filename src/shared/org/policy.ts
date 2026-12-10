@@ -11,7 +11,7 @@
 // and nobody can hire. Opening hiring is a decision someone writes down.
 
 import type { OrgTierModels, TierModels } from '../flows/tierModels';
-import { ACCESS_LEVELS, commandGrant, type AccessLevel, type WorkerAccess } from './access';
+import { ACCESS_LEVELS, commandGrant, commandOf, type AccessLevel, type WorkerAccess } from './access';
 import type { UUID } from '../types';
 import type { Worker, WorkerVisibility } from '../flows/worker';
 import { isSlackUserId } from '../flows/worker';
@@ -508,8 +508,9 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
           warnings.push('workerAccess needs a level: read, standard, shell or everything.');
           return {};
         }
-        const commands = strings(a.commands);
-        for (const c of commands) if (!commandGrant(c)) warnings.push(`workerAccess: "${c}" is not a command to allow (no ; | & $ ( ) or redirects).`);
+        // Saved as the bare command, so a pasted `Bash(git log:*)` reads back as `git log`.
+        const commands = [...new Set(strings(a.commands).map(commandOf).filter(Boolean))];
+        for (const c of commands) if (!commandGrant(c)) warnings.push(`workerAccess: "${c}" can't be allowed: list one command by how it starts, like "git log", with no ; | & $ ( ) or redirects.`);
         const tools = strings(a.tools);
         for (const t of tools) if (!/^[\w.-]{1,120}$/.test(t)) warnings.push(`workerAccess: "${t}" is not a tool name.`);
         return { workerAccess: { level: a.level as AccessLevel, commands: commands.filter((c) => commandGrant(c)), tools: tools.filter((t) => /^[\w.-]{1,120}$/.test(t)) } };

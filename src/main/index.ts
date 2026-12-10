@@ -97,6 +97,7 @@ import { isSafeAwsName, readAwsAuthOverview } from './awsProfiles';
 import { awsEnv, awsSsoLoginCommand, resolveAwsBinary, runAwsSsoLogin } from './awsSsoLogin';
 import { backendNeedsShell, buildBackendEnv } from './backendPaths';
 import { resolveFilePath as resolveFilePathIn, resolveWriteTarget } from './resolveFilePath';
+import { isLaunchableFile } from './externalOpen';
 import { listFileEntriesAsync, listFileEntriesSync, listFileTreeAsync, type WalkResult } from './fileWalk';
 import { FileSearchCoordinator } from './fileSearch';
 import { closeAllTreeWatchers, noteRelistCost, unwatchTree, watchTree } from './fileTreeWatch';
@@ -1783,16 +1784,31 @@ export function registerIpc(): void {
       : { steps: [] },
   );
   ipcMain.handle('fs:openInFinder', (_e, p: string) => {
-    if (!isReadablePath(p)) return;
-    shell.showItemInFolder(p);
+    // Showing a file in Finder reveals nothing the viewer couldn't already
+    // see by browsing, so any existing absolute path is fine. This is the way
+    // out for a file the in-app viewer won't open because it's outside every
+    // registered root.
+    if (typeof p !== 'string') return;
+    if (isReadablePath(p) || (path.isAbsolute(p) && fs.existsSync(p))) shell.showItemInFolder(p);
   });
   ipcMain.handle('fs:openPath', async (_e, p: string) => {
     const resolved = resolveFilePath(p);
-    if (!resolved || !isReadablePath(resolved)) {
-      return {
-        ok: false,
-        error: 'File is outside any registered project, workspace, or worktree.',
-      };
+    if (!resolved) return { ok: false, error: `Could not find "${p}".` };
+    if (!isReadablePath(resolved)) {
+      // Outside every root: still openable in its default app, as long as
+      // that app isn't the file itself running (see externalOpen.ts).
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(resolved);
+      } catch {
+        return { ok: false, error: `Could not find "${p}".` };
+      }
+      if (!stat.isFile() || isLaunchableFile(resolved, stat.mode)) {
+        return {
+          ok: false,
+          error: 'This file can run code, so Overcli won\'t open it from outside your projects. Reveal it in Finder instead.',
+        };
+      }
     }
     const error = await shell.openPath(resolved);
     return error ? { ok: false, error } : { ok: true };
@@ -3777,9 +3793,13 @@ function fileInfo(hint: string, rootPath?: string) {
     };
   }
   if (!isReadablePath(resolved)) {
+    // The file exists, the viewer just won't read it. Say where it is so the
+    // pane can offer the default app and Finder instead of a dead end.
     return {
       ok: false,
-      error: 'File is outside any registered project, workspace, or worktree.',
+      outside: true,
+      resolvedPath: resolved,
+      error: 'This file is outside the projects and workspaces Overcli can show.',
     };
   }
   try {
