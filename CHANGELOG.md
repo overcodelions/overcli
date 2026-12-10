@@ -4,6 +4,28 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-09
+
+### Added
+- **Pull requests a worker names are links (org server).** In the console, "acme-web PR 596", "acme-web #596", "PR 1764 in acme-web", and a bare "PR 596" when the text names only one connected repo, open that pull request. GitHub and Bitbucket repos; `GET /api/repo-links` gives each repo's name and pull request address, nothing else. (#1547)
+- **A worker's manager can move a step to another model (org server).** A flow change, in words or from the desktop flow builder, may move a step to another participant, change a participant's model, a step's own model or its critic, for the worker's manager or an admin. A new model must be one the server offers. The change says so ("“Plan” runs on Claude Opus 5.5 instead of Claude Sonnet 5.5"), and a step above the worker's model limit is named with what it runs on until an admin lifts it. Tools, outside steps asking and permission modes are still held. (#1549)
+- **Flow drafts by id (org server).** `draft_flow_change` returns a `draftId`, and `try_flow_change` and `save_flow_change` take it, so the flow isn't sent back. A draft is only for the worker, flow and person it was drafted for, and lasts a day. (#1548)
+- **Open a file outside your projects in its own app.** A path from chat to a file outside every project, workspace and worktree says where it is and offers **Open** and **Reveal in Finder**. Open refuses anything that could run code: an execute bit, apps, installers, scripts. (#1554)
+- **Node.js 12** in the repo toolchains, for older repos. (#1556)
+
+### Changed
+- **Shell commands the org allows can go in a flow change (org server).** A step may take up a command Setup → Workers → Permissions already grants every worker; an admin, or an org at "everything", may add a new narrowed one. Bare `Bash` and chained commands never. A refusal says where an admin allows it, and a rule pasted from Claude Code settings (`Bash(npm test:*)`) is read as its command. (#1550)
+- **More files link from inline code:** `.sql`, `.csv`, `.txt`, `.ndjson`, `.xml`, images, PDFs and many more source and config types. `console.log` and `process.env` stay code. (#1555)
+- **Tuning's test runs compare fairly (org server).** Calls a test run held back are counted apart from refusals, a "before" run that was quicker only because it stopped says so, and once an applied change has a real verdict the test folds away under it. (#1552)
+- dompurify 3.5.1, minimatch 11.0.12 and tar 8.1.5. (#1557)
+
+### Fixed
+- **The file pane no longer freezes on an old version.** A reload from disk was taken for typing, so the file read as unsaved, ignored later changes, and Save would have written the old text back. With real unsaved edits, a change on disk now shows **Changed on disk** with **Reload** or **Keep mine**. (#1553)
+- **A link to an older run opens (org server).** A run the server no longer keeps in full opens from the run log, marked archived: its flow, when, how long, what it cost and whether it was stopped, instead of "No run with that id". (#1546)
+- **A manager's "remember this" in a Slack thread is kept (org server)**, not held for that same manager to approve. Only their own signed message counts, never the rest of the thread, and nothing carrying a link or code is kept. "Forget that" works there too. (#1551)
+- **Spend by day:** a busy day's tooltip is never cut off by the card. (#1545)
+- **A file that can't be found** no longer says it was deleted. (#1554)
+
 ## [0.28.10] - 2026-12-08
 
 ### Added
@@ -1804,7 +1826,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.28.10...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.29.0...HEAD
+[0.29.0]: https://github.com/overcodelions/overcli/compare/v0.28.10...v0.29.0
 [0.28.10]: https://github.com/overcodelions/overcli/compare/v0.28.9...v0.28.10
 [0.28.9]: https://github.com/overcodelions/overcli/compare/v0.28.8...v0.28.9
 [0.28.8]: https://github.com/overcodelions/overcli/compare/v0.28.7...v0.28.8
