@@ -116,14 +116,24 @@ export function roleOfIdentity(arn: string | undefined): { account: string; name
 /// The session name CloudTrail shows: the worker's name, in the characters
 /// a session name may hold.
 export function sessionNameFor(worker: string): string {
-  const clean = worker.replace(/[^\w+=,.@-]+/g, '-').replace(/^-+|-+$/g, '') || 'worker';
-  return `overgo-${clean}`.slice(0, 64);
+  return `overgo-${sessionPart(worker, 'worker')}`.slice(0, 64);
 }
 
 /// The session name for a repo's setup and checks: checks-<repo>.
 export function checksSessionName(repo: string): string {
-  const clean = repo.replace(/[^\w+=,.@-]+/g, '-').replace(/^-+|-+$/g, '') || 'repo';
-  return `checks-${clean}`.slice(0, 64);
+  return `checks-${sessionPart(repo, 'repo')}`.slice(0, 64);
+}
+
+/// `s` in the characters a session name may hold, without leading or
+/// trailing dashes. Trimmed by index, not `/^-+|-+$/`: that regex backtracks
+/// polynomially on a long run of dashes.
+function sessionPart(s: string, fallback: string): string {
+  const clean = s.replace(/[^\w+=,.@-]+/g, '-');
+  let start = 0;
+  let end = clean.length;
+  while (start < end && clean[start] === '-') start++;
+  while (end > start && clean[end - 1] === '-') end--;
+  return clean.slice(start, end) || fallback;
 }
 
 /// What in an environment hands out the server's own cloud identity.
