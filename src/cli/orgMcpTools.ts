@@ -727,10 +727,10 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
     'decide_team_task',
     {
       description:
-        'Steer a team task you asked for: answer its questions, approve or revise its plan, carry on past a checkpoint, or cancel.',
+        'Steer a team task you asked for: answer its questions, approve or revise its plan, carry on past a checkpoint, cancel, or retry one whose outcome is partial or failed.',
       inputSchema: {
         taskId: z.string(),
-        action: z.enum(['answer', 'approve', 'revise', 'continue', 'cancel']),
+        action: z.enum(['answer', 'approve', 'revise', 'continue', 'cancel', 'retry']),
         answers: z.array(z.string()).optional().describe('For answer: one per question, in order.'),
         feedback: z.string().optional().describe('For revise: what to change in the plan.'),
       },

@@ -9,6 +9,7 @@ import { UUID } from '@shared/types';
 export function EditWorkspaceSheet({ workspaceId }: { workspaceId: UUID }) {
   const projects = useStore((s) => s.projects);
   const workspace = useStore((s) => s.workspaces.find((w) => w.id === workspaceId));
+  const renameWorkspace = useStore((s) => s.renameWorkspace);
   const updateWorkspaceProjects = useStore((s) => s.updateWorkspaceProjects);
   const updateWorkspaceInstructions = useStore((s) => s.updateWorkspaceInstructions);
   const applyProjectsToWorkspaceAgents = useStore((s) => s.applyProjectsToWorkspaceAgents);
@@ -18,6 +19,7 @@ export function EditWorkspaceSheet({ workspaceId }: { workspaceId: UUID }) {
   const [originalProjectIds] = useState<Set<string>>(
     () => new Set(workspace?.projectIds ?? []),
   );
+  const [name, setName] = useState<string>(workspace?.name ?? '');
   const [picked, setPicked] = useState<Set<string>>(
     () => new Set(workspace?.projectIds ?? []),
   );
@@ -116,16 +118,19 @@ export function EditWorkspaceSheet({ workspaceId }: { workspaceId: UUID }) {
     );
   }
 
+  const canSave = !!name.trim() && picked.size > 0 && !saving;
+
   const save = async () => {
-    if (picked.size === 0 || saving) return;
+    if (!canSave) return;
     setSaving(true);
+    const renameOk = await renameWorkspace(workspaceId, name);
     const projectsOk = await updateWorkspaceProjects(workspaceId, Array.from(picked));
     const instructionsChanged = (workspace.instructions ?? '') !== instructions;
     const instructionsOk = instructionsChanged
       ? await updateWorkspaceInstructions(workspaceId, instructions)
       : true;
     setSaving(false);
-    if (!projectsOk || !instructionsOk) return;
+    if (!renameOk || !projectsOk || !instructionsOk) return;
     const added = Array.from(picked).filter((id) => !originalProjectIds.has(id));
     if (added.length > 0 && agents.length > 0) {
       setAddedIds(added);
@@ -141,13 +146,20 @@ export function EditWorkspaceSheet({ workspaceId }: { workspaceId: UUID }) {
         <div>
           <div className="text-lg font-semibold">Edit workspace</div>
           <div className="text-xs text-ink-faint">
-            Add or remove member projects. Removing a project here only updates future agents;
+            Rename the workspace, or add and remove member projects. Removing a project here only updates future agents;
             adding one lets you push it into existing agents on the next step.
           </div>
         </div>
         <div>
-          <label className="text-xs text-ink-faint">Name</label>
-          <div className="mt-1 px-3 py-1.5 text-sm text-ink-muted">{workspace.name}</div>
+          <label className="text-xs text-ink-faint" htmlFor="edit-workspace-name">
+            Name
+          </label>
+          <input
+            id="edit-workspace-name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            className="field mt-1 w-full px-3 py-1.5 text-sm"
+          />
         </div>
         <div>
           <label className="text-xs text-ink-faint">Member projects</label>
@@ -189,6 +201,7 @@ export function EditWorkspaceSheet({ workspaceId }: { workspaceId: UUID }) {
         <SheetActionButton
           primary
           label={saving ? 'Saving…' : 'Save'}
+          disabled={!canSave}
           onClick={() => void save()}
         />
       </div>

@@ -76,13 +76,15 @@ export function teamCard(t: {
   picture?: string;
   members: Array<{ name: string; role?: string; picture?: string }>;
   asksFirst: boolean;
+  /// Absent: yes.
+  approvesPlan?: boolean;
   reviews: boolean;
   working?: string;
   latest: Array<{ title: string; at: number }>;
 }): AboutCard {
   const head = section(`*${escapeMrkdwn(t.name)}*${t.purpose ? `\n${escapeMrkdwn(clip(t.purpose, 300))}` : ''}`);
   const faces = t.members.filter((m) => m.picture).slice(0, 10).map((m) => image(m.picture!, m.name));
-  const steps = [t.asksFirst ? '❓ Asks what it needs' : null, '📋 You approve a plan', '🔨 It works', t.reviews ? '✅ You accept the result' : '✅ It delivers'].filter(Boolean).join('  →  ');
+  const steps = [t.asksFirst ? '❓ Asks what it needs' : null, t.approvesPlan === false ? '📋 It plans' : '📋 You approve a plan', '🔨 It works', t.reviews ? '✅ You accept the result' : '✅ It delivers'].filter(Boolean).join('  →  ');
   const reach = t.shortName ? `/team ${t.shortName}` : `/team ${t.name}:`;
   return {
     text: `About ${t.name}`,

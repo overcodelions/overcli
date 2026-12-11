@@ -24,10 +24,19 @@ describe('the console script', () => {
 describe('the ticket a piece of work is about', () => {
   const from = CONSOLE_JS.indexOf('var NOT_KEYS');
   const to = CONSOLE_JS.indexOf('/// Set by the bar above the tabs');
-  const fns = new Function(`${CONSOLE_JS.slice(from, to)}\nreturn { keyIn: keyIn, keyless: keyless, unFrom: unFrom, wakeTitle: wakeTitle, lineDiff: lineDiff };`)() as {
-    keyIn: (s: string) => string; keyless: (title: string, key: string) => string; unFrom: (s: string) => string; wakeTitle: (s: string) => string;
+  const fns = new Function(`${CONSOLE_JS.slice(from, to)}\nreturn { mixedRuns: mixedRuns, keyIn: keyIn, keyless: keyless, unFrom: unFrom, wakeTitle: wakeTitle, lineDiff: lineDiff };`)() as {
+    mixedRuns: (runs: Array<{ title: string }>) => boolean; keyIn: (s: string) => string; keyless: (title: string, key: string) => string; unFrom: (s: string) => string; wakeTitle: (s: string) => string;
     lineDiff: (a: string, b: string) => Array<{ op: string; text: string }>;
   };
+
+  it('lets one run name a thread only when every run is about that ticket', () => {
+    const runs = (...titles: string[]) => fns.mixedRuns(titles.map((title) => ({ title })));
+    expect(runs('Risk tier for ACME-1', 'Risk tier for ACME-2')).toBe(true);
+    expect(runs('Check ACME-1', 'Recheck ACME-1')).toBe(false);
+    expect(runs('Tidy the docs', 'Update the changelog')).toBe(true);
+    expect(runs('Check ACME-1')).toBe(false);
+    expect(runs()).toBe(false);
+  });
 
   it('says which lines of a job were added, removed or kept', () => {
     const ops = fns.lineDiff('Scope: PRs\nFix conflicts\nRank oldest first', 'Scope: PRs\nFix conflicts with Edit only\nNever use sed\nRank oldest first');

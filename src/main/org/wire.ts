@@ -366,6 +366,7 @@ export function createOrgService(
       bringBack: (id) => workerEngine.bringBack(id),
       runErrand: (id, text, attachments, conversation, untrusted, mayLaunch, standalone, managerSaid) => workerEngine.runErrand(id, text, attachments, { ...(conversation ? { conversation } : {}), ...(untrusted ? { untrusted: true } : {}), ...(mayLaunch ? { mayLaunch: true } : {}), ...(standalone ? { standalone: true } : {}), ...(managerSaid ? { managerSaid } : {}) }),
       changesOf: (id) => workerEngine.changesOf(id),
+      pieceToolsOf: (id) => workerEngine.pieceToolsOf(id),
       writesCode: (id) => {
         const w = workerEngine.get(id);
         return !!w && workerEngine.writesCode(w);
@@ -490,6 +491,7 @@ export function createOrgService(
       roomContinue: (taskId) => engines.teams?.()?.roomContinue(taskId) ?? { ok: false, error: 'Teams are not running.' },
       updatePack: (taskId, opts) => engines.teams?.()?.updatePack(taskId, opts) ?? { ok: false, error: 'Teams are not running.' },
       learn: (teamId, opts) => engines.teams?.()?.learn(teamId, opts) ?? { ok: false, error: 'Teams are not running.' },
+      tryAgain: (taskId) => engines.teams?.()?.tryAgain(taskId) ?? { ok: false, error: 'Teams are not running.' },
       planAsTask: (taskId) => engines.teams?.()?.planAsTask(taskId) ?? { ok: false, error: 'Teams are not running.' },
       setKnowledgeRefresh: (teamId, mode) => engines.teams?.()?.setKnowledgeRefresh(teamId, mode) ?? { ok: false, error: 'Teams are not running.' },
       disband: (teamId, by) => engines.teams?.()?.disband(teamId, by) ?? { ok: false, error: 'Teams are not running.' },

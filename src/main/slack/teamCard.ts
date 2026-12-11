@@ -4,13 +4,15 @@
 // task moves; what happens along the way goes in the thread under it, so
 // a long task is one card to glance at rather than a stream of DMs.
 
-import type { TeamStage, TeamTask } from '../../shared/flows/team';
+import { shortfall, type TeamStage, type TeamTask } from '../../shared/flows/team';
 import { escapeMrkdwn } from './slackApi';
 import { slackMarkup } from './deliver';
 
 export const TEAM_PIECE_APPROVE_ACTION = 'overcli_team_piece_approve';
 export const TEAM_PIECE_RETRY_ACTION = 'overcli_team_piece_retry';
 export const TEAM_ACCEPT_ACTION = 'overcli_team_accept';
+/// Another go at a task whose result fell short.
+export const TEAM_RETRY_ACTION = 'overcli_team_retry';
 /// A link button still sends an action; this one is ignored like any link.
 export const TEAM_OPEN_ACTION = 'overcli_open_link';
 /// Shared with the plan and checkpoint DMs (slackCommands.ts).
@@ -94,6 +96,31 @@ export function pieceSummary(said: string | undefined, file: string | undefined)
   return end > 60 ? cut.slice(0, end + 1) : clip(text, SUMMARY_CHARS);
 }
 
+const DEBATE_SHOWN = 3;
+
+/// The debate in a few lines, for the thread: a challenger's top objections,
+/// or a member's answers to them, by number. Null for any other stage, or a
+/// document that doesn't number them (its summary is said instead).
+export function debatePoints(kind: TeamStage['kind'] | undefined, doc: string | undefined): string | null {
+  if (!doc || (kind !== 'challenge' && kind !== 'respond')) return null;
+  const points = new Map<string, string>();
+  let n = '';
+  for (const raw of doc.split('\n')) {
+    const line = raw.replace(/^[\s>#|*-]+/, '').replace(/\*\*|__|`/g, '').replace(/\s*\|\s*/g, ' · ').replace(/[\s·]+$/, '');
+    const item = /^(?:objection\s*)?#?(\d{1,2})(?:[.):]|\s+[·—–-])\s*(.+)$/i.exec(line);
+    if (item) n = item[1];
+    if (kind === 'challenge' ? !item : !n || !/\b(resolved|accepted risk|scope change)\b/i.test(line)) continue;
+    if (!points.has(n)) points.set(n, `${n}. ${clip(item ? item[2] : line, 220)}`);
+  }
+  if (!points.size) return null;
+  const more = points.size - DEBATE_SHOWN;
+  return [
+    kind === 'challenge' ? '*My objections*' : '*My answers*',
+    ...[...points.values()].slice(0, DEBATE_SHOWN),
+    ...(more > 0 ? [`_and ${more} more in the report_`] : []),
+  ].join('\n');
+}
+
 /// A document's first paragraph of prose: past any front matter, headings,
 /// tables and code.
 function openingOf(doc: string): string {
@@ -120,7 +147,8 @@ export function teamCard(task: TeamTask, opts: { now: number; consoleUrl?: strin
   // card shows it as it would a done task, with Accept beside it.
   const finished = task.status === 'done' || task.status === 'review';
   const title = task.title ?? clip(task.brief, 80);
-  const icon = task.status === 'done' ? '✅  ' : task.status === 'review' ? '🟡  ' : task.status === 'failed' ? '❌  ' : task.status === 'cancelled' ? '⏹️  ' : '';
+  const short = finished ? shortfall(task) : null;
+  const icon = short ? '🟠  ' : task.status === 'done' ? '✅  ' : task.status === 'review' ? '🟡  ' : task.status === 'failed' ? '❌  ' : task.status === 'cancelled' ? '⏹️  ' : '';
   const elapsed = took((ended ? (task.finishedAt ?? task.updatedAt) : opts.now) - task.createdAt);
   const at = Math.min(task.stageIndex + 1, total);
   const stage = ended ? undefined : task.stages[task.stageIndex];
@@ -142,7 +170,7 @@ export function teamCard(task: TeamTask, opts: { now: number; consoleUrl?: strin
           : 'Nothing';
   const files = task.pack?.files ?? [];
   const facts = finished
-    ? [field(task.status === 'review' ? 'Ready for your review' : 'Done', `${bar(total, total)}  ${total} of ${total}`), field('Took', elapsed), field('Spent', `${money(task.spentUSD)} of ${money(task.budgetUSD)}`), field('Files', files.length ? `${escapeMrkdwn(clip(files[0], 40))}${files.length > 1 ? ` and ${files.length - 1} more` : ''}` : 'none')]
+    ? [field(short ? short.label : task.status === 'review' ? 'Ready for your review' : 'Done', `${bar(total, total)}  ${total} of ${total}`), field('Took', elapsed), field('Spent', `${money(task.spentUSD)} of ${money(task.budgetUSD)}`), field('Files', files.length ? `${escapeMrkdwn(clip(files[0], 40))}${files.length > 1 ? ` and ${files.length - 1} more` : ''}` : 'none')]
     : [field('Progress', `${bar(done, total)}  ${ended ? done : at} of ${total}`), field(ended ? 'Ended' : 'Needs you', ended ? standing(task) : needs), field('Spent', `${money(task.spentUSD)} of ${money(task.budgetUSD)}`), field(ended ? 'Ran for' : 'Running for', elapsed)];
 
   const blocks: unknown[] = [
@@ -154,8 +182,11 @@ export function teamCard(task: TeamTask, opts: { now: number; consoleUrl?: strin
 
   if (finished) {
     blocks.push({ type: 'section', text: { type: 'mrkdwn', text: slackMarkup(clip(task.pack?.summary || 'Finished.', 2900)) } });
+    if (short?.why) blocks.push({ type: 'section', text: { type: 'mrkdwn', text: `*Missing:* ${escapeMrkdwn(short.why)}` } });
+    const again = short && !task.continuedAs ? button('Try again', TEAM_RETRY_ACTION, task.id, 'primary') : null;
+    if (task.status === 'done' && again) blocks.push({ type: 'actions', elements: [again] });
     if (task.status === 'review') {
-      blocks.push({ type: 'actions', elements: [button('Accept', TEAM_ACCEPT_ACTION, task.id, 'primary')] });
+      blocks.push({ type: 'actions', elements: again ? [again, button('Accept anyway', TEAM_ACCEPT_ACTION, task.id)] : [button('Accept', TEAM_ACCEPT_ACTION, task.id, 'primary')] });
       blocks.push({ type: 'context', elements: [{ type: 'mrkdwn', text: 'The report is in the thread. Accept it, or open the task to ask for changes.' }] });
     }
   } else {

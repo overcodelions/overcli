@@ -3,7 +3,7 @@ import type { TeamTask } from '../../shared/flows/team';
 import { DEFAULT_ORG_POLICY } from '../../shared/org/policy';
 import type { OrgService } from '../org/orgService';
 import { SlackCommands, type TeamCardRef } from './slackCommands';
-import { TEAM_ACCEPT_ACTION, TEAM_PIECE_APPROVE_ACTION, bar, pieceSummary, stageNote, teamCard, took } from './teamCard';
+import { TEAM_ACCEPT_ACTION, TEAM_PIECE_APPROVE_ACTION, TEAM_RETRY_ACTION, bar, debatePoints, pieceSummary, stageNote, teamCard, took } from './teamCard';
 
 describe('what a member says when its piece is done', () => {
   it('is its own closing words, on one line', () => {
@@ -28,6 +28,29 @@ describe('what a member says when its piece is done', () => {
   it('has nothing to say with neither', () => {
     expect(pieceSummary(undefined, undefined)).toBeNull();
     expect(pieceSummary('', '# Only a heading')).toBeNull();
+  });
+});
+
+describe('the debate in the thread', () => {
+  it('shows the top objections, then the answers, by number', () => {
+    const doc = '# Objections\n\n1. **No revenue data.** High\n2. Effort is a guess\n3. Nobody owns it\n4. Late\n';
+    expect(debatePoints('challenge', doc)).toBe('*My objections*\n1. No revenue data. High\n2. Effort is a guess\n3. Nobody owns it\n_and 1 more in the report_');
+    expect(debatePoints('respond', '## 1. No revenue data\nRESOLVED: pulled it from billing.\n\n| 2 | ACCEPTED RISK | small |')).toBe('*My answers*\n1. RESOLVED: pulled it from billing.\n2. ACCEPTED RISK · small');
+  });
+
+  it('leaves other stages, and unnumbered documents, to their summary', () => {
+    expect(debatePoints('contribute', '1. A thing')).toBeNull();
+    expect(debatePoints('challenge', 'It is fine.')).toBeNull();
+  });
+});
+
+describe('a result that falls short', () => {
+  it('says what is missing and offers another go', () => {
+    const json = JSON.stringify(teamCard(task({ status: 'review', pack: { summary: 'No.', files: [], outcome: 'failed', missing: 'Needs a script.' } }), { now: T0 }).blocks);
+    expect(json).toContain('Couldn’t do it');
+    expect(json).toContain('Needs a script.');
+    expect(json).toContain(TEAM_RETRY_ACTION);
+    expect(json).toContain('Accept anyway');
   });
 });
 

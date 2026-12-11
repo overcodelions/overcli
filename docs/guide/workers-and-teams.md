@@ -179,5 +179,6 @@ flowchart LR
 - **Make one:** Workers → **New team…**. Answer *What should this team produce?*, then **Suggest a team** (the coordinator picks from your crew and proposes hires) or **Add from crew** yourself. Up to 8 members.
 - **Brief a task** in the team's desk: what you want, what it's for, what you want back. Attach specs, screenshots or PDFs.
 - **One shared branch** per task (`team/<task>`) in every repo; one **shared folder** for files. From the code card you can **Push**, **Open pull request** or **Merge**.
+- **Plan approval** is on by default. Turn off *Approve the plan* in the team's settings and work starts as soon as it's planned. A plan that hires someone still waits for you, and turning off *ask before acting outside* has no effect on a plan nobody approved.
 - **A budget per task** is checked before every stage. If it runs out, the task waits for you.
 - **Afterwards**, ask the team follow-up questions in its room, or `@Name redo …` to hand work back to one member.

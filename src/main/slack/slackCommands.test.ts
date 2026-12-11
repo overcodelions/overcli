@@ -502,6 +502,19 @@ describe('team tasks in Slack', () => {
       expect(JSON.stringify(plan.body.blocks)).toContain('Only the person who asked');
     });
 
+    it('says what a plan that starts on its own will do, once, with nothing to approve', async () => {
+      const { cmds, posts } = harness({});
+      const stages = [{ title: 'Gather', assignments: [] }];
+      cmds.onEvent({ type: 'teamTaskUpdate', task: task({ slackThread, status: 'planning', stages: [], stageIndex: 0 }) });
+      const running = task({ slackThread, status: 'running', selfStarted: true, stages, stageIndex: 0 });
+      cmds.onEvent({ type: 'teamTaskUpdate', task: running });
+      cmds.onEvent({ type: 'teamTaskUpdate', task: running });
+      await settle();
+      const said = sent(posts).filter((p) => JSON.stringify(p.body.blocks).includes('without plan approval'));
+      expect(said).toHaveLength(1);
+      expect(JSON.stringify(said[0].body.blocks)).not.toContain(TEAM_APPROVE_ACTION);
+    });
+
     it('posts the conversation there once, each under its speaker’s name and picture, and not what people said', async () => {
       const { cmds, posts } = harness({ pictureOf: (id: string) => `https://acme.example/${id}.png` } as never);
       const at = Date.now() + 1000;
@@ -572,6 +585,16 @@ describe('team tasks in Slack', () => {
         await settle();
         await settle();
         expect(says(bare.posts)[0].body.text).toBe('My part is done.');
+      });
+
+      it('shows the challenger’s objections rather than a one-line summary', async () => {
+        const { cmds, posts } = setUp(deps({ teamFile: () => Buffer.from('1. No revenue data\n2. Effort is a guess') }));
+        const stage = (status: string) => running([piece({ status, file: 'lena.md' })], { stages: [{ kind: 'challenge', title: 'Attack', status: 'running', assignments: [piece({ status, file: 'lena.md' })] }] });
+        cmds.onEvent({ type: 'teamTaskUpdate', task: stage('running') });
+        cmds.onEvent({ type: 'teamTaskUpdate', task: stage('done') });
+        await settle();
+        await settle();
+        expect(says(posts)[0].body.text).toContain('1. No revenue data\n2. Effort is a guess');
       });
 
       it('doesn’t repeat pieces already over after a restart', async () => {
@@ -873,7 +896,7 @@ describe('team tasks in Slack', () => {
         name: 'Product',
         purpose: 'Writes PR/FAQs',
         budgetUSDPerTask: 50,
-        checkpoints: { askFirst: true, reviewBeforeChallenge: false, finalReview: true, approveRoomWork: true },
+        checkpoints: { askFirst: true, approvePlan: true, reviewBeforeChallenge: false, finalReview: true, approveRoomWork: true },
         members: [{ workerId: 'w-v', role: 'Drafts the press release' }, { workerId: 'w-l', role: 'Writes the customer FAQ' }],
         hires: [],
       },

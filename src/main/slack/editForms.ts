@@ -127,6 +127,7 @@ export interface TeamDraftForm {
 
 const CHECKS: Array<[keyof TeamCheckpoints, string]> = [
   ['askFirst', 'Asks what it needs to know first'],
+  ['approvePlan', 'You approve the plan'],
   ['reviewBeforeChallenge', 'You read the draft before it’s challenged'],
   ['finalReview', 'You review the result'],
   ['approveRoomWork', 'You approve follow-up work'],
@@ -143,7 +144,7 @@ export function teamEditView(draft: TeamDraftForm, meta: EditMeta) {
     }),
     input('checks', 'Where it checks in with you', { type: 'checkboxes', options: checks, ...(on.length ? { initial_options: on } : {}) }, {
       optional: true,
-      hint: 'You always approve the plan.',
+      hint: 'A plan that hires someone always waits for you.',
     }),
     ...(draft.hasHires ? [input('visibility', 'Who can ask its new hires', select(VISIBILITY.map(([v, l]) => option(l, v)), draft.hireVisibility))] : []),
   ]);
@@ -160,6 +161,7 @@ export function readTeamEdit(values: Values, current: TeamDraftForm): TeamDraftF
     budgetUSDPerTask: Number.isFinite(budget) && budget > 0 ? Math.round(budget) : current.budgetUSDPerTask,
     checkpoints: {
       askFirst: picked.has('askFirst'),
+      approvePlan: picked.has('approvePlan'),
       reviewBeforeChallenge: picked.has('reviewBeforeChallenge'),
       finalReview: picked.has('finalReview'),
       approveRoomWork: picked.has('approveRoomWork'),

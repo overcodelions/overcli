@@ -17,6 +17,7 @@
 
 import fs from 'node:fs';
 import type { TeamComment } from '../../shared/flows/team';
+import { memberReach, type MemberTools } from '../../shared/flows/teamTools';
 import { randomUUID } from 'node:crypto';
 import { log } from '../diagnostics';
 import { checkShortName, normalizeShortName, resolveShortNames } from '../../shared/shortName';
@@ -42,7 +43,9 @@ import {
   isMemberStage,
   handoffSteps,
   orderHandoffByPlan,
+  asksForPlan,
   holdsRoomWork,
+  shortfall,
   isPieceSettled,
   canSkipStage,
   blocksNewTask,
@@ -143,6 +146,8 @@ export interface TeamEngineDeps {
   emit: (event: MainToRendererEvent) => void;
   notify: (args: { title: string; body: string }) => void;
   workers: () => Worker[];
+  /// What a member's pieces can use; undefined when that can't be read.
+  memberTools?: (workerId: UUID) => MemberTools | undefined;
   /// Run one member's piece as that worker's errand (WorkerEngine.commission).
   commission: (
     workerId: UUID,
@@ -706,6 +711,23 @@ export class TeamEngine {
     task.continuesFrom = continuationOf(from, talk);
   }
 
+  /// Another go at a task whose result fell short, as a fresh run that knows
+  /// what went wrong. That settles the first one.
+  tryAgain(taskId: UUID): Result<{ task: TeamTask }> {
+    const from = this.tasks.get(taskId);
+    if (!from) return { ok: false, error: 'That task no longer exists.' };
+    const short = shortfall(from);
+    if (!short) return { ok: false, error: 'Only work that fell short can be tried again.' };
+    const marker = '\n\nTHE LAST TRY FELL SHORT';
+    const ask = `${from.brief.split(marker)[0]}${marker}${short.why ? `: ${short.why}` : '.'} Do it another way: don't repeat what didn't work.`;
+    const res = this.continueAsNew(taskId, ask, { conversation: true });
+    if (res.ok && from.status === 'review') {
+      from.status = 'done';
+      this.persist(from);
+    }
+    return res;
+  }
+
   /// A request the coordinator answered straight away, asked again as work.
   planAsTask(taskId: UUID): Result<{ task: TeamTask }> {
     const task = this.tasks.get(taskId);
@@ -905,7 +927,6 @@ export class TeamEngine {
           this.deps.notify({ title: `${fresh.teamName} has questions`, body: reply.questions[0] });
           return;
         }
-        fresh.status = 'proposed';
         fresh.title = reply.title;
         fresh.planNote = reply.note || undefined;
         fresh.deliverables = reply.deliverables;
@@ -913,6 +934,17 @@ export class TeamEngine {
         fresh.hires = reply.hires.length > 0 ? reply.hires : undefined;
         fresh.stageIndex = 0;
         fresh.error = undefined;
+        fresh.selfStarted = undefined;
+        // Read again: the setting may have changed while it was planning.
+        // Hiring is always someone's call, so a plan that hires waits.
+        const current = this.teams.get(fresh.teamId);
+        if (current && !asksForPlan(current.checkpoints) && !fresh.hires && !this.benched(current, 'start')) {
+          fresh.selfStarted = true;
+          this.deps.notify({ title: `${fresh.teamName} started`, body: `${reply.title} · ${reply.stages.length} stages` });
+          this.startOrQueue(fresh);
+          return;
+        }
+        fresh.status = 'proposed';
         this.persist(fresh);
         this.deps.notify({
           title: `${fresh.teamName} has a plan`,
@@ -950,7 +982,9 @@ export class TeamEngine {
     return team.members.flatMap((m) => {
       const w = workers.find((x) => x.id === m.workerId);
       if (!w) return [];
+      const has = this.deps.memberTools?.(w.id);
       return [{
+        ...(has ? { reach: memberReach(has, w.jobDescription), ...(has.problems?.length ? { problems: has.problems } : {}) } : {}),
         workerId: w.id,
         name: w.name,
         role: m.role,
@@ -971,14 +1005,20 @@ export class TeamEngine {
     if (task.status !== 'proposed') return { ok: false, error: 'There is no plan waiting for approval.' };
     const benched = this.benched(this.teams.get(task.teamId), 'start');
     if (benched) return { ok: false, error: benched };
+    return this.startOrQueue(task) ? { ok: true } : { ok: true, queued: true };
+  }
+
+  /// Start a plan that's cleared to run, or put it next in line when the
+  /// team is on another task. True when it started.
+  private startOrQueue(task: TeamTask): boolean {
     if (this.teamAtWork(task)) {
       task.resumes = 'approved';
       task.status = 'queued';
       this.persist(task);
-      return { ok: true, queued: true };
+      return false;
     }
     this.startApproved(task);
-    return { ok: true };
+    return true;
   }
 
   /// Whether another of the team's tasks is doing work now. One thinking
@@ -1607,8 +1647,9 @@ export class TeamEngine {
           team: { teamId: team.id, teamName: team.name, taskId, stage: index },
           ...(task.projectPath ? { projectPath: task.projectPath } : {}),
           // The grant only when you turned "ask first" off, and never for work
-          // the room handed off: that started on the model's say-so.
-          ...(piecesActFreely(team) && !stage.fromRoom ? { allowExternalActions: true } : {}),
+          // the room handed off or a plan nobody approved: those started on
+          // the model's say-so.
+          ...(piecesActFreely(team) && !stage.fromRoom && !task.selfStarted ? { allowExternalActions: true } : {}),
           ...(a.grant?.length ? { externalActionGrant: a.grant } : {}),
           // Learning what each member knows only reads: nothing to approve.
           // Any other piece is part of a plan someone approved (or a team
@@ -1871,7 +1912,7 @@ export class TeamEngine {
           this.recordFile(task, { name, author: 'Coordinator', stage: index, at });
           names.push(name);
         }
-        task.pack = { summary: pack.summary, files: names };
+        task.pack = { summary: pack.summary, files: names, ...(pack.outcome ? { outcome: pack.outcome } : {}), ...(pack.missing ? { missing: pack.missing } : {}) };
         stage.file = names[0];
       } else {
         const name = stageFileName(index, stage.title, 'coordinator');
@@ -1917,7 +1958,7 @@ export class TeamEngine {
       return;
     }
     this.deps.notify({
-      title: review ? `${task.teamName}: pack ready to review` : `${task.teamName} finished`,
+      title: shortfall(task) ? `${task.teamName}: ${shortfall(task)!.label.toLowerCase()}` : review ? `${task.teamName}: pack ready to review` : `${task.teamName} finished`,
       body: task.pack?.summary?.slice(0, 180) || task.title || task.brief.slice(0, 120),
     });
   }
@@ -3006,6 +3047,10 @@ export class TeamEngine {
         version,
         updatedAt: at,
         changed: names.filter((n) => changed.has(n)),
+        // Judged again with the update; as it was when the reply didn't say.
+        ...(update.outcome
+          ? { outcome: update.outcome, ...(update.missing ? { missing: update.missing } : {}) }
+          : { ...(task.pack.outcome ? { outcome: task.pack.outcome } : {}), ...(task.pack.missing ? { missing: task.pack.missing } : {}) }),
       };
       if (task.room) task.room.foldedThrough = task.room.messages.length + 1;
       const missed = failed.length

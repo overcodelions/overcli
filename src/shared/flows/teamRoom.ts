@@ -15,7 +15,7 @@
 // Pure prompt building and parsing; the engine runs the turns.
 
 import type { FolderFile, TeamMessage, TeamSpeaker } from './team';
-import { folderForPrompt } from './team';
+import { PACK_OUTCOME_LINES, folderForPrompt } from './team';
 
 export const ROOM_MAX_RESPONDERS = 3;
 /// Members one piece of work handed off from the room may go to: room for a
@@ -459,6 +459,7 @@ export function buildPackUpdateMessage(args: {
     '<summary>',
     'One short paragraph: the verdict, and what changed in this revision.',
     '</summary>',
+    ...PACK_OUTCOME_LINES,
     '<edit name="NAME.md"><find>…exact current text…</find><replace>…new text…</replace></edit>',
     '<file name="NEW.md">',
     '…the full document…',

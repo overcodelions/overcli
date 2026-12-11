@@ -14,6 +14,7 @@
 // shifts. This module is the shared contract main and renderer both validate
 // against; the engine lives in src/main/flows/teamEngine.ts.
 
+import type { MemberReach } from './teamTools';
 import { isReadOnlyMcpTool } from './mcpTools';
 import type { UUID } from '../types';
 import type { Flow } from './schema';
@@ -69,11 +70,16 @@ export interface TeamMember {
   role: string;
 }
 
-/// Where the user wants to step in. Approving the plan is not here: it is
-/// always required, because a plan is the thing that spends the money.
+/// Where the user wants to step in.
 export interface TeamCheckpoints {
   /// Let the coordinator ask clarifying questions before it plans.
   askFirst: boolean;
+  /// Hold every plan until someone approves it. On unless explicitly false:
+  /// a plan is the thing that spends the money. False: a plan starts as soon
+  /// as it is made, within the task's budget. One that hires always waits,
+  /// and one nobody approved never carries the grant for external actions.
+  /// See `asksForPlan`.
+  approvePlan?: boolean;
   /// Pause before every challenge stage so you can read the draft first.
   reviewBeforeChallenge: boolean;
   /// Hold the finished pack for your review instead of filing it as done.
@@ -89,6 +95,7 @@ export interface TeamCheckpoints {
 
 export const DEFAULT_TEAM_CHECKPOINTS: TeamCheckpoints = {
   askFirst: true,
+  approvePlan: true,
   reviewBeforeChallenge: false,
   finalReview: true,
   approveRoomWork: true,
@@ -368,6 +375,8 @@ export interface TeamTask {
   /// Start the task branch from this branch where a repo has it: the code an
   /// earlier stage of a process left. Absent: from each repo's base.
   startFrom?: string;
+  /// Its plan started without anyone approving it (`TeamCheckpoints.approvePlan`).
+  selfStarted?: boolean;
   /// Short title the coordinator gives the task once it has planned it.
   title?: string;
   status: TeamTaskStatus;
@@ -412,7 +421,9 @@ export interface TeamTask {
   /// `changed`: the pack files this version added or rewrote, against the
   /// version before it. Absent on a first pack, and on packs updated before
   /// it was recorded.
-  pack?: { summary: string; files: string[]; version?: number; updatedAt?: number; changed?: string[] };
+  /// `outcome`: whether it is what the brief asked for, as the coordinator
+  /// judged it; `missing` says what isn't, when it isn't. Absent: not judged.
+  pack?: { summary: string; files: string[]; version?: number; updatedAt?: number; changed?: string[]; outcome?: PackOutcome; missing?: string };
   /// The conversation you have with the team once the pack is written. See
   /// shared/flows/teamRoom.ts.
   room?: TeamRoom;
@@ -626,6 +637,21 @@ export function holdsRoomWork(checkpoints: Pick<TeamCheckpoints, 'approveRoomWor
   return checkpoints?.approveRoomWork !== false;
 }
 
+export type PackOutcome = 'delivered' | 'partial' | 'failed';
+
+/// A pack that isn't what was asked for, and why; null when it is, or nobody
+/// judged it.
+export function shortfall(task: Pick<TeamTask, 'pack'>): { label: string; why: string } | null {
+  const outcome = task.pack?.outcome;
+  if (outcome !== 'partial' && outcome !== 'failed') return null;
+  return { label: outcome === 'failed' ? 'Couldn’t do it' : 'Partly done', why: task.pack?.missing ?? '' };
+}
+
+/// Whether a plan waits for someone to approve it.
+export function asksForPlan(checkpoints: Pick<TeamCheckpoints, 'approvePlan'> | undefined): boolean {
+  return checkpoints?.approvePlan !== false;
+}
+
 export function isTaskActive(status: TeamTaskStatus): boolean {
   return status === 'queued' || status === 'planning' || status === 'questions' || status === 'proposed' || status === 'running' || status === 'waiting';
 }
@@ -719,12 +745,12 @@ export function teamTaskProgress(task: Pick<TeamTask, 'stages'>): { done: number
 }
 
 /// Where you step in on this team's tasks, in the order they happen — shown
-/// beside the brief so you know what sending it commits you to. Approving
-/// the plan is always there: it is not a checkpoint you can turn off.
+/// beside the brief so you know what sending it commits you to. The plan is
+/// always there, approved or not: it is when the money starts.
 export function describeTeamCheckpoints(checkpoints: TeamCheckpoints): string[] {
   const steps = [
     checkpoints.askFirst && 'may ask questions first',
-    'you approve the plan',
+    asksForPlan(checkpoints) ? 'you approve the plan' : 'plans start on their own',
     checkpoints.reviewBeforeChallenge && 'you read the draft before each challenge',
     checkpoints.finalReview && 'you review the pack',
     holdsRoomWork(checkpoints) && 'you start follow-up work',
@@ -806,6 +832,11 @@ export interface TeamRosterLine {
   jobDescription: string;
   /// Display label for the model the member runs on ("Claude", "Codex").
   backend?: string;
+  /// What it can use, and what its job needs that it can't (`memberReach`).
+  /// Absent: not known.
+  reach?: MemberReach;
+  /// Tools of its that don't work right now.
+  problems?: string[];
 }
 
 export type PlanReply =
@@ -838,6 +869,8 @@ export const TEAM_PLAN_SYSTEM_PROMPT = [
   'Rules for a good plan:',
   '- Use members for what their role and job make them good at. Do not use a member just',
   '  because they are on the team: if one member is enough, say so and plan for one.',
+  '- Give a member only work its "can use" tools can do, whatever its job says. If nobody can',
+  '  reach what the brief needs, say so in "note" and plan the best that can be done.',
   '- Order stages so later work builds on earlier conclusions (e.g. design after the story).',
   '- Put members in the same stage only when their pieces do not depend on each other.',
   '- If the team has a challenger-type member, challenge the draft before the final pack,',
@@ -912,7 +945,7 @@ const PAST_WORK_CHARS = 8000;
 
 /// What a team has made, from its own task records.
 export interface TeamPastWork {
-  items: Array<{ title: string; state: 'delivered' | 'waiting for review' | 'under way'; at: number; files: string[]; summary?: string }>;
+  items: Array<{ title: string; state: 'delivered' | 'fell short' | 'waiting for review' | 'under way'; at: number; files: string[]; summary?: string }>;
   /// How many there are in all, which may be more than are listed.
   total: number;
 }
@@ -931,7 +964,7 @@ export function pastWorkOf(tasks: readonly TeamTask[], exceptId: string): TeamPa
       const summary = t.pack?.summary?.replace(/\s+/g, ' ').trim();
       return {
         title: (t.title ?? t.brief).replace(/\s+/g, ' ').trim().slice(0, 120),
-        state: t.status === 'done' ? ('delivered' as const) : t.status === 'review' ? ('waiting for review' as const) : ('under way' as const),
+        state: (t.status === 'done' || t.status === 'review') && shortfall(t) ? ('fell short' as const) : t.status === 'done' ? ('delivered' as const) : t.status === 'review' ? ('waiting for review' as const) : ('under way' as const),
         at,
         files: (t.pack?.files ?? []).slice(0, PAST_WORK_FILES).map((f) => f.split('/').pop() ?? f),
         ...(summary ? { summary: summary.length > PAST_WORK_SUMMARY_CHARS ? `${summary.slice(0, PAST_WORK_SUMMARY_CHARS - 1)}…` : summary } : {}),
@@ -1012,6 +1045,11 @@ export function buildTeamPlanMessage(args: {
     const clipped = job.length > JOB_CHARS ? `${job.slice(0, JOB_CHARS)}…` : job;
     lines.push(`- ${m.name} — role on this team: ${m.role || '(none given)'}${m.backend ? ` · runs on ${m.backend}` : ''}`);
     lines.push(`  job: ${clipped}`);
+    if (m.reach) {
+      const cannot = m.reach.lacks.length ? `; CANNOT use: ${m.reach.lacks.join(', ')}` : '';
+      const broken = m.problems?.length ? `; not working now: ${m.problems.map((p) => p.split(':')[0]).join(', ')}` : '';
+      lines.push(`  can use: ${m.reach.can.join(', ') || 'nothing beyond writing'}${cannot}${broken}`);
+    }
   }
   lines.push('');
   lines.push(...hiringRule(args.maxHires ?? 0));
@@ -1872,6 +1910,7 @@ export function buildCoordinatorStageMessage(args: {
     lines.push('<summary>');
     lines.push('One short paragraph: the verdict or headline, and anything the user must know before relying on it.');
     lines.push('</summary>');
+    lines.push(...PACK_OUTCOME_LINES);
     lines.push('<file name="NAME.md">');
     lines.push('…the full document…');
     lines.push('</file>');
@@ -1900,7 +1939,21 @@ export function buildCoordinatorStageMessage(args: {
 
 /// Read the synthesize reply into a summary and its files. A reply that
 /// ignored the format still yields a pack: the whole text as report.md.
-export function parsePackReply(text: string): { summary: string; files: Array<{ name: string; body: string }>; includes: Array<{ name: string; from: string }> } {
+/// How a pack says whether it is what was asked for: part of the reply's shape.
+export const PACK_OUTCOME_LINES = [
+  '<outcome value="delivered">',
+  'value is delivered, partial or failed. Judge it against the brief, not the effort: a question',
+  'nobody could answer is failed, however well that is explained. Unless delivered, say here in one',
+  'sentence what is missing and what would get it.',
+  '</outcome>',
+];
+const OUTCOME_TAG = /<outcome\s+value\s*=\s*["'](delivered|partial|failed)["']\s*(?:\/>|>([\s\S]*?)<\/outcome>)/i;
+
+export function parsePackReply(reply: string): { summary: string; files: Array<{ name: string; body: string }>; includes: Array<{ name: string; from: string }>; outcome?: PackOutcome; missing?: string } {
+  const said = reply.match(OUTCOME_TAG);
+  const text = said ? reply.replace(OUTCOME_TAG, '') : reply;
+  const outcome = said?.[1].toLowerCase() as PackOutcome | undefined;
+  const missing = outcome && outcome !== 'delivered' ? said?.[2]?.replace(/\s+/g, ' ').trim().slice(0, 400) : undefined;
   const summary = (text.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] ?? '').trim();
   const files: Array<{ name: string; body: string }> = [];
   const used = new Set<string>();
@@ -1932,7 +1985,7 @@ export function parsePackReply(text: string): { summary: string; files: Array<{ 
     const body = text.replace(/<summary>[\s\S]*?<\/summary>/i, '').trim();
     if (body) files.push({ name: 'report.md', body: `${body}\n` });
   }
-  return { summary: summary || firstParagraph(text), files, includes };
+  return { summary: summary || firstParagraph(text), files, includes, ...(outcome ? { outcome } : {}), ...(missing ? { missing } : {}) };
 }
 
 /// A pack update: only what changes. Documents it does not name stay as
@@ -1948,6 +2001,9 @@ export interface PackUpdate {
   /// Files members made, put in the pack as they are: `from` is the
   /// shared-folder name, copied byte for byte by the engine.
   includes: Array<{ name: string; from: string }>;
+  /// Whether the pack is now what was asked for, when the reply says.
+  outcome?: PackOutcome;
+  missing?: string;
 }
 
 export function parsePackUpdate(text: string): PackUpdate {
@@ -1969,7 +2025,7 @@ export function parsePackUpdate(text: string): PackUpdate {
   // file changes none.
   const files = /<file\s/i.test(rest) ? whole.files : [];
   const summary = (text.match(/<summary>([\s\S]*?)<\/summary>/i)?.[1] ?? '').trim() || whole.summary;
-  return { summary, files, edits, drops, includes: whole.includes };
+  return { summary, files, edits, drops, includes: whole.includes, ...(whole.outcome ? { outcome: whole.outcome } : {}), ...(whole.missing ? { missing: whole.missing } : {}) };
 }
 
 /// The pack after an update: every document, by name, and which ones

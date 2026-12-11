@@ -17,6 +17,7 @@ import {
   DEFAULT_TEAM_CHECKPOINTS,
   TEAM_MAX_MEMBERS,
   describeTeamCheckpoints,
+  asksForPlan,
   holdsRoomWork,
   piecesActFreely,
   roleFromJob,
@@ -462,10 +463,18 @@ export function TeamEditor() {
                   </span>
                 </label>
                 <div className="flex items-center justify-between gap-3 px-3 py-2.5 text-sm text-ink">
-                  <span>
-                    Approve the plan <span className="text-[11px] text-ink-faint">· always</span>
+                  <span className="flex flex-col">
+                    <span>Approve the plan</span>
+                    <span className="text-[11px] leading-relaxed text-ink-faint">
+                      Off: work starts as soon as it's planned, within the budget. A plan that hires someone still waits
+                      for you, and members still ask before acting outside.
+                    </span>
                   </span>
-                  <Switch on disabled label="Approve the plan" onChange={() => {}} />
+                  <Switch
+                    on={asksForPlan(checkpoints)}
+                    label="Approve the plan"
+                    onChange={(on) => setCheckpoints((prev) => ({ ...prev, approvePlan: on }))}
+                  />
                 </div>
                 <div className="flex items-center justify-between gap-3 px-3 py-2.5">
                   <span className="flex flex-col">

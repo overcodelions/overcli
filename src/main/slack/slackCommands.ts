@@ -54,7 +54,8 @@ import {
 } from './processSlack';
 import { deliverResults, finishedText, slackMarkup, type PostAs } from './deliver';
 import { aboutTarget, looseName, processCard, teamCard as aboutTeamCard, workerCard, type AboutCard } from './aboutCards';
-import { TEAM_ACCEPT_ACTION, TEAM_CONTINUE_ACTION, TEAM_PIECE_APPROVE_ACTION, TEAM_PIECE_RETRY_ACTION, pieceSummary, stageNote, stagesDone, teamCard, type PieceLook } from './teamCard';
+import { shortfall } from '../../shared/flows/team';
+import { TEAM_ACCEPT_ACTION, TEAM_CONTINUE_ACTION, TEAM_PIECE_APPROVE_ACTION, TEAM_PIECE_RETRY_ACTION, TEAM_RETRY_ACTION, debatePoints, pieceSummary, stageNote, stagesDone, teamCard, type PieceLook } from './teamCard';
 
 export const HIRE_CONFIRM_ACTION = 'overcli_hire_confirm';
 export const HIRE_CANCEL_ACTION = 'overcli_hire_cancel';
@@ -649,7 +650,7 @@ export class SlackCommands {
     const d = this.teamDrafts.get(id)!;
     const lines = d.members.map((m) => `• *${escapeMrkdwn(m.name)}* — ${escapeMrkdwn(m.role)}`).join('\n');
     const gaps = d.hires.map((g) => `\n• _New hire_ — ${escapeMrkdwn(g.role || g.job)}`).join('');
-    const checks = [d.checkpoints.askFirst && 'asks what it needs to know first', 'you approve each plan', d.checkpoints.reviewBeforeChallenge && 'you read the draft before it’s challenged', d.checkpoints.finalReview && 'you review the result'].filter(Boolean).join(', ');
+    const checks = [d.checkpoints.askFirst && 'asks what it needs to know first', d.checkpoints.approvePlan === false ? 'plans start on their own' : 'you approve each plan', d.checkpoints.reviewBeforeChallenge && 'you read the draft before it’s challenged', d.checkpoints.finalReview && 'you review the result'].filter(Boolean).join(', ');
     const who = { private: 'just you', team: 'people in your groups', org: 'everyone in the org' }[d.hireVisibility];
     return {
       text: `${d.name}: ${d.members.map((m) => m.name).join(', ')}`,
@@ -1291,10 +1292,13 @@ export class SlackCommands {
   /// the work runs. Once per run of a piece, so a retry speaks again. Pieces
   /// already over when this app first sees a task (after a restart) were told.
   private piecesToThread(task: TeamTask, to: string): void {
-    const thread = task.slackThread;
+    // In a DM the thread under the card gets the debate alone: what the
+    // challenger said and how it was answered, which is how far to trust it.
+    const card = task.slackThread ? undefined : this.cardOf(task.id);
+    const thread = task.slackThread ?? (card ? { channel: card.channel, threadTs: card.threadTs ?? card.ts } : undefined);
     if (!thread) return;
     const settled = task.stages.flatMap((stage, index) =>
-      stage.assignments.filter((a) => a.status === 'done' || a.status === 'failed').map((a) => ({ stage, index, a, key: `${index}:${a.workerId}:${a.runId ?? ''}:${a.status}` })),
+      (task.slackThread || stage.kind === 'challenge' || stage.kind === 'respond' ? stage.assignments : []).filter((a) => a.status === 'done' || a.status === 'failed').map((a) => ({ stage, index, a, key: `${index}:${a.workerId}:${a.runId ?? ''}:${a.status}` })),
     );
     const told = this.toldPieces.get(task.id);
     if (!told) {
@@ -1306,7 +1310,7 @@ export class SlackCommands {
     for (const p of fresh) told.add(p.key);
     this.inLine(task, async () => {
       for (const { stage, index, a } of fresh) {
-        const said = a.status === 'failed' ? `:x: I couldn't finish this${a.error ? `: ${clip(a.error, 300)}` : '.'}` : (pieceSummary(a.runId ? this.deps.pieceLook?.(a.runId)?.said : undefined, this.pieceFileText(task.id, a.file)) ?? 'My part is done.');
+        const said = a.status === 'failed' ? `:x: I couldn't finish this${a.error ? `: ${clip(a.error, 300)}` : '.'}` : (debatePoints(stage.kind, this.pieceFileText(task.id, a.file)) ?? pieceSummary(a.runId ? this.deps.pieceLook?.(a.runId)?.said : undefined, this.pieceFileText(task.id, a.file)) ?? 'My part is done.');
         const line = slackMarkup(said);
         await this.dm(to, line, { as: this.asOf(a.workerId, a.workerName), inThread: thread, blocks: [section(line), context(`Stage ${index + 1} · ${escapeMrkdwn(clip(stage.title, 120))}`)] });
       }
@@ -1442,6 +1446,7 @@ export class SlackCommands {
       actionId === JOB_KEEP_ACTION ||
       actionId === TEAM_PIECE_APPROVE_ACTION ||
       actionId === TEAM_ACCEPT_ACTION ||
+      actionId === TEAM_RETRY_ACTION ||
       actionId === TEAM_PIECE_RETRY_ACTION ||
       actionId === PROPOSALS_APPROVE_ACTION ||
       actionId === PROPOSALS_SKIP_ACTION ||
@@ -1679,6 +1684,15 @@ export class SlackCommands {
           await updateMessage(bot, { channel, ts, text: note, blocks: [...was, context(note)] }, this.deps.fetchImpl);
         }
         if (!res.ok && !settledAlready && channel && threadTs) await this.reply(channel, threadTs, res.error);
+        return;
+      }
+      case TEAM_RETRY_ACTION: {
+        const res = org.decideTeamTask(caller, action.value, { kind: 'retry' });
+        if (!res.ok) {
+          if (channel && threadTs) await this.reply(channel, threadTs, res.error);
+          return;
+        }
+        await settle('Trying again, as a new task that knows what went wrong.');
         return;
       }
       case TEAM_PIECE_APPROVE_ACTION:
@@ -1962,6 +1976,8 @@ export class SlackCommands {
         : '';
     const title = escapeMrkdwn(task.title ?? clip(task.brief, 80));
     const team = escapeMrkdwn(task.teamName);
+    const short = shortfall(task);
+    const shortLine = short ? `\n*${short.label}.* ${escapeMrkdwn(short.why)}` : '';
     // In a channel, nothing tells them it's their turn but their name.
     const you = task.slackThread ? `<@${to}> ` : '';
     let posted: { channel: string; ts: string } | null = null;
@@ -1994,6 +2010,19 @@ export class SlackCommands {
           },
         ],
       });
+    } else if (task.selfStarted && previous === 'planning:0' && (task.status === 'running' || task.status === 'queued')) {
+      // Nobody was asked, so say what it's about to do, once, as it starts.
+      const stages = task.stages.map((s, i) => `${i + 1}. ${escapeMrkdwn(s.title)}`).join('\n');
+      const verb = task.status === 'queued' ? 'has planned' : 'is starting';
+      posted = await this.teamPost(task, to, `${task.teamName} ${verb} "${task.title ?? task.brief}"`, {
+        as: this.asOf(task.teamId, task.teamName),
+        blocks: [
+          section(`*${team}* ${verb} _${title}_${task.planNote ? `\n${quote(clip(task.planNote, 1200))}` : ''}`),
+          ...(stages ? [section(stages)] : []),
+          context(`${task.status === 'queued' ? 'Starts when the team finishes the task it’s on. ' : ''}Budget: up to $${task.budgetUSD} for this task. This team starts without plan approval.`),
+          { type: 'actions', elements: [button('Cancel the task', TEAM_CANCEL_ACTION, task.id, 'danger')] },
+        ],
+      });
     } else if (task.status === 'waiting' && task.waiting && task.waiting.reason !== 'away') {
       posted = await this.teamPost(task, to, `${task.teamName} is waiting on you`, {
         as: this.asOf(task.teamId, task.teamName),
@@ -2010,22 +2039,23 @@ export class SlackCommands {
       // An edited card notifies nobody: the moment it needs you is a message
       // of its own, in the card's thread and shown in the conversation too.
       const card = this.cardOf(task.id);
-      posted = await this.teamPost(task, to, `${task.teamName}'s pack for "${task.title ?? task.brief}" is ready for your review`, {
+      posted = await this.teamPost(task, to, `${task.teamName}'s pack for "${task.title ?? task.brief}" ${short ? 'fell short' : 'is ready for your review'}`, {
         as: this.asOf(task.teamId, task.teamName),
         ...(card ? { threadTs: card.ts, broadcast: true } : {}),
         blocks: [
-          section(`${you}*${team}* finished _${title}_ and is holding it for your review.\n${slackMarkup(clip(summary, 1500))}`),
-          { type: 'actions', elements: [button('Accept', TEAM_ACCEPT_ACTION, task.id, 'primary')] },
+          section(`${you}*${team}* ${short ? `didn’t get all the way with _${title}_.${shortLine}` : `finished _${title}_ and is holding it for your review.`}\n${slackMarkup(clip(summary, 1500))}`),
+          { type: 'actions', elements: short ? [button('Try again', TEAM_RETRY_ACTION, task.id, 'primary'), button('Accept anyway', TEAM_ACCEPT_ACTION, task.id)] : [button('Accept', TEAM_ACCEPT_ACTION, task.id, 'primary')] },
           context(`The report is attached in this thread${task.pack.files.length ? ` (${escapeMrkdwn(task.pack.files.map((f) => f.split('/').pop()).join(', '))})` : ''}. To ask for changes, open the task in the console.`),
         ],
       });
     } else if (task.status === 'done' && task.pack) {
-      posted = await this.teamPost(task, to, `${task.teamName} finished "${task.title ?? task.brief}"`, {
+      posted = await this.teamPost(task, to, `${task.teamName} ${short ? 'fell short on' : 'finished'} "${task.title ?? task.brief}"`, {
         as: this.asOf(task.teamId, task.teamName),
         ...(this.cardOf(task.id) ? { threadTs: this.cardOf(task.id)!.ts } : {}),
         blocks: [
-          section(`*${team}* finished _${title}_`),
+          section(`*${team}* ${short ? `didn’t get all the way with _${title}_.${shortLine}` : `finished _${title}_`}`),
           section(slackMarkup(clip(summary, 2500))),
+          ...(short && !task.continuedAs ? [{ type: 'actions', elements: [button('Try again', TEAM_RETRY_ACTION, task.id, 'primary')] }] : []),
           context(`Spent $${task.spentUSD.toFixed(2)}. Files: ${escapeMrkdwn(task.pack.files.join(', ') || 'none')}.`),
         ],
       });
