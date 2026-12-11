@@ -327,6 +327,23 @@ describe('watch triggers', () => {
     expect(h.triggers()[0].lastFiredBy).toBeUndefined();
   });
 
+  it('editing how often it checks, or reordering the same watch, keeps what it has seen', async () => {
+    const h = harness();
+    const made = h.svc.create(watch());
+    if (!made.ok) throw new Error(made.error);
+    await h.svc.poll(made.trigger.id);
+    const w = made.trigger.watch!;
+    const slower = h.svc.update(made.trigger.id, { watch: { ...w, everyMinutes: w.everyMinutes + 5 } });
+    expect(slower.ok && slower.trigger.seeded).toBe(true);
+    expect(slower.ok && slower.trigger.seen).toEqual(['ACME-1']);
+    const reordered = Object.fromEntries(Object.entries(w).reverse()) as typeof w;
+    const same = h.svc.update(made.trigger.id, { watch: { ...reordered, args: Object.fromEntries(Object.entries(w.args).reverse()) } });
+    expect(same.ok && same.trigger.seen).toEqual(['ACME-1']);
+    // A different question still starts over.
+    const other = h.svc.update(made.trigger.id, { watch: { ...w, tool: 'other_search' } });
+    expect(other.ok && other.trigger.seeded).toBe(false);
+  });
+
   it('switching settling on or off keeps what it has seen', async () => {
     const h = harness();
     const made = h.svc.create(watch());

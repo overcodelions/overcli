@@ -266,6 +266,19 @@ const MAX_SEEN = 5000;
 const MAX_THREADS = 1000;
 
 const sha = (s: string) => createHash('sha256').update(s).digest('hex');
+
+/// JSON with object keys sorted and undefined fields dropped, so two values
+/// that mean the same compare equal however they were built.
+function stableJson(v: unknown): string {
+  const norm = (x: unknown): unknown => {
+    if (Array.isArray(x)) return x.map(norm);
+    if (x && typeof x === 'object') {
+      return Object.fromEntries(Object.keys(x as Record<string, unknown>).sort().filter((k) => (x as Record<string, unknown>)[k] !== undefined).map((k) => [k, norm((x as Record<string, unknown>)[k])]));
+    }
+    return x;
+  };
+  return JSON.stringify(norm(v));
+}
 const URL_RE = /https?:\/\/[^\s<>)"'\]]+/g;
 /// The worker's whole reply when there was nothing for it: nothing is posted.
 /// Also PASS with its reason after a dash or colon: "PASS — just chatter",
@@ -372,9 +385,13 @@ export class TriggerService {
     // Same rule as create(); one made before it keeps working as it is.
     if (next.kind === 'slack' && next.slack?.on === 'mention' && all[i].slack?.on !== 'mention') return { ok: false, error: MENTION_REFUSED };
     // A changed watch query is a new question: start over on what's been
-    // seen. Tracking one more item is not: what is known of the rest stays.
-    // Settling is how it fires, not what it asks.
-    const query = (w?: WorkerTrigger['watch']) => (w ? JSON.stringify({ ...w, tracked: undefined, settle: undefined, cooldownMinutes: undefined }) : '');
+    // seen. Anything else keeps it — how often it checks, settling, the
+    // cooldown, one more tracked item, one more repo (a repo answering for
+    // the first time is recorded quietly, see seededRepos). Wiping the
+    // memory on an edit makes the next poll a first poll, which silently
+    // skips everything already open. Keys are sorted so the same watch
+    // saved in another order isn't mistaken for a new one.
+    const query = (w?: WorkerTrigger['watch']) => (w ? stableJson({ server: w.server, tool: w.tool, args: w.args, itemsPath: w.itemsPath, idPath: w.idPath, changes: w.changes }) : '');
     if (patch.watch && !patch.watch.settle) delete next.pending;
     if (patch.watch && !patch.watch.cooldownMinutes) delete next.lastFiredBy;
     if (patch.watch && query(patch.watch) !== query(all[i].watch)) {

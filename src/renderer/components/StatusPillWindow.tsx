@@ -26,6 +26,7 @@ import {
   answerFor,
   isMuted,
   openAction,
+  orgDecision,
   requestKey,
   statusHeadline,
   stripSession,
@@ -144,6 +145,15 @@ function Dot({ state, size = 'h-2 w-2' }: { state: StatusSessionState; size?: st
   return <span className={`block flex-shrink-0 rounded-full ${size} ${DOT[state]}`} />;
 }
 
+/// Marks an item that lives on an overgo org server, not on this Mac.
+function OrgTag() {
+  return (
+    <span className="flex-shrink-0 rounded border border-violet-400/40 px-1 text-[9.5px] font-semibold uppercase tracking-wide text-violet-700 dark:text-violet-300">
+      overgo
+    </span>
+  );
+}
+
 function Key({ children }: { children: string }) {
   return <span className="font-normal opacity-70">{children}</span>;
 }
@@ -202,7 +212,16 @@ export function StatusPillWindow() {
     if (!summary || !prefs) return;
     const keys = waiting.map(requestKey);
     if (seen.current === null) {
+      // Already waiting when the pill started: not news, so no chime, but
+      // show the newest once — otherwise something that came in while overcli
+      // was closed never gets its moment.
       seen.current = new Set(keys);
+      const newest = [...waiting].sort((a, b) => (b.since ?? 0) - (a.since ?? 0))[0];
+      if (newest && prefs.peek && !isMuted(prefs, Date.now())) {
+        setPeekKey(requestKey(newest));
+        if (peekTimer.current) clearTimeout(peekTimer.current);
+        peekTimer.current = setTimeout(() => setPeekKey(null), PEEK_MS);
+      }
       return;
     }
     const fresh = waiting.find((s) => !seen.current!.has(requestKey(s)));
@@ -392,7 +411,7 @@ export function StatusPillWindow() {
   } else if (mode === 'strip' && lead) {
     const answerable = !!answerFor(lead, true);
     content = (
-      <div className="flex items-center gap-2.5 pl-1 pr-1.5" style={{ height: CARD_STRIP.height - 2 }}>
+      <div className="flex items-center gap-2.5 pl-1 pr-2.5" style={{ height: CARD_STRIP.height - 2 }}>
         <span className="flex h-8 cursor-grab items-center gap-[3px] pl-2.5 pr-0.5" title="Drag to move">
           {shown.map((s) => (
             <Dot key={`${s.kind}:${s.id}`} state={s.state} />
@@ -408,8 +427,11 @@ export function StatusPillWindow() {
         >
           {lead.state === 'needsYou' ? (
             <>
-              <span className="max-w-[40%] flex-shrink-0 truncate font-semibold">{lead.place}</span>
-              <span className="flex-shrink-0 text-ink-muted">
+              {lead.kind === 'org' && <OrgTag />}
+              <span className="max-w-[40%] flex-shrink-0 truncate font-semibold">
+                {lead.kind === 'org' ? lead.title : lead.place}
+              </span>
+              <span className={(lead.kind === 'org' ? 'min-w-0 truncate' : 'flex-shrink-0') + ' text-ink-muted'}>
                 {lead.line.charAt(0).toLowerCase() + lead.line.slice(1)}
               </span>
               {lead.approval?.what && (
@@ -432,7 +454,7 @@ export function StatusPillWindow() {
             {KEY_ALLOW}
           </button>
         ) : (
-          <span className="flex-shrink-0 pr-2 text-[11px] tabular-nums text-ink-faint">{timeLabel(lead, now)}</span>
+          <span className="flex-shrink-0 pl-1 text-[11px] tabular-nums text-ink-faint">{timeLabel(lead, now)}</span>
         )}
       </div>
     );
@@ -443,6 +465,7 @@ export function StatusPillWindow() {
           <div className="flex items-center gap-2">
             <Dot state="needsYou" />
             <span className="truncate text-[13px] font-semibold">{peeked.title}</span>
+            {peeked.kind === 'org' && <OrgTag />}
             <span className="ml-auto flex-shrink-0 text-[11px] text-ink-faint">{peeked.place} · just now</span>
           </div>
           <div className="text-[12px] text-ink-muted">{peeked.line}</div>
@@ -555,15 +578,56 @@ export function StatusPillWindow() {
 /// reading first — a plan, a question, a flow's gate.
 function RequestActions({ session: s }: { session: StatusSession }) {
   const allow = answerFor(s, true);
+  const approve = orgDecision(s, true);
+  /// Sent, waiting for the row to go: no second click on the same step. If
+  /// the row is still here a few seconds on, the server said no — the buttons
+  /// come back, and Review shows why.
+  const [sent, setSent] = useState(false);
+  useEffect(() => {
+    if (!sent) return;
+    const t = setTimeout(() => setSent(false), 5000);
+    return () => clearTimeout(t);
+  }, [sent]);
   return (
     <div className="flex flex-col gap-2">
-      {s.approval?.what && (
+      {s.approval?.what ? (
         <div className="line-clamp-2 break-all rounded-lg border border-card bg-card-strong px-2.5 py-1.5 font-mono text-[11.5px] text-ink-muted">
           {s.approval.what}
         </div>
-      )}
+      ) : s.detail ? (
+        <div className="line-clamp-3 rounded-lg border border-card bg-card-strong px-2.5 py-1.5 text-[11.5px] text-ink-muted">
+          {s.detail}
+        </div>
+      ) : null}
       <div className="flex items-center gap-2">
-        {allow ? (
+        {approve ? (
+          <>
+            <button
+              disabled={sent}
+              className="h-8 rounded-lg bg-accent px-3 text-[12px] font-semibold text-white hover:bg-accent-600 disabled:opacity-50"
+              title="Approve this step only. The rest of the run is decided in overcli."
+              onClick={() => {
+                setSent(true);
+                send(approve);
+              }}
+            >
+              Approve
+            </button>
+            <button
+              disabled={sent}
+              className="h-8 rounded-lg border border-card-strong px-3 text-[12px] text-ink hover:bg-card-strong disabled:opacity-50"
+              onClick={() => {
+                setSent(true);
+                send(orgDecision(s, false));
+              }}
+            >
+              Refuse
+            </button>
+            <button className="ml-auto h-8 px-1.5 text-[12px] text-ink-muted hover:text-ink" onClick={() => send(openAction(s))}>
+              Review
+            </button>
+          </>
+        ) : allow ? (
           <>
             <button
               className="h-8 rounded-lg bg-accent px-3 text-[12px] font-semibold text-white hover:bg-accent-600"
@@ -601,7 +665,10 @@ function SessionRow({ session: s, now }: { session: StatusSession; now: number }
         <button className="flex w-full min-w-0 items-center gap-2.5 text-left" onClick={() => send(openAction(s))}>
           <Dot state="needsYou" />
           <span className="min-w-0 flex-1">
-            <span className="block truncate text-[12.5px] font-semibold">{s.title}</span>
+            <span className="flex min-w-0 items-center gap-1.5">
+              <span className="truncate text-[12.5px] font-semibold">{s.title}</span>
+              {s.kind === 'org' && <OrgTag />}
+            </span>
             <span className="block truncate text-[11.5px] text-ink-muted">
               {s.kind === 'run' ? 'Flow' : s.place} · {s.line}
             </span>

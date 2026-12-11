@@ -13,8 +13,10 @@
 import { useEffect } from 'react';
 import type { UUID } from '@shared/types';
 import type { StatusAction } from '@shared/statusSurface';
-import { buildStatusSummary, isStillPending } from './statusSummary';
+import { buildStatusSummary, isOrgStepWaiting, isStillPending } from './statusSummary';
 import { useFlowsStore } from './flowsStore';
+import { openOvergo } from './components/workers/org/OvergoPill';
+import { orgCall, useOrgTab, type OrgWaiting } from './components/workers/org/orgTabStore';
 import { navigateToTab } from './navHistory';
 import { runTouchedAtFrom } from './runTouched';
 import { useRunnersStore } from './runnersStore';
@@ -24,6 +26,28 @@ export async function runStatusAction(action: StatusAction): Promise<void> {
   const store = useStore.getState();
   if (action.type === 'open') {
     store.selectConversation(action.conversationId);
+    return;
+  }
+  if (action.type === 'orgDecide') {
+    // Only the step that was shown: the lists here can be a refresh behind,
+    // and the run may have moved on to another approval. Asked afresh, and
+    // the server checks the step again (older ones only know the run).
+    const org = useOrgTab.getState();
+    const { serverId, runId, stepId, since, approve } = action;
+    const now = await orgCall(serverId, 'GET', '/api/waiting');
+    if (!now.ok || !Array.isArray(now.data) || !isOrgStepWaiting(now.data as OrgWaiting[], action)) {
+      void org.refreshNeeds();
+      return;
+    }
+    const res = await orgCall(serverId, 'POST', '/api/approval', { runId, stepId, since, approve });
+    // Refused by the server (not yours to decide, signed out): the row stays,
+    // and Review opens the run, where the reason shows.
+    if (!res.ok) console.warn('overgo approval from the status pill failed:', res.error);
+    void org.refreshNeeds();
+    return;
+  }
+  if (action.type === 'openOrg') {
+    openOvergo({ serverId: action.serverId, workerId: action.workerId, runId: action.runId });
     return;
   }
   if (action.type === 'openRun') {
@@ -67,6 +91,7 @@ export function useStatusFeed(): void {
       const s = useStore.getState();
       const runners = useRunnersStore.getState().runners;
       const flows = useFlowsStore.getState();
+      const org = useOrgTab.getState();
       const now = Date.now();
       for (const [id, r] of Object.entries(runners)) {
         if (r.errorMessage && !r.isRunning) errorSeenAt[id] ??= now;
@@ -81,6 +106,7 @@ export function useStatusFeed(): void {
         runs: flows.runs,
         runOpenedAt: flows.lastOpenedAtByRun,
         touchedAt: runTouchedAtFrom(s.projects, s.workspaces, flows.lastOpenedAtByRun),
+        org: { servers: org.servers, waiting: org.waiting, proposals: org.proposals, desktop: org.desktop },
         now,
       });
       const json = JSON.stringify(summary);
@@ -95,6 +121,13 @@ export function useStatusFeed(): void {
     const unsubStore = useStore.subscribe(schedule);
     const unsubRunners = useRunnersStore.subscribe(schedule);
     const unsubFlows = useFlowsStore.subscribe(schedule);
+    const unsubOrg = useOrgTab.subscribe(schedule);
+    // The title bar refreshes overgo's needs-you lists only while this window
+    // is showing. Covered by other apps is exactly when the pill matters, so
+    // while hidden the feed keeps them fresh on the same two-minute beat.
+    const orgBeat = setInterval(() => {
+      if (document.hidden && useOrgTab.getState().servers.length > 0) void useOrgTab.getState().refreshNeeds();
+    }, 2 * 60_000);
     // Failed and finished rows age out on their own; nothing else would
     // re-run the feed.
     const tick = setInterval(schedule, 60_000);
@@ -106,6 +139,8 @@ export function useStatusFeed(): void {
       unsubStore();
       unsubRunners();
       unsubFlows();
+      unsubOrg();
+      clearInterval(orgBeat);
       unsubMain();
       clearInterval(tick);
       if (timer != null) clearTimeout(timer);

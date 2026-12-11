@@ -991,7 +991,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
           // not every repo of its workspace, each polled every few minutes.
           const repos = w.caps.continueOpenPrs ? reposAt(w.projectPath) : reposAt(w.projectPath).filter((r) => ownBranches[r.name]?.length);
           if (!repos.length) return [];
-          return [{ workerId: w.id, repos, authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift, ownBranches, ...(w.caps.continueOpenPrs ? {} : { onlyOwn: true }) }];
+          return [{ workerId: w.id, name: w.name, repos, authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift, ownBranches, ...(w.caps.continueOpenPrs ? {} : { onlyOwn: true }) }];
         }),
     // What merged or closed stops being anyone's branch to keep.
     listed: (repo, open) => prGate.sawOpen(repo, open),

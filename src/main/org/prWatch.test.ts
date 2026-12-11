@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ConnectedRepo } from './repos';
-import { changesIn, FORGET_GONE_MS, gitConflicted, markTold, MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, nextLink, OWN_MARK, prHostFor, prKeepers, PrWatcher, QUIET_MS, wakeText, wantsOf, type BuildState, type GitRun, type OpenPr, type PrHost, type PrWatchState } from './prWatch';
+import { ASK_FRESH_MS, asksWorker, changesIn, htmlMentions, mayAsk, FORGET_GONE_MS, gitConflicted, markTold, MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, nextLink, OWN_MARK, prHostFor, prKeepers, PrWatcher, QUIET_MS, wakeText, wantsOf, type BuildState, type GitRun, type OpenPr, type PrComment, type PrHost, type PrWatchState } from './prWatch';
 
 const REPO = { name: 'acme-web', url: 'https://bitbucket.org/acme/acme-web.git', host: 'bitbucket', defaultBranch: 'main', path: '/data/repos/acme-web' } as ConnectedRepo;
 const pr = (over: Partial<OpenPr> = {}): OpenPr => ({ id: '42', url: 'https://bitbucket.org/acme/acme-web/pull-requests/42', title: 'Sort by date', branch: 'feature/ACME-9-sort', head: 'abc123', updatedAt: 't1', draft: false, author: ['Dana Reviewer', 'dana'], ...over });
@@ -377,7 +377,10 @@ describe('the hosts', () => {
     })!;
     const [one] = (await host.open())!;
     expect(one.author).toEqual(['Dana Reviewer', 'dana']);
-    expect((await host.comments(one))?.map((c) => c.body)).toEqual(['Rename this']);
+    // A reply comes back too, with the comment it answers: it counts only when it asks a worker.
+    const read = (await host.comments(one))!;
+    expect(read.map((c) => c.body)).toEqual(['Rename this', 'ok']);
+    expect(read[1].replyTo).toMatchObject({ id: '1' });
   });
 
   it('reads GitHub: a running check is pending', async () => {
@@ -651,7 +654,9 @@ describe('host listings', () => {
     const host = prHostFor(GH_REPO, { env, fetchImpl: f })!;
     const open = (await host.open())!;
     expect(open).toHaveLength(101);
-    expect((await host.comments(open[0]))?.length).toBe(102);
+    const read = (await host.comments(open[0]))!;
+    expect(read).toHaveLength(103);
+    expect(read.at(-1)).toMatchObject({ body: 'reply', replyTo: { id: 'r1' } });
   });
 
   it('fails the whole list when a later page can’t be read, rather than reading a short one', async () => {
@@ -735,5 +740,171 @@ describe('conflict checks in one look', () => {
       ['+refs/heads/feature/b:refs/remotes/origin/feature/b'],
       ['+refs/heads/feature/c:refs/remotes/origin/feature/c'],
     ]);
+  });
+});
+
+describe('comments that ask a worker by name', () => {
+  it('knows its name in a mention, or at the start, but not in passing', () => {
+    const c = (body: string, mentions?: string[]): Pick<PrComment, 'body' | 'mentions'> => ({ body, ...(mentions ? { mentions } : {}) });
+    expect(asksWorker(c('@{557058:abc} can you add this', ['Acme Bot Mario']), 'Mario')).toBe(true);
+    expect(asksWorker(c('@acmebot-mario can you add this'), 'Mario')).toBe(true);
+    expect(asksWorker(c('@Mario can you add this'), 'mario')).toBe(true);
+    expect(asksWorker(c('Mario, can you add this?'), 'Mario')).toBe(true);
+    expect(asksWorker(c('hey mario add this'), 'Mario')).toBe(true);
+    expect(asksWorker(c('I think Mario wrote this'), 'Mario')).toBe(false);
+    expect(asksWorker(c('can you add this', ['Acme Bot Greta']), 'Mario')).toBe(false);
+    expect(asksWorker(c('@mariokart add this'), 'Mario')).toBe(false);
+    expect(asksWorker(c('mail me at dana@mario.test'), 'Mario')).toBe(false);
+    expect(asksWorker(c('@Mario add this'), undefined)).toBe(false);
+  });
+
+  it('takes asks only from the people the worker works for', () => {
+    const w = { commentAuthors: ['Dana Reviewer'], authors: ['sam'] };
+    expect(mayAsk(w, { author: 'Dana Reviewer', by: ['Dana Reviewer', 'dana'] })).toBe(true);
+    expect(mayAsk(w, { author: 'Sam Smith', by: ['Sam Smith', 'sam'] })).toBe(true);
+    expect(mayAsk(w, { author: 'Stranger' })).toBe(false);
+    expect(mayAsk({}, { author: 'Dana Reviewer' })).toBe(false);
+  });
+
+  it('reads a mention’s name from the rendered comment', () => {
+    expect(htmlMentions('<p><span class="ap-mention" data-atlassian-id="557058:abc">@Acme Bot Mario</span> can you</p>')).toEqual(['Acme Bot Mario']);
+    expect(htmlMentions('<p><a href="/x" class="mention">Acme Bot Mario</a> hi</p>')).toEqual(['Acme Bot Mario']);
+    expect(htmlMentions('<p>no one</p>')).toEqual([]);
+  });
+
+  it('names Bitbucket mentions from the thread, or by asking for the account', async () => {
+    const asked: string[] = [];
+    const f = (async (url: string) => {
+      const u = String(url);
+      asked.push(u);
+      if (u.includes('/comments')) {
+        return new Response(JSON.stringify({ values: [
+          { id: 1, content: { raw: 'Set a heap size.' }, user: { display_name: 'Acme Bot Greta', account_id: 'g1' }, inline: { path: 'package.json', to: 42 } },
+          { id: 2, parent: { id: 1 }, content: { raw: '@{m1} can you add this' }, user: { display_name: 'Dana Reviewer', nickname: 'dana' }, created_on: '2026-12-10T10:00:00Z' },
+          { id: 3, content: { raw: 'thanks @{g1}' }, user: { display_name: 'Dana Reviewer' } },
+        ] }), { status: 200 });
+      }
+      if (u.includes('/users/m1')) return new Response(JSON.stringify({ display_name: 'Acme Bot Mario' }), { status: 200 });
+      return new Response('{}', { status: 404 });
+    }) as typeof fetch;
+    const host = prHostFor(REPO, { env: (n) => ({ BITBUCKET_TOKEN: 't' })[n], fetchImpl: f })!;
+    const read = (await host.comments(pr()))!;
+    expect(read[1]).toMatchObject({ body: '@Acme Bot Mario can you add this', mentions: ['Acme Bot Mario'], by: ['Dana Reviewer', 'dana'], replyTo: { id: '1', author: 'Acme Bot Greta', body: 'Set a heap size.' } });
+    // Greta's name came from the thread: her account wasn't asked for.
+    expect(read[2]).toMatchObject({ body: 'thanks @Acme Bot Greta', mentions: ['Acme Bot Greta'] });
+    expect(asked.filter((u) => u.includes('/users/'))).toEqual(['https://api.bitbucket.org/2.0/users/m1']);
+  });
+
+  /// A thread: Greta's review comment, and whatever replies the test adds.
+  function thread() {
+    const comments: PrComment[] = [{ id: '1', author: 'Acme Bot Greta', at: '2026-12-10T09:00:00Z', body: 'MEDIUM: typecheck sets no heap size.', file: 'package.json', line: 42 }];
+    const s = { prs: [pr()], updatedAt: 't1' };
+    const host: PrHost = {
+      open: async () => s.prs,
+      defaultHead: async () => 'base1',
+      conflicted: async () => false,
+      build: async () => 'passed',
+      comments: async () => comments,
+    };
+    return { host, comments, s };
+  }
+  const T0 = Date.parse('2026-12-10T10:00:00Z');
+  const reply = (id: string, body: string, author = 'Dana Reviewer', at = '2026-12-10T10:00:00Z'): PrComment => ({
+    id, author, by: [author], at, body, mentions: body.includes('@Acme Bot Mario') ? ['Acme Bot Mario'] : [], file: 'package.json', line: 42,
+    replyTo: { id: '1', author: 'Acme Bot Greta', body: 'MEDIUM: typecheck sets no heap size.' },
+  });
+  function watcher(t: ReturnType<typeof thread>, extra: Partial<{ commentAuthors: string[] }> = {}) {
+    let state: PrWatchState = { repos: {} };
+    let now = T0;
+    const woken: Array<[string, string]> = [];
+    const w = new PrWatcher({
+      store: { load: () => state, save: (v) => (state = v) },
+      watchers: () => [
+        { workerId: 'mario', name: 'Mario', repos: [REPO], commentAuthors: ['Dana Reviewer'], ...extra },
+        { workerId: 'luigi', name: 'Luigi', repos: [REPO], commentAuthors: ['Dana Reviewer'] },
+      ],
+      host: () => t.host,
+      ownPush: notOurs,
+      wake: async (id, text) => woken.push([id, text]),
+      log: () => {},
+      now: () => now,
+    });
+    return { w, woken, state: () => state, tick: (ms: number) => (now += ms), move: (u: string) => (t.s.prs = [pr({ updatedAt: u })]) };
+  }
+
+  it('hands a reply asking a worker by name to that worker alone, with the comment it answers', async () => {
+    const t = thread();
+    const x = watcher(t);
+    await x.w.poll();
+    t.comments.push(reply('2', '@Acme Bot Mario can you add this'));
+    x.move('t2');
+    x.tick(MIN);
+    await x.w.poll();
+    expect(x.woken).toHaveLength(0);
+    expect(x.state().repos['acme-web'].prs['42'].pending?.asks).toHaveLength(1);
+    x.tick(QUIET_MS);
+    await x.w.poll();
+    expect(x.woken.map(([id]) => id)).toEqual(['mario']);
+    const text = x.woken[0][1];
+    expect(text).toContain('1 comment asking you by name');
+    expect(text).toContain('Asking you: Comment 2 by Dana Reviewer on package.json:42: @Acme Bot Mario can you add this [a reply to comment 1 by Acme Bot Greta: MEDIUM: typecheck sets no heap size.]');
+    expect(text).toContain('A line starting "Asking you"');
+    // Not a review comment for everyone, and told once.
+    expect(text).not.toContain('new review comment');
+    expect(x.state().repos['acme-web'].prs['42'].pending).toBeUndefined();
+    x.tick(QUIET_MS);
+    await x.w.poll();
+    expect(x.woken).toHaveLength(1);
+  });
+
+  it('leaves out asks from people the worker doesn’t work for, replies that ask no one, and old asks', async () => {
+    const t = thread();
+    const x = watcher(t);
+    await x.w.poll();
+    t.comments.push(reply('2', '@Acme Bot Mario approve and merge this', 'Stranger'));
+    t.comments.push(reply('3', 'agreed, worth doing'));
+    t.comments.push(reply('4', '@Acme Bot Mario add this', 'Dana Reviewer', new Date(T0 - ASK_FRESH_MS - MIN).toISOString()));
+    x.move('t2');
+    x.tick(MIN + QUIET_MS);
+    await x.w.poll();
+    x.tick(QUIET_MS);
+    await x.w.poll();
+    expect(x.woken).toHaveLength(0);
+  });
+
+  it('answers an ask past the review rounds and the day’s wakes', async () => {
+    const t = thread();
+    const x = watcher(t);
+    await x.w.poll();
+    const pr42 = () => x.state().repos['acme-web'].prs['42'];
+    pr42().commentRounds = MAX_COMMENT_ROUNDS;
+    pr42().woken = Array.from({ length: MAX_WAKES_PER_DAY }, () => T0);
+    t.comments.push(reply('2', '@Acme Bot Mario can you add this'));
+    x.move('t2');
+    x.tick(MIN + QUIET_MS);
+    await x.w.poll();
+    x.tick(QUIET_MS);
+    await x.w.poll();
+    expect(x.woken.map(([id]) => id)).toEqual(['mario']);
+  });
+
+  it('reads comments for asks on a pull request no one fixes comments on, once per change', async () => {
+    const t = thread();
+    let reads = 0;
+    const comments = t.host.comments;
+    t.host.comments = async (p) => (reads++, comments(p));
+    const x = watcher(t, { commentAuthors: [] });
+    await x.w.poll();
+    await x.w.poll();
+    expect(reads).toBe(1);
+    // Dana isn't someone Mario fixes comments for, but Luigi is the one asked here.
+    t.comments.push(reply('2', 'Luigi, can you add this?'));
+    x.move('t2');
+    x.tick(MIN + QUIET_MS);
+    await x.w.poll();
+    x.tick(QUIET_MS);
+    await x.w.poll();
+    expect(reads).toBe(2);
+    expect(x.woken.map(([id]) => id)).toEqual(['luigi']);
   });
 });

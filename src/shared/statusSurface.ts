@@ -23,10 +23,12 @@ export type StatusApproval =
   | { kind: 'codex'; callId: string; codexKind: 'exec' | 'patch' };
 
 export interface StatusSession {
-  /// A chat's conversation id, or a flow run's id.
+  /// A chat's conversation id, a flow run's id, or an org item's key.
   id: string;
-  /// A chat, or a flow run — one row per run, never one per step.
-  kind: 'chat' | 'run';
+  /// A chat, a flow run (one row per run, never one per step), or something
+  /// on an overgo org server waiting on you. Org items only ever open: they
+  /// touch shared repos and other people's work, so they are read first.
+  kind: 'chat' | 'run' | 'org';
   title: string;
   /// The project or workspace it lives in, or the flow's name.
   place: string;
@@ -38,6 +40,14 @@ export interface StatusSession {
   approval?: StatusApproval & { what: string };
   /// A flow run's place in its steps (1-based), for the step bar.
   steps?: { position: number; total: number };
+  /// Where an org item opens in the overgo tab.
+  org?: { serverId: string; workerId: string; runId?: string };
+  /// More on what is asked, for the alert: an approval's reason and reach.
+  detail?: string;
+  /// An org step waiting for approval: the pill offers Approve / Refuse for
+  /// this one step, named by its id and when it began waiting, so the answer
+  /// can't land on a later step. The server still decides whether you may.
+  orgApproval?: { stepId: string; since: number };
 }
 
 export interface StatusSummary {
@@ -54,6 +64,9 @@ export interface StatusSummary {
 export type StatusAction =
   | { type: 'open'; conversationId: string }
   | { type: 'openRun'; runId: string }
+  | { type: 'openOrg'; serverId: string; workerId: string; runId?: string }
+  /// Approve or refuse one org step: the one that was shown, no other.
+  | { type: 'orgDecide'; serverId: string; runId: string; stepId: string; since: number; approve: boolean }
   | { type: 'answer'; conversationId: string; approval: StatusApproval; allow: boolean }
   | { type: 'showApp' };
 
@@ -200,9 +213,18 @@ export function answerFor(s: StatusSession, allow: boolean): StatusAction | null
   return { type: 'answer', conversationId: s.id, approval, allow };
 }
 
+/// Approve or refuse an org step from the pill or the menu, when it is one.
+/// Never bound to a key: a step on a shared server is decided looking at it.
+export function orgDecision(s: StatusSession, approve: boolean): StatusAction | null {
+  if (s.kind !== 'org' || !s.orgApproval || !s.org?.runId) return null;
+  return { type: 'orgDecide', serverId: s.org.serverId, runId: s.org.runId, ...s.orgApproval, approve };
+}
+
 /// What a row opens.
-export function openAction(session: Pick<StatusSession, 'id' | 'kind'>): StatusAction {
-  return session.kind === 'run' ? { type: 'openRun', runId: session.id } : { type: 'open', conversationId: session.id };
+export function openAction(session: Pick<StatusSession, 'id' | 'kind' | 'org'>): StatusAction {
+  if (session.kind === 'org' && session.org) return { type: 'openOrg', ...session.org };
+  if (session.kind === 'run') return { type: 'openRun', runId: session.id };
+  return { type: 'open', conversationId: session.id };
 }
 
 /// The pill's one-line headline (tooltips, the tray).

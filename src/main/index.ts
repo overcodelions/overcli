@@ -1107,7 +1107,7 @@ export function registerIpc(): void {
     Store.saveSettings(Array.isArray(mine.orgServers) ? { ...settings, orgServers: mine.orgServers, orgDefaultServerId: mine.orgDefaultServerId, orgServerUrl: mine.orgServerUrl } : settings);
     refreshUpdateChannel();
     applyUiScale();
-    // The Slack switch rides the sheet's Save like every other setting, so
+    // The Slack switch rides the sheet's auto-save like every other setting, so
     // the bridge follows it here rather than through a call of its own that
     // the sheet's next Save would overwrite.
     const isSlack = slackEnabled();
@@ -5137,7 +5137,9 @@ function statusLimit(): StatusSummary['limit'] | null {
 /// brings the main window forward; an answer is given without stealing focus.
 /// Either way the main window does the work, with the chat's own code.
 function runStatusAction(action: StatusAction): void {
-  if (action.type !== 'answer') showMainWindow();
+  // Answers and org decisions happen without taking focus; anything that
+  // opens something brings the window forward.
+  if (action.type !== 'answer' && action.type !== 'orgDecide') showMainWindow();
   if (action.type === 'showApp') return;
   if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isLoading()) return;
   mainWindow.webContents.send('main:event', { type: 'statusAction', action });
