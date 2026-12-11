@@ -13,7 +13,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 
-import { WORKER_SPEND_ROWS, WORKER_SPEND_ROWS_MAX, type OrgService } from '../main/org/orgService';
+import { ASK_MAX, WORKER_SPEND_ROWS, WORKER_SPEND_ROWS_MAX, type OrgService } from '../main/org/orgService';
 import type { AccessService } from '../main/org/accessService';
 import { parseAudience, type Audience, type OrgCaller } from '../shared/org/policy';
 import { SERVER_TOOL } from '../shared/org/roleTools';
@@ -890,7 +890,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         'If other workers share the flow (worker_flows\' sharedWith), say before saving that it will become this worker\'s own copy. ' +
         'It never changes which model a step uses: what it asked for and kept is in notChanged; say so. ' +
         'To have it post results to Slack, just say so ("post the top 10 to channel C…"): it adds a step that uses the server\'s notify call.',
-      inputSchema: { worker: z.string(), flowId: z.string(), ask: z.string().min(1).max(2000), draftId: z.string().optional(), yaml: z.string().optional().describe('Only for a flow you wrote by hand; a draft goes by draftId.') },
+      inputSchema: { worker: z.string(), flowId: z.string(), ask: z.string().min(1).max(ASK_MAX), draftId: z.string().optional(), yaml: z.string().optional().describe('Only for a flow you wrote by hand; a draft goes by draftId.') },
     },
     async ({ worker, flowId, ask, draftId, yaml }) => {
       const src = draftYaml(worker, flowId, draftId, yaml);

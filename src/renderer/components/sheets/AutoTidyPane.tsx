@@ -20,9 +20,9 @@ import {
   describeRules,
 } from '@shared/cleanupRules';
 
-/// Edits the Settings sheet's draft like every other pane — nothing is saved
-/// until the sheet's Save. Saving per click here used to reset that draft,
-/// throwing away unsaved edits made in the other panes.
+/// Edits the Settings sheet's draft like every other pane, which the sheet
+/// saves for it. Saving per click here used to reset that draft, throwing
+/// away edits made in the other panes that had not been written yet.
 export function AutoTidyPane({
   local,
   patch,

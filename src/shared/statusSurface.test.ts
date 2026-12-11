@@ -12,6 +12,7 @@ import {
   isMuted,
   menuBarTitle,
   openAction,
+  orgDecision,
   pillHomeFromRect,
   pillHomeRect,
   pillSizedRect,
@@ -117,7 +118,17 @@ describe('answering', () => {
 
   it('answers only the request that can be answered in place', () => {
     const plan = session({ id: 'p', state: 'needsYou', line: 'Plan ready for review' });
-    expect(topApproval(summary([plan, ask]))?.id).toBe('a');
+    const org = session({ id: 'o', kind: 'org', state: 'needsYou', line: 'needs approval: push' });
+    expect(topApproval(summary([org, plan, ask]))?.id).toBe('a');
+    expect(answerFor(org, true)).toBeNull();
+    expect(orgDecision(org, true)).toBeNull();
+    const step = session({
+      id: 'q', kind: 'org', state: 'needsYou', line: 'needs approval: push', orgApproval: { stepId: 'push', since: 5 },
+      org: { serverId: 's', workerId: 'w', runId: 'r' },
+    });
+    expect(orgDecision(step, false)).toEqual({ type: 'orgDecide', serverId: 's', runId: 'r', stepId: 'push', since: 5, approve: false });
+    // The keys answer chats only, never a step on a shared server.
+    expect(topApproval(summary([step]))).toBeNull();
     expect(topApproval(summary([plan]))).toBeNull();
     expect(answerFor(ask, true)).toEqual({
       type: 'answer',
@@ -137,6 +148,12 @@ describe('answering', () => {
   it('opens a chat or a run', () => {
     expect(openAction({ id: 'c', kind: 'chat' })).toEqual({ type: 'open', conversationId: 'c' });
     expect(openAction({ id: 'r', kind: 'run' })).toEqual({ type: 'openRun', runId: 'r' });
+    expect(openAction({ id: 'k', kind: 'org', org: { serverId: 's', workerId: 'w', runId: 'r1' } })).toEqual({
+      type: 'openOrg',
+      serverId: 's',
+      workerId: 'w',
+      runId: 'r1',
+    });
   });
 });
 

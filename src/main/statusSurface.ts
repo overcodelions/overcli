@@ -39,6 +39,7 @@ import {
   isMuted,
   menuBarTitle,
   openAction,
+  orgDecision,
   pillAnchors,
   pillHomeFromRect,
   pillHomeRect,
@@ -431,6 +432,17 @@ export class StatusSurface {
             { label: 'Deny', click: act(deny) },
             { type: 'separator' },
             { label: 'Open conversation', click: open },
+          ],
+        });
+      } else if (orgDecision(s, true)) {
+        items.push({
+          label,
+          submenu: [
+            ...(s.detail ? [{ label: s.detail, enabled: false }] : []),
+            { label: 'Approve this step', click: act(orgDecision(s, true)!) },
+            { label: 'Refuse', click: act(orgDecision(s, false)!) },
+            { type: 'separator' },
+            { label: 'Review in overcli', click: open },
           ],
         });
       } else {

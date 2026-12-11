@@ -765,7 +765,7 @@ const LOOK_BACK_BY_HAND_MS = 30 * 86_400_000;
 const TEST_WAIT_MS = 3 * 3_600_000;
 
 /// A change asked of a job or a flow: long enough for a review's five together.
-const ASK_MAX = 12_000;
+export const ASK_MAX = 12_000;
 
 /// One side of a test run's comparison.
 /// What a run page says of a run the runtime has let go of.
@@ -2428,9 +2428,17 @@ export class OrgService {
 
   /// Approve or reject the step a run waits on. `forRun`: approve the later
   /// steps that need only the same outside tools too (`WaitingItem.coversLater`).
-  decideRun(caller: OrgCaller, runId: UUID, approve: boolean, forRun = false, always = false): Result {
+  /// `shown`: the step the decider was looking at. If the run waits on another
+  /// by now, nothing is decided.
+  decideRun(caller: OrgCaller, runId: UUID, approve: boolean, forRun = false, always = false, shown?: { stepId: string; since?: number }): Result {
     const found = this.pausedFor(caller, runId, 'approval');
     if (!found.ok) return found;
+    if (shown) {
+      const now = this.listWaiting(caller).find((w) => w.runId === runId && w.kind === 'approval');
+      if (!now || now.stepId !== shown.stepId || (shown.since !== undefined && now.since !== shown.since)) {
+        return { ok: false, error: 'It has moved on to another step since you looked. Refresh to see what it’s asking now.' };
+      }
+    }
     // "Always": from now on this step of this flow runs without asking.
     if (approve && always) {
       const saved = this.alwaysAllowStep(caller, runId);

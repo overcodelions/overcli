@@ -21,6 +21,16 @@ import { runNeedsYou } from './attentionInbox';
 import { findConvLocation, type LookupSource } from './conversationLookup';
 import { pauseReasonLabel, runStepPosition } from './components/workers/deskRunRail';
 import type { RunnerState } from './runnersStore';
+import type { OrgDesktopTask, OrgProposal, OrgWaiting } from './components/workers/org/orgTabStore';
+
+/// What overgo has waiting on you, per org server (the org tab store's
+/// lists — the same ones the title bar's overgo count reads).
+export interface OrgSources {
+  servers: readonly { id: string; me?: { org: string } }[];
+  waiting: Readonly<Record<string, OrgWaiting[]>>;
+  proposals: Readonly<Record<string, OrgProposal[]>>;
+  desktop: Readonly<Record<string, OrgDesktopTask[]>>;
+}
 
 /// A failed turn stays on the pill until you open it, or this long.
 export const FAILED_VISIBLE_MS = 60 * 60 * 1000;
@@ -48,6 +58,8 @@ export interface StatusFeedInput extends LookupSource {
   /// When you last touched a run (see runTouched.ts) — keeps a paused run you
   /// are still working with counted as needing you.
   touchedAt?: (run: FlowRun) => number;
+  /// overgo's lists. Absent: no org rows.
+  org?: OrgSources;
   now: number;
 }
 
@@ -154,6 +166,10 @@ export function buildStatusSummary(input: StatusFeedInput): StatusSummary {
     summary.counts[session.state] += 1;
     all.push(session);
   }
+  for (const session of orgSessions(input.org)) {
+    summary.counts[session.state] += 1;
+    all.push(session);
+  }
   const spent = spentSince(input.runners, startOfDay(input.now));
   if (spent > 0) summary.spentTodayUSD = Math.round(spent * 100) / 100;
   all.sort(
@@ -162,6 +178,84 @@ export function buildStatusSummary(input: StatusFeedInput): StatusSummary {
   );
   summary.sessions = all.slice(0, MAX_STATUS_SESSIONS);
   return summary;
+}
+
+/// What overgo has waiting on you, one needs-you row each: a worker's
+/// question or approval, a batch it proposes, a task for this desktop. Only
+/// what waits on you — the org's other work is other people's, and would
+/// bury your own. Titled by the worker, so the row reads "Ada · asks: …".
+export function orgSessions(org: OrgSources | undefined): StatusSession[] {
+  if (!org) return [];
+  const out: StatusSession[] = [];
+  for (const s of org.servers) {
+    const place = s.me?.org?.trim() || 'overgo';
+    for (const w of org.waiting[s.id] ?? []) {
+      // The server's titles often lead with the worker's name, which the row
+      // already shows: "Gage · needs approval: Gage: Test run…".
+      const text = withoutName(w.question || w.title, w.workerName);
+      const detail = [w.why?.trim(), w.reaches?.length ? `Reaches ${w.reaches.join(', ')}` : '']
+        .filter(Boolean)
+        .join(' · ');
+      out.push({
+        id: `q:${s.id}:${w.runId}:${w.stepId}`,
+        kind: 'org',
+        title: w.workerName,
+        place,
+        state: 'needsYou',
+        line: w.kind === 'approval' ? `needs approval: ${text}` : `asks: ${text}`,
+        since: w.since,
+        org: { serverId: s.id, workerId: w.workerId, runId: w.runId },
+        ...(detail ? { detail } : {}),
+        ...(w.kind === 'approval' ? { orgApproval: { stepId: w.stepId, since: w.since } } : {}),
+      });
+    }
+    for (const p of org.proposals[s.id] ?? []) {
+      const n = p.items.length;
+      out.push({
+        id: `p:${s.id}:${p.batchId}`,
+        kind: 'org',
+        title: p.workerName,
+        place,
+        state: 'needsYou',
+        line: `proposes ${n} thing${n === 1 ? '' : 's'} to do`,
+        since: p.at,
+        org: { serverId: s.id, workerId: p.workerId },
+      });
+    }
+    for (const d of org.desktop[s.id] ?? []) {
+      out.push({
+        id: `d:${s.id}:${d.id}`,
+        kind: 'org',
+        title: d.workerName,
+        place,
+        state: 'needsYou',
+        line: `for your desktop: ${withoutName(d.task, d.workerName)}`,
+        since: d.at,
+        org: { serverId: s.id, workerId: d.workerId },
+      });
+    }
+  }
+  return out;
+}
+
+/// Whether the very step an approval was shown for is still the one waiting.
+/// A run can stop at one approval after another, so its id is not enough.
+export function isOrgStepWaiting(
+  waiting: readonly Pick<OrgWaiting, 'runId' | 'kind' | 'stepId' | 'since'>[],
+  step: { runId: string; stepId: string; since: number },
+): boolean {
+  return waiting.some(
+    (w) => w.kind === 'approval' && w.runId === step.runId && w.stepId === step.stepId && w.since === step.since,
+  );
+}
+
+/// Drop a leading "Name:" or "Name -" the row already shows.
+export function withoutName(text: string, name: string): string {
+  const t = text.trim();
+  const n = name.trim();
+  if (!n || t.length <= n.length || t.slice(0, n.length).toLowerCase() !== n.toLowerCase()) return t;
+  const rest = t.slice(n.length).replace(/^\s*[:\-–—]\s*/, '');
+  return rest.length < t.length - n.length ? rest : t;
 }
 
 export function startOfDay(now: number): number {

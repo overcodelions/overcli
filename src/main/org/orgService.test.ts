@@ -678,6 +678,16 @@ describe('OrgService runs', () => {
     expect(svc.decideRun(pat, 'run-1', true).ok).toBe(true);
     expect(calls).toEqual(['resume:run-1']);
   });
+
+  it('decides only the step that was shown, when told which', () => {
+    const { svc, calls } = harness({ roster, runs: [paused('riskyStep')] });
+    const [{ stepId, since }] = svc.listWaiting(pat);
+    expect(svc.decideRun(pat, 'run-1', true, false, false, { stepId: 'an-earlier-step', since }).ok).toBe(false);
+    expect(svc.decideRun(pat, 'run-1', false, false, false, { stepId, since: since - 1 }).ok).toBe(false);
+    expect(calls).toEqual([]);
+    expect(svc.decideRun(pat, 'run-1', true, false, false, { stepId, since }).ok).toBe(true);
+    expect(calls).toEqual(['resume:run-1']);
+  });
 });
 
 describe('OrgService manage', () => {

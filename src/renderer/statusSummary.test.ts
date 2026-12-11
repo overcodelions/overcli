@@ -5,6 +5,9 @@ import {
   FAILED_VISIBLE_MS,
   MAX_STATUS_SESSIONS,
   RUN_ENDED_VISIBLE_MS,
+  isOrgStepWaiting,
+  orgSessions,
+  withoutName,
   spentSince,
   startOfDay,
   buildStatusSummary,
@@ -272,5 +275,89 @@ describe('spend today', () => {
 
   it('says nothing when nothing was spent', () => {
     expect(buildStatusSummary(input({ a: runner() })).spentTodayUSD).toBeUndefined();
+  });
+});
+
+describe('overgo items', () => {
+  const org = {
+    servers: [{ id: 's1', me: { org: 'Acme' } }, { id: 's2' }],
+    waiting: {
+      s1: [
+        { runId: 'r1', workerId: 'w1', workerName: 'Ada', kind: 'approval', title: 'Push release branch', stepId: 'st', since: 50 },
+        { runId: 'r2', workerId: 'w2', workerName: 'Bo', kind: 'question', title: 'Q', question: 'Which repo?', stepId: 'st', since: 60 },
+      ],
+    },
+    proposals: { s2: [{ batchId: 'b', workerId: 'w3', workerName: 'Cy', at: 70, task: 'shift', items: [{ candidateId: 'c', title: 't' }] }] },
+    desktop: { s1: [{ id: 'd1', workerId: 'w1', workerName: 'Ada', task: 'Check the staging page', kind: 'browser', at: 40, status: 'waiting' }] },
+  } as unknown as Parameters<typeof orgSessions>[0];
+
+  it('makes one needs-you row per item, titled by the worker, that only opens', () => {
+    const rows = orgSessions(org);
+    expect(rows.map((r) => r.line)).toEqual([
+      'needs approval: Push release branch',
+      'asks: Which repo?',
+      'for your desktop: Check the staging page',
+      'proposes 1 thing to do',
+    ]);
+    expect(rows.every((r) => r.kind === 'org' && r.state === 'needsYou' && !r.approval)).toBe(true);
+    expect(rows[0]).toMatchObject({
+      title: 'Ada',
+      place: 'Acme',
+      orgApproval: { stepId: 'st', since: 50 },
+      org: { serverId: 's1', workerId: 'w1', runId: 'r1' },
+    });
+    // A question is answered in overgo, not approved from the pill.
+    expect(rows[1].orgApproval).toBeUndefined();
+    expect(rows[3].place).toBe('overgo');
+  });
+
+  it('counts them with everything else that needs you', () => {
+    const s = buildStatusSummary({ ...input({ c: runner({ isRunning: true }) }), org });
+    expect(s.counts.needsYou).toBe(4);
+    expect(s.counts.working).toBe(1);
+    expect(s.sessions[0].kind).toBe('org');
+  });
+
+  it('adds nothing without an org', () => {
+    expect(orgSessions(undefined)).toEqual([]);
+  });
+});
+
+describe('isOrgStepWaiting', () => {
+  const step = { runId: 'r', stepId: 'push', since: 50 };
+  it('holds only for the step that was shown', () => {
+    expect(isOrgStepWaiting([{ ...step, kind: 'approval' }], step)).toBe(true);
+    expect(isOrgStepWaiting([{ ...step, kind: 'approval', stepId: 'deploy' }], step)).toBe(false);
+    // The same step, come round again.
+    expect(isOrgStepWaiting([{ ...step, kind: 'approval', since: 90 }], step)).toBe(false);
+    expect(isOrgStepWaiting([{ ...step, kind: 'question' }], step)).toBe(false);
+    expect(isOrgStepWaiting([], step)).toBe(false);
+  });
+});
+
+describe('withoutName', () => {
+  it('drops a leading worker name the row already shows', () => {
+    expect(withoutName('Gage: Test run on #12', 'Gage')).toBe('Test run on #12');
+    expect(withoutName('gage - push it', 'Gage')).toBe('push it');
+    expect(withoutName('Gagetown rollout', 'Gage')).toBe('Gagetown rollout');
+    expect(withoutName('Push it', 'Gage')).toBe('Push it');
+  });
+
+  it('carries an approval’s reason and reach into its row', () => {
+    const rows = orgSessions({
+      servers: [{ id: 's' }],
+      waiting: {
+        s: [
+          {
+            runId: 'r', workerId: 'w', workerName: 'Gage', kind: 'approval', title: 'Gage: Test run on #12',
+            stepId: 'x', since: 1, why: 'Pushes to a shared branch', reaches: ['github.com'],
+          },
+        ],
+      },
+      proposals: {},
+      desktop: {},
+    } as unknown as Parameters<typeof orgSessions>[0]);
+    expect(rows[0].line).toBe('needs approval: Test run on #12');
+    expect(rows[0].detail).toBe('Pushes to a shared branch · Reaches github.com');
   });
 });

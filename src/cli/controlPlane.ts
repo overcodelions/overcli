@@ -1797,7 +1797,7 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
     { method: 'GET', path: /^\/api\/waiting$/, handle: (c) => org.listWaiting(c) },
     { method: 'GET', path: /^\/api\/hires$/, handle: (c) => org.listHires(c) },
     { method: 'POST', path: /^\/api\/answer$/, handle: (c, b) => org.answer(c, str(b.runId), str(b.answer)) },
-    { method: 'POST', path: /^\/api\/approval$/, handle: (c, b) => org.decideRun(c, str(b.runId), b.approve === true, b.forRun === true, b.always === true) },
+    { method: 'POST', path: /^\/api\/approval$/, handle: (c, b) => org.decideRun(c, str(b.runId), b.approve === true, b.forRun === true, b.always === true, str(b.stepId) ? { stepId: str(b.stepId), ...(typeof b.since === 'number' ? { since: b.since } : {}) } : undefined) },
     {
       // Returns at once: the console follows the question by id, so leaving
       // the page loses nothing.

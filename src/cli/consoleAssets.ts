@@ -14879,10 +14879,14 @@ export const CONSOLE_JS = String.raw`
     var names = {};
     people.forEach(function (p) { if (p.slackUserId) names[p.slackUserId] = p.name; });
     var chips = h('div', { class: 'picked' });
+    // Tell the section something changed. Its click listener can't see it:
+    // the button clicked (a picker option, a chip's x) is gone from the page
+    // by the time the click bubbles up, so Save would stay off.
+    var touched = function () { chips.dispatchEvent(new Event('change', { bubbles: true })); };
     var draw = function () {
       fill(chips, ids.length ? ids.map(function (id) {
         return h('span', { class: 'chip small' }, avatar(id, names[id] || id, 's'), h('span', { text: names[id] || id }),
-          h('button', { type: 'button', 'aria-label': 'Remove ' + (names[id] || id), onclick: function () { ids = ids.filter(function (x) { return x !== id; }); draw(); } }, icon('x', 12)));
+          h('button', { type: 'button', 'aria-label': 'Remove ' + (names[id] || id), onclick: function () { ids = ids.filter(function (x) { return x !== id; }); draw(); touched(); } }, icon('x', 12)));
       }) : [h('span', { class: 'faint', style: 'font-size:13px', text: 'Nobody yet.' })]);
     };
     // Names for IDs the people list doesn't have yet.
@@ -14892,7 +14896,7 @@ export const CONSOLE_JS = String.raw`
       var id = x.slackUserId || (/^[UW][A-Z0-9]{6,}$/.test((x.name || '').trim()) ? x.name.trim() : null);
       if (!id || ids.indexOf(id) >= 0) return;
       if (x.slackUserId) names[id] = x.name;
-      ids.push(id); draw();
+      ids.push(id); draw(); touched();
     });
     return {
       node: h('div', { class: 'stack', style: 'gap:8px', role: 'group', 'aria-label': label }, chips, h('div', { style: 'max-width:420px' }, add)),
@@ -15090,7 +15094,7 @@ export const CONSOLE_JS = String.raw`
         var n = h('input', { type: 'text', value: tname || '', placeholder: 'Product', 'aria-label': 'Team name' });
         var pick = peoplePicker(people, members || [], 'Team members');
         var row = h('div', { class: 'panel stack' }, h('div', { class: 'spread' }, h('label', { class: 'field', style: 'flex:1' }, 'Team', n),
-          h('button', { class: 'btn quiet small', text: 'Remove', onclick: function () { row.remove(); } })), pick.node);
+          h('button', { class: 'btn quiet small', text: 'Remove', onclick: function () { row.remove(); teamRows.dispatchEvent(new Event('change', { bubbles: true })); } })), pick.node);
         row._read = function () { return { name: n.value.trim(), members: pick.value() }; };
         teamRows.appendChild(row);
       };

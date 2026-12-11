@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StatusPrefsPatch, StatusSurfacePrefs } from '@shared/statusSurface';
 import { useStore } from '../../store';
 import { useFlowsStore } from '../../flowsStore';
@@ -59,9 +59,15 @@ const FLOW_MODEL_TIERS: { tier: ModelSpeed; label: string; help: string }[] = [
 ];
 
 /// Redesigned to match the Mac app's sectioned layout — a narrow nav rail
-/// on the left, a scrollable content pane on the right, and a single
-/// bottom bar that commits everything. Matches macOS System Settings
-/// in feel so it reads as a familiar shape rather than an ad-hoc form.
+/// on the left, a scrollable content pane on the right. Matches macOS System
+/// Settings in feel, including that there is no Save: every change is written
+/// a moment after it is made, and closing the sheet writes whatever is still
+/// pending. A sheet where most switches wait for Save but some (the status
+/// surfaces, credentials) apply at once made you guess which kind each was.
+///
+/// Edits still collect in `local` and are written as one debounced save, so
+/// typing into a field is one write after the pause rather than one per
+/// keystroke — the write can re-probe every CLI when a backend path changes.
 export function SettingsSheet({ initialSection }: { initialSection?: string } = {}) {
   const settings = useStore((s) => s.settings);
   const save = useStore((s) => s.saveSettings);
@@ -71,15 +77,41 @@ export function SettingsSheet({ initialSection }: { initialSection?: string } = 
   const [section, setSection] = useState<Section>(
     SECTIONS.includes(initialSection as Section) ? (initialSection as Section) : 'general',
   );
-  useEffect(() => setLocal(settings), [settings]);
+  const [saving, setSaving] = useState(false);
+  // The draft that has not been written yet, if any. A ref so the unmount
+  // flush sees the latest edit, not the one captured when the effect ran.
+  const pending = useRef<AppSettings | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const patch = (delta: Partial<AppSettings>) => setLocal((p) => ({ ...p, ...delta }));
-  // Only recompute when local edits or the saved settings actually change,
-  // not on unrelated re-renders (e.g. backendHealth updates from a probe).
-  const dirty = useMemo(
-    () => JSON.stringify(local) !== JSON.stringify(settings),
-    [local, settings],
-  );
+  const flush = () => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    const next = pending.current;
+    pending.current = null;
+    if (!next) return;
+    setSaving(true);
+    void save(next).finally(() => setSaving(false));
+  };
+
+  // Follow outside changes to the saved settings, unless an edit here is
+  // still waiting to be written — taking them then would throw that edit
+  // away. Our own saves land here too, as the very object we sent.
+  useEffect(() => {
+    if (!pending.current) setLocal(settings);
+  }, [settings]);
+
+  // Write whatever is pending when the sheet closes (Close, Escape, a click
+  // outside), so nothing typed in the last half second is lost.
+  useEffect(() => () => flush(), []);
+
+  const patch = (delta: Partial<AppSettings>) =>
+    setLocal((p) => {
+      const next = { ...p, ...delta };
+      pending.current = next;
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(flush, 500);
+      return next;
+    });
 
   return (
     <div className="flex flex-col w-full h-[min(780px,88vh)]">
@@ -125,23 +157,13 @@ export function SettingsSheet({ initialSection }: { initialSection?: string } = 
       </div>
       <div className="px-5 py-3 border-t border-card flex items-center justify-between">
         <div className="text-[11px] text-ink-faint">
-          {dirty ? 'Unsaved changes' : 'Saved'}
+          {saving ? 'Saving…' : 'Changes save automatically'}
         </div>
-        <div className="flex gap-2">
-          <SheetActionButton
-            label="Close"
-            onClick={() => useStore.getState().openSheet(null)}
-          />
-          <SheetActionButton
-            label="Save"
-            primary
-            disabled={!dirty}
-            onClick={() => {
-              void save(local);
-              useStore.getState().openSheet(null);
-            }}
-          />
-        </div>
+        <SheetActionButton
+          label="Done"
+          primary
+          onClick={() => useStore.getState().openSheet(null)}
+        />
       </div>
     </div>
   );
@@ -167,7 +189,8 @@ function NavItem({ label, active, onClick }: { label: string; active: boolean; o
 
 
 /// The menu-bar item and the floating pill. Main owns these switches (they
-/// are not part of `settings`), so they apply at once, outside the sheet's Save.
+/// are not part of `settings`), so they write through their own channel
+/// rather than the sheet's debounced settings save.
 function StatusSurfaceGroup() {
   const [prefs, setPrefs] = useState<StatusSurfacePrefs | null>(null);
   useEffect(() => {
@@ -176,7 +199,7 @@ function StatusSurfaceGroup() {
   const set = (patch: StatusPrefsPatch) =>
     void window.overcli.invoke('statusSurface:setPrefs', patch).then(setPrefs);
   return (
-    <Group title="On other screens" description="See what your conversations are doing without the overcli window. These apply right away.">
+    <Group title="On other screens" description="See what your conversations are doing without the overcli window.">
       <Toggle
         label="Show in the menu bar"
         help="A dot in the menu bar: filled when a conversation needs you, with a count. Its menu lists what is running and waiting, and can allow or deny a request."
@@ -264,8 +287,8 @@ function Toggle({
 /// It is here because it is the only personal record the app keeps, and a
 /// pile of facts about you that can only be edited by finding a JSON file in
 /// userData is not a thing to ship. Nothing to configure means nothing to
-/// save: it writes through immediately rather than joining the sheet's dirty
-/// state.
+/// save: it writes through immediately rather than joining the sheet's
+/// settings draft.
 function RememberedFacts() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   useEffect(() => {
@@ -764,11 +787,11 @@ function describeAgo(at: number): string {
 /// a pure render of `local`.
 ///
 /// The test posts the values currently TYPED, not the saved ones — testing a
-/// value you have to Save first is a button that lies on its first use. That
-/// applies doubly to the token, which the Save button never writes at all.
+/// value that has to be written first is a button that lies on its first use.
+/// That applies doubly to the token, which the settings save never writes.
 ///
 /// WHY THE TOKEN IS NOT PART OF `local`. Every other field here funnels into
-/// `patch()`, which the sheet's Save button commits to `AppSettings` and hence
+/// `patch()`, which the sheet's auto-save commits to `AppSettings` and hence
 /// to `overcli.json` in the clear. A credential does not belong in that file,
 /// so the token takes its own path: `notify:setWebhookToken` on blur, straight
 /// into the keychain. The consequence is that it never comes BACK either — the
@@ -776,7 +799,7 @@ function describeAgo(at: number): string {
 /// placeholder and an explicit Clear button rather than a prefilled value.
 /// The Slack bridge. Tokens save on blur through their own channel, like the
 /// webhook token — they are credentials and never enter `AppSettings`. The
-/// on/off switch is an ordinary setting and applies on Save.
+/// on/off switch is an ordinary setting and rides the sheet's auto-save.
 function SlackField({
   local,
   patch,
