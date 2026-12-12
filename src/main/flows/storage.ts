@@ -109,6 +109,20 @@ export function loadAllFlows(args: { projectPaths?: string[] } = {}): Flow[] {
   return Array.from(byId.values()).sort((a, b) => a.id.localeCompare(b.id));
 }
 
+/// loadAllFlows, kept for a moment. A team page asks for each member's flow,
+/// and each ask used to re-read every flow file in every project. Saving or
+/// deleting a flow forgets it at once; an edit made outside the app shows
+/// within RECENT_FLOWS_MS. Read only: callers share the array.
+const RECENT_FLOWS_MS = 2000;
+let recentFlows: { key: string; at: number; flows: Flow[] } | null = null;
+export function loadAllFlowsRecent(args: { projectPaths?: string[] } = {}, now = Date.now()): Flow[] {
+  const key = (args.projectPaths ?? []).join('\0');
+  if (!recentFlows || recentFlows.key !== key || now - recentFlows.at > RECENT_FLOWS_MS || now < recentFlows.at) {
+    recentFlows = { key, at: now, flows: loadAllFlows(args) };
+  }
+  return recentFlows.flows;
+}
+
 /// Save a flow (validates first). Returns the resolved file path or an
 /// error object the renderer can surface inline.
 ///
@@ -124,6 +138,7 @@ export function saveFlow(args: {
   target: Flow['source'];
   projectPath?: string;
 }): { ok: true; filePath: string; risks: FlowRiskFinding[] } | { ok: false; error: string } {
+  recentFlows = null;
   const v = validateFlow(args.flow);
   if (!v.ok) {
     return {
@@ -178,6 +193,7 @@ export function deleteFlow(args: {
   source: Flow['source'];
   projectPath?: string;
 }): { ok: true } | { ok: false; error: string } {
+  recentFlows = null;
   if (args.source === 'project' && !args.projectPath) {
     return { ok: false, error: 'Cannot delete project flow without a project path.' };
   }
