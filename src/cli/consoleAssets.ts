@@ -6296,7 +6296,8 @@ export const CONSOLE_JS = String.raw`
 
   /// One run inside a thread: where it is, or what it found.
   function threadRun(r, t, w, ctx) {
-    var head = h('div', { class: 't-top' }, h('b', { text: r.title }),
+    // Named, so its row in the list can scroll to it.
+    var head = h('div', { class: 't-top', id: 'wl-run-' + r.runId }, h('b', { text: r.title }),
       h('span', { class: 'faint', text: (r.endedAt ? 'took ' + secs(r.endedAt - r.startedAt) : r.state === 'working' ? secs(Date.now() - r.startedAt) + ' in' : 'started ' + ago(r.startedAt)) + (r.costUSD ? ' · ' + money(r.costUSD) : '') }));
     // Opened on the right with its stages on the rail: the rail and "What
     // it's doing" say it all.
@@ -6677,6 +6678,14 @@ export const CONSOLE_JS = String.raw`
     if (m) return m[1] + '#' + m[2];
     m = /(?:^|[\s(])(?:[A-Za-z][\w.-]*\/)?([A-Za-z][\w.-]*)#(\d+)\b/.exec(s);
     return m ? m[1] + '#' + m[2] : '';
+  }
+  /// Whether a thread's runs are separate pieces of work (a scheduled check
+  /// that scored five tickets) rather than several on one ticket: then no one
+  /// run's title or ticket speaks for the thread.
+  function mixedRuns(runs) {
+    if (!runs || runs.length < 2) return false;
+    var first = keyIn(runs[0].title);
+    return !first || runs.some(function (r) { return keyIn(r.title) !== first; });
   }
   /// A title with its key taken off the front, since the key shows beside it.
   function keyless(title, key) {
@@ -7224,8 +7233,9 @@ export const CONSOLE_JS = String.raw`
         if (fenced) return (fenced[1] ? fenced[1] + ' · ' : '') + fenced[2].trim();
         var p = unFrom(stripPreface(t.prompt)); return p.length > 200 ? p.slice(0, 199).trim() + '…' : p;
       }
-      if (t.runs.length) return t.runs[0].title;
-      return t.source === 'runNow' ? 'Run now' : 'Scheduled check';
+      if (t.runs.length && !mixedRuns(t.runs)) return t.runs[0].title;
+      var kind = t.source === 'runNow' ? 'Run now' : 'Scheduled check';
+      return t.runs.length ? kind + ' · ' + plural(t.runs.length, 'run', 'runs') : kind;
     };
     /// The ticket a thread is about (ACME-7311, ENG-412, web#123), from what
     /// set it off, its link, its title, or what was asked; '' when it names none.
@@ -7233,7 +7243,7 @@ export const CONSOLE_JS = String.raw`
       var tp = t.prompt ? triggerParts(t.prompt) : null;
       if (tp && tp.key) return tp.key;
       var asked = !tp && (t.source === 'ask' || t.source === 'colleague' || t.source === 'followUp');
-      return keyIn(tp && tp.link) || keyIn(titleOf(t)) || (asked ? keyIn(stripPreface(t.prompt)) : '') || keyIn(t.runs.length ? t.runs[0].title : '');
+      return keyIn(tp && tp.link) || keyIn(titleOf(t)) || (asked ? keyIn(stripPreface(t.prompt)) : '') || keyIn(t.runs.length && !mixedRuns(t.runs) ? t.runs[0].title : '');
     };
     /// A key as a pill, one colour per project or repo.
     var keyPill = function (k, link) {
@@ -7541,20 +7551,46 @@ export const CONSOLE_JS = String.raw`
     };
     var matches = function (t) {
       var words = q.value.trim().toLowerCase();
-      return !words || (ticketKey(t) + ' ' + titleOf(t) + ' ' + t.headline + ' ' + (t.by || '') + ' ' + (t.team ? t.team.name : '')).toLowerCase().indexOf(words) >= 0;
+      return !words || (ticketKey(t) + ' ' + titleOf(t) + ' ' + t.headline + ' ' + (t.by || '') + ' ' + (t.team ? t.team.name : '') + ' ' + t.runs.map(function (r) { return r.title; }).join(' ')).toLowerCase().indexOf(words) >= 0;
     };
     var row = function (t) {
       var on = t.id === sel;
       var sr = t.stalled ? stalledRunOf(t) : null;
       var meta = sr ? 'Needs a look' : t.stage === 'running' || t.stage === 'deciding' ? secs(Date.now() - t.at) : t.stage === 'failed' || t.stage === 'stopped' ? (t.stage === 'failed' ? 'Failed' : 'Stopped') : t.stage === 'waiting' || t.stage === 'needsYou' ? 'Needs you' : t.costUSD ? money(t.costUSD) : '';
       // Why it stopped, where the list says what each thing came to.
-      var sub = whoFor(t) + ' · ' + (sr ? 'stopped at ' + sr.stalled.step + (sr.stalled.error ? ': ' + sr.stalled.error : '') : t.stage === 'running' ? 'running' : t.stage === 'deciding' ? 'deciding' : t.headline);
-      return h('button', { class: 'wl-row' + (on ? ' on' : '') + (t.stage === 'nothing' || t.stage === 'declined' ? ' quiet' : ''), role: 'option', 'aria-selected': on ? 'true' : 'false', onclick: function () { sel = t.id; state.wlSel[w.id] = sel; drawList(); drawDetail(true); } },
+      var sub = whoFor(t) + ' · ' + (sr ? 'stopped at ' + sr.stalled.step + (sr.stalled.error ? ': ' + sr.stalled.error : '') : t.stage === 'running' ? 'running' : t.stage === 'deciding' ? 'deciding' : t.stage === 'done' && mixedRuns(t.runs) ? runsSaid(t.runs) : t.headline);
+      return h('button', { class: 'wl-row' + (on ? ' on' : '') + (t.stage === 'nothing' || t.stage === 'declined' ? ' quiet' : ''), role: 'option', 'aria-selected': on ? 'true' : 'false', onclick: function () { sel = t.id; pickedRun = null; state.wlSel[w.id] = sel; drawList(); drawDetail(true); } },
         outcomeMark(t),
         (function () { var k = ticketKey(t); return h('span', { class: 'wl-title', title: titleOf(t) }, k ? keyPill(k) : null, keyless(titleOf(t), k)); })(),
         h('span', { class: 'wl-meta' + (sr || t.stage === 'waiting' || t.stage === 'needsYou' ? ' need' : t.stage === 'failed' || t.stage === 'stopped' ? ' bad' : ''), text: meta }),
         h('span', { class: 'wl-sub', text: sub }),
         h('span', { class: 'wl-meta', text: dayLabel(t.lastAt || t.at) === 'Today' ? clock(t.lastAt || t.at) : new Date(t.lastAt || t.at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }));
+    };
+    /// How a thread's separate runs came out, its headline being only one's.
+    var runsSaid = function (runs) {
+      var done = runs.filter(function (r) { return r.state === 'done'; }).length;
+      return done === runs.length ? 'all done' : done + ' of ' + runs.length + ' done';
+    };
+    /// The run picked in the list, of a thread with several.
+    var pickedRun = null;
+    var showRun = function (runId) {
+      var el = document.getElementById('wl-run-' + runId);
+      if (el) el.scrollIntoView({ block: 'start' });
+    };
+    /// One run of a thread with several, under it: named only by the thread's
+    /// first, the others couldn't be found in the list at all.
+    var RUN_STAGE = { working: 'running', question: 'needsYou', approval: 'needsYou', done: 'done', failed: 'failed' };
+    var RUN_SAYS = { running: 'Running', needsYou: 'Needs you', failed: 'Failed', stopped: 'Stopped' };
+    var runRow = function (t, r) {
+      var on = t.id === sel && pickedRun === r.runId;
+      var stage = RUN_STAGE[r.state] || 'stopped';
+      var k = keyIn(r.title), at = r.endedAt || r.startedAt;
+      return h('button', { class: 'wl-row wl-child' + (on ? ' on' : ''), role: 'option', 'aria-selected': on ? 'true' : 'false', onclick: function () { sel = t.id; pickedRun = r.runId; state.wlSel[w.id] = sel; drawList(); drawDetail(true); showRun(r.runId); } },
+        outcomeMark({ stage: stage, headline: r.summary || '', runs: [r] }),
+        h('span', { class: 'wl-title', title: r.title }, k ? keyPill(k) : null, keyless(r.title, k)),
+        h('span', { class: 'wl-meta' + (stage === 'needsYou' ? ' need' : stage === 'failed' || stage === 'stopped' ? ' bad' : ''), text: RUN_SAYS[stage] || (r.costUSD ? money(r.costUSD) : '') }),
+        h('span', { class: 'wl-sub', text: r.summary || (r.step ? r.step.name : '') }),
+        h('span', { class: 'wl-meta', text: dayLabel(at) === 'Today' ? clock(at) : new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) }));
     };
     var drawList = function () {
       if (!data) return;
@@ -7601,7 +7637,8 @@ export const CONSOLE_JS = String.raw`
         if (same && same[0] !== t) return;
         var day = dayLabel(t.lastAt || t.at);
         if (day !== lastDay) { nodes.push(h('div', { class: 'wl-day', text: day })); lastDay = day; }
-        if (!same) { nodes.push(row(t)); return; }
+        var addRuns = function (x) { if (x.runs.length > 1) x.runs.forEach(function (r) { nodes.push(runRow(x, r)); }); };
+        if (!same) { nodes.push(row(t)); addRuns(t); return; }
         // Open while one of them is the one picked; picking the entry opens it.
         var open = same.some(function (x) { return x.id === sel; });
         var first = row(t);
@@ -7609,7 +7646,8 @@ export const CONSOLE_JS = String.raw`
         first.children[2].prepend(h('span', { class: 'wl-runs', text: '+' + (same.length - 1) + ' more', title: plural(same.length - 1, 'more piece', 'more pieces') + ' of work on ' + k + '. Open this one to see ' + (same.length === 2 ? 'it' : 'them') + ' under it.' }));
         first.classList.add('wl-grouped');
         nodes.push(first);
-        if (open) same.slice(1).forEach(function (x) { var r = row(x); r.classList.add('wl-child'); r.title = 'More work on ' + k + ', ' + (x.source === 'followUp' ? 'started by the server after a push' : 'started separately') + '.'; nodes.push(r); });
+        addRuns(t);
+        if (open) same.slice(1).forEach(function (x) { var r = row(x); r.classList.add('wl-child'); r.title = 'More work on ' + k + ', ' + (x.source === 'followUp' ? 'started by the server after a push' : 'started separately') + '.'; nodes.push(r); addRuns(x); });
       });
       if (!nodes.length) nodes.push(h('p', { class: 'muted', style: 'padding:24px 16px;text-align:center', text: data.threads.length ? 'Nothing matches.' : 'Nothing yet. Ask ' + w.name + ' something, or press Run now.' }));
       if (data.nextBefore) nodes.push(more);
@@ -7824,11 +7862,12 @@ export const CONSOLE_JS = String.raw`
     }
     liveSubscribe(w.id, Object.assign(function (x) {
       data = withPendingTask(w.id, x);
+      var found = null;
       if (moreDone) { moreDone(); moreDone = null; }
       // Opened from a row on the Runs tab: the thread that run belongs to.
       if (state.wlFindRun && state.wlFindRun.worker === w.id) {
         var hit = thoughtFor(x.threads, state.wlFindRun);
-        if (hit) { sel = hit.id; state.wlSel[w.id] = sel; state.wlFindRun = null; }
+        if (hit) { found = state.wlFindRun.runId; sel = hit.id; pickedRun = found && hit.runs.length > 1 ? found : null; state.wlSel[w.id] = sel; state.wlFindRun = null; }
       }
       // Opened from "working now": the live thread, once it's in the list.
       if (state.wlLive === w.id) {
@@ -7837,6 +7876,7 @@ export const CONSOLE_JS = String.raw`
         state.wlLive = null;
       }
       drawList(); drawDetail(false);
+      if (found && pickedRun === found) showRun(found);
     }, { alive: function () { return list.isConnected; } }));
     // How a worker goes about things, once, for whoever is new to them: the
     // list only makes sense knowing asks become proposals become runs.
@@ -11282,7 +11322,7 @@ export const CONSOLE_JS = String.raw`
       var fit = TABS.filter(function (t) { return t[0] === tab; })[0][2];
       var rows = tasks.filter(fit).sort(function (a, b) { return b.updatedAt - a.updatedAt; });
       fill(body, rows.length ? rows.map(function (k) {
-        var b = k.waitingOnYou ? ['waiting', 'Needs you'] : isTeamQuestion(k) && k.status === 'done' ? ['ok', 'Answered'] : TASK_BADGE[k.status] || ['', k.status];
+        var b = k.waitingOnYou ? ['waiting', 'Needs you'] : isTeamQuestion(k) && k.status === 'done' ? ['ok', 'Answered'] : shortBadge(k) || TASK_BADGE[k.status] || ['', k.status];
         var open_ = function () { openTask(k.id); };
         var yours = !k.requestedBy || String(k.requestedBy).toLowerCase() === me;
         var out = String(k.packSummary || '').split('\n').map(function (l) { return l.replace(/^[#>*\-\s]+/, '').replace(/\*\*/g, '').trim(); }).filter(Boolean)[0];
@@ -11423,7 +11463,7 @@ export const CONSOLE_JS = String.raw`
       // Members from a team file that aren't here: hired from the worker file
       // it carries when the team is made (bringTeamMembers).
       var bring = fileBrings.map(function (b) { return { name: b.name, role: b.role || '' }; });
-      var checks = { askFirst: true, reviewBeforeChallenge: false, finalReview: true, approveRoomWork: true };
+      var checks = { askFirst: true, approvePlan: true, reviewBeforeChallenge: false, finalReview: true, approveRoomWork: true };
       var name = h('input', { type: 'text', placeholder: 'Product', 'aria-label': 'Team name', maxlength: '80' });
       var purpose = h('input', { type: 'text', placeholder: 'What the team produces, and for whom', 'aria-label': 'What the team does', maxlength: '500' });
       // From a process stage that needs a team: its name and job to start from.
@@ -11521,7 +11561,7 @@ export const CONSOLE_JS = String.raw`
         var names = order.map(function (id) { return byId(id).name; }).concat(bring.map(function (b) { return b.name; }));
         var steps = [];
         if (checks.askFirst) steps.push(['Asks what it needs to know', 'One round of questions, each with the default it will use.', true]);
-        steps.push(['You approve the plan', 'Who does what, and the assumptions it rests on.', true]);
+        steps.push(checks.approvePlan ? ['You approve the plan', 'Who does what, and the assumptions it rests on.', true] : ['It plans the work', 'And starts straight away, unless the plan hires someone.', false]);
         steps.push(['The members work', names.length ? names.join(', ') + ', each on their part.' : 'Pick members to see who.', false]);
         if (checks.reviewBeforeChallenge) steps.push(['You read the draft', 'Before it’s challenged.', true]);
         if (checks.finalReview) steps.push(['You review the result', 'Accept it, or send it back with notes.', true]);
@@ -11657,7 +11697,7 @@ export const CONSOLE_JS = String.raw`
       draw();
       setTimeout(function () { name.focus(); }, 0);
 
-      return [head('Make a team', 'Workers who take on a task together. A coordinator plans each task, you approve it, the members run it.', null, 'Teams'),
+      return [head('Make a team', 'Workers who take on a task together. A coordinator plans each task and the members run it.', null, 'Teams'),
         h('div', { class: 'ntwrap' },
           h('div', { class: 'ntmain' },
             section(1, 'What it’s for', null, [
@@ -11675,7 +11715,7 @@ export const CONSOLE_JS = String.raw`
             section(3, 'How it works with you', null, [
               h('div', { class: 'ntchecks' },
                 sw('askFirst', 'Ask what it needs to know first', 'Before planning, the coordinator asks anything it would otherwise guess, each question with a default.'),
-                h('div', { class: 'ntcheck' }, h('span', { class: 'stack', style: 'gap:2px;flex:1;min-width:0' }, h('b', { text: 'You approve the plan' }), h('span', { class: 'faint', text: 'Who does what, in what order, and the assumptions it rests on.' })), h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Always' })),
+                sw('approvePlan', 'Approve the plan', 'Who does what, in what order. Off: work starts as soon as it’s planned, unless the plan hires someone.'),
                 sw('reviewBeforeChallenge', 'Read the draft before it’s challenged', 'Steer the main piece before the others build on it.'),
                 sw('finalReview', 'Review the result', 'The finished pack waits for you to accept it or send it back.'),
                 sw('approveRoomWork', 'Approve follow-up work', 'Extra work the team suggests waits for your OK.')),
@@ -12065,10 +12105,15 @@ export const CONSOLE_JS = String.raw`
   function openTask(id) { go('teamtask', { taskId: id, taskStage: null }); }
 
   var TASK_BADGE = { queued: ['', 'Up next'], planning: ['working', 'Planning'], running: ['working', 'Running'], done: ['ok', 'Done'], failed: ['bad', 'Failed'], cancelled: ['', 'Cancelled'], waiting: ['waiting', 'Waiting'], questions: ['waiting', 'Has questions'], proposed: ['waiting', 'Plan to approve'], review: ['waiting', 'In review'] };
+  // Finished, but not what was asked for: says so instead of "Done".
+  function shortBadge(task) {
+    if (task.status !== 'done' && task.status !== 'review') return null;
+    return task.outcome === 'failed' ? ['bad', 'Couldn’t do it'] : task.outcome === 'partial' ? ['waiting', 'Partly done'] : null;
+  }
   function taskBadge(task) {
     var cur = task.stagesDetail.filter(function (s) { return s.current; })[0];
-    var b = task.waitingOnYou || task.piecesNeedYou ? ['waiting', 'Needs you'] : TASK_BADGE[task.status] || ['', task.status];
-    var at = cur && (task.status === 'running' || task.status === 'waiting') ? ' · stage ' + (task.stagesDetail.indexOf(cur) + 1) + ' of ' + task.stagesDetail.length : '';
+    var b = task.waitingOnYou || task.piecesNeedYou ? ['waiting', 'Needs you'] : shortBadge(task) || TASK_BADGE[task.status] || ['', task.status];
+    var at =cur && (task.status === 'running' || task.status === 'waiting') ? ' · stage ' + (task.stagesDetail.indexOf(cur) + 1) + ' of ' + task.stagesDetail.length : '';
     return h('span', { class: 'badge ' + b[0], text: b[1] + at });
   }
   function spendBar(task) {
@@ -12408,7 +12453,13 @@ export const CONSOLE_JS = String.raw`
         if (!room.busy && review && task.canSteer) {
           var head = 'Version ' + version + ', ' + plural(pack.files.length, 'file', 'files') + '.';
           var keep = canKeepDebating(task) ? h('button', { class: 'btn', text: 'Keep debating', onclick: function (e) { post('/room/continue', {}, 'Another round: the team is weighing in.', e.target); setTab('debate'); } }) : null;
-          if (pending.length) {
+          if (shortBadge(task)) {
+            band = bandRow('need', 'check', task.outcome === 'failed' ? 'Your turn: the team couldn’t do this' : 'Your turn: this is only partly done', task.missing || head, [
+              h('button', { class: 'btn go', text: 'Try again', onclick: decide({ kind: 'retry' }, 'Trying again as a new task.') }),
+              h('button', { class: 'btn', text: 'Review v' + version, onclick: function () { setTab('pack'); } }),
+              pending.length ? h('button', { class: 'btn', text: 'Add the ' + plural(pending.length, 'change', 'changes'), onclick: function (e) { post('/update-pack', { changes: pending }, 'The coordinator is folding them into the pack.', e.target, 'Asking…'); } })
+                : talked ? h('button', { class: 'btn', text: 'Update the pack', onclick: function (e) { post('/update-pack', {}, 'The coordinator is folding the talk into the pack.', e.target, 'Asking…'); } }) : null, keep].filter(Boolean));
+          } else if (pending.length) {
             band = bandRow('need', 'check', 'Your turn: the pack is ready to review', head + ' The team debated after it was built, and ' + (pending.length === 1 ? '1 change they agreed on isn’t' : pending.length + ' changes they agreed on aren’t') + ' in it yet.', [
               h('button', { class: 'btn go', text: 'Add the ' + plural(pending.length, 'change', 'changes') + ', then review', onclick: function (e) { post('/update-pack', { changes: pending }, 'The coordinator is folding them into the pack.', e.target, 'Asking…'); } }),
               h('button', { class: 'btn', text: 'Review v' + version + ' as it is', onclick: function () { setTab('pack'); } }), keep]);
@@ -13105,6 +13156,7 @@ export const CONSOLE_JS = String.raw`
     return h('div', { class: 'stack', style: 'gap:4px' },
       h('div', { class: 'ntchecks' },
         check('askFirst', 'Asks what it needs to know first', 'One round of questions before it plans.'),
+        check('approvePlan', 'You approve the plan', 'Off: work starts as soon as it’s planned, within the budget. A plan that hires someone still waits for you, and members still ask before acting outside.'),
         check('reviewBeforeChallenge', 'You read the draft before it’s challenged', 'Steer the main piece first.'),
         check('finalReview', 'You review the result', 'The pack waits for you to accept it.'),
         check('approveRoomWork', 'You approve follow-up work', 'Extra work it suggests waits for your OK.'),
@@ -13112,7 +13164,7 @@ export const CONSOLE_JS = String.raw`
           if (!next && !window.confirm('Members of ' + t.name + ' will act outside their sandbox on its tasks without asking first: pushing code, sending messages, updating a tracker, a CRM or a wiki.\n\nTurn it off?')) { undo(); return; }
           save({ piecesAskFirst: next }, null, undo);
         })),
-      h('span', { class: 'faint', style: 'font-size:12.5px', text: 'You always approve the plan. Changes apply to work that starts after them.' }),
+      h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Changes apply to work that starts after them.' }),
       out);
   }
 
@@ -13435,7 +13487,8 @@ export const CONSOLE_JS = String.raw`
             avatar(m.workerId, m.name, 's'),
             h('span', { class: 'stack', style: 'gap:1px;min-width:0;text-align:left;flex:1' },
               h('span', { class: 'row', style: 'gap:8px;flex-wrap:nowrap' }, h('b', { text: m.name }), h('span', { class: 'badge ' + (m.state === 'working' ? 'working' : m.state === 'waiting' ? 'waiting' : m.state === 'stuck' ? 'bad' : ''), text: STATE[m.state] || m.state })),
-              h('span', { class: 'm-role' + (m.state === 'working' ? ' doing' : ''), title: m.doing || m.role || '', text: m.doing || m.role || '' })));
+              h('span', { class: 'm-role' + (m.state === 'working' ? ' doing' : ''), title: m.doing || m.role || '', text: m.doing || m.role || '' }),
+              (m.lacks || []).length ? h('span', { class: 'm-role', style: 'color:var(--need);white-space:normal', text: 'Its job needs ' + m.lacks.join(', ') + ', which it can’t use' }) : null));
         }));
         var running = x.tasks.filter(function (k) { return k.status === 'running' || k.status === 'planning'; }).length;
         var needs = x.tasks.filter(function (k) { return k.waitingOnYou || k.piecesNeedYou; }).length;
@@ -13472,8 +13525,8 @@ export const CONSOLE_JS = String.raw`
           h('div', { class: 'sec-head' }, h('h2', { id: 'earlier', class: 'label', text: 'Earlier tasks' }), h('span', { class: 'faint', text: String(past.length) })),
           h('div', { class: 'tscroll' }, h('table', { class: 'data' }, h('tbody', null, past.map(function (task) {
             var ok = task.stagesDetail.filter(function (s) { return s.status === 'done'; }).length;
-            var b = BADGE[task.status] || ['', task.status];
-            var row = h('tr', { class: 'link', tabindex: '0' },
+            var b = shortBadge(task) || BADGE[task.status] || ['', task.status];
+            var row =h('tr', { class: 'link', tabindex: '0' },
               h('td', { class: 'wrap' }, h('b', { style: 'font-weight:600', text: task.title || task.brief }), h('span', { class: 'sub', text: (task.requestedBy && task.requestedBy !== (state.me && state.me.name) ? task.requestedBy : 'You') + ' asked · ' + when(task.createdAt) })),
               h('td', null, h('span', { class: 'badge ' + b[0], text: b[1] })),
               h('td', { class: 'muted', text: task.stagesDetail.length ? ok + ' of ' + task.stagesDetail.length + ' stages' : '' }),
@@ -13533,7 +13586,7 @@ export const CONSOLE_JS = String.raw`
               card('teammembers', 'Members · ' + t.members.length, null, membersBox, true),
               card('teamsetup', 'Setup', h('span', { class: 'row', style: 'gap:12px;flex-wrap:nowrap' }, t.canChange ? h('button', { class: 'linkish', text: 'YAML', title: 'See it as a file, to copy to another server', onclick: function () { teamYamlDialog(t); } }) : null, h('button', { class: 'linkish', text: 'Settings', onclick: function () { state.teamTab = 'settings'; render(); } })), h('div', { class: 'stack', style: 'gap:6px;padding:12px 18px;font-size:13.5px' },
                 h('span', null, h('span', { class: 'faint', text: 'Who can give it tasks: ' }), t.audience ? 'picked people, groups or roles' : t.whoCanBrief === 'org' ? 'everyone' : t.whoCanBrief === 'team' ? 'its managers’ teams' : 'its members’ managers'),
-                h('span', null, h('span', { class: 'faint', text: 'Checks in with you: ' }), String(['askFirst', 'reviewBeforeChallenge', 'finalReview', 'approveRoomWork'].filter(function (k) { return t.checkpoints[k]; }).length) + ' of 4 points'),
+                h('span', null, h('span', { class: 'faint', text: 'Checks in with you: ' }), String(['askFirst', 'approvePlan', 'reviewBeforeChallenge', 'finalReview', 'approveRoomWork'].filter(function (k) { return t.checkpoints[k]; }).length) + ' of 5 points'),
                 h('span', null, h('span', { class: 'faint', text: 'Budget: ' }), money(t.budgetUSDPerTask) + ' a task'),
                 t.guidance ? h('span', { class: 'faint', text: 'Has guidance on how to work.' }) : null))))];
     });

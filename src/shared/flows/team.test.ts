@@ -209,6 +209,13 @@ describe('parsePackReply', () => {
     expect(pack.files.map((f) => f.name)).toEqual(['log.md']);
   });
 
+  it('reads whether it is what was asked for, and keeps that out of the documents', () => {
+    const pack = parsePackReply('<summary>S</summary><outcome value="failed">No full count. Needs a script.</outcome>');
+    expect(pack).toMatchObject({ outcome: 'failed', missing: 'No full count. Needs a script.', files: [] });
+    expect(parsePackReply('<summary>S</summary><outcome value="delivered"></outcome>').missing).toBeUndefined();
+    expect(parsePackReply('<summary>S</summary>').outcome).toBeUndefined();
+  });
+
   it('does not let two files share a name', () => {
     const pack = parsePackReply('<file name="a.md">x</file><file name="a.md">y</file>');
     expect(pack.files.map((f) => f.name)).toEqual(['a.md', 'a-2.md']);
@@ -454,7 +461,8 @@ describe('orderHandoffByPlan', () => {
 });
 
 describe('describeTeamCheckpoints', () => {
-  it('always includes approving the plan, and only the checkpoints that are on', () => {
+  it('includes approving the plan unless turned off, and only the checkpoints that are on', () => {
+    expect(describeTeamCheckpoints({ askFirst: false, approvePlan: false, reviewBeforeChallenge: false, finalReview: true, approveRoomWork: false })).toEqual(['Plans start on their own', 'you review the pack']);
     expect(
       describeTeamCheckpoints({ askFirst: false, reviewBeforeChallenge: false, finalReview: false, approveRoomWork: false }),
     ).toEqual(['You approve the plan']);

@@ -464,6 +464,7 @@ interface StoreState {
     name: string;
   }): Promise<Conversation | null>;
   newWorkspace(name: string, projectIds: UUID[], instructions?: string): Promise<Workspace | null>;
+  renameWorkspace(workspaceId: UUID, name: string): Promise<boolean>;
   updateWorkspaceProjects(workspaceId: UUID, projectIds: UUID[]): Promise<boolean>;
   updateWorkspaceInstructions(workspaceId: UUID, instructions: string): Promise<boolean>;
   newWorkspaceAgent(args: {
@@ -2396,6 +2397,21 @@ export const useStore = create<StoreState>((set, get) => ({
     set((s) => ({ workspaces: [...s.workspaces, ws] }));
     await get().saveWorkspaces();
     return ws;
+  },
+
+  /// Rename a workspace. The root folder is keyed by id, so this is a label
+  /// change only and nothing moves on disk.
+  async renameWorkspace(workspaceId, name) {
+    const trimmed = name.trim();
+    if (!trimmed) return false;
+    const ws = get().workspaces.find((w) => w.id === workspaceId);
+    if (!ws) return false;
+    if (ws.name === trimmed) return true;
+    set((s) => ({
+      workspaces: s.workspaces.map((w) => (w.id === workspaceId ? { ...w, name: trimmed } : w)),
+    }));
+    await get().saveWorkspaces();
+    return true;
   },
 
   /// Replace a workspace's member project list. Rebuilds the symlink root

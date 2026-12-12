@@ -1828,6 +1828,77 @@ describe('TeamEngine projects', () => {
   });
 });
 
+describe('TeamEngine: a result that falls short', () => {
+  const alone = { askFirst: false, approvePlan: false, reviewBeforeChallenge: false, finalReview: true };
+  const ONE = `<team_plan>${JSON.stringify({ title: 'Count', stages: [{ kind: 'contribute', title: 'Count', assignments: [{ member: 'Maya', ask: 'Count' }] }, { kind: 'synthesize', title: 'Pack', ask: 'Write it' }] })}</team_plan>`;
+  const short = (): TeamTask => ({ id: 't0', teamId: 'team-1', teamName: 'Discovery', brief: 'Count them', status: 'review', createdAt: 0, updatedAt: 0, stages: [], stageIndex: 0, spentUSD: 0, budgetUSD: 12, folder: '/f', files: [], pack: { summary: 'No.', files: [], outcome: 'failed', missing: 'Needs a script.' } });
+
+  it('tries again as a fresh task that knows what went wrong, and settles the first', async () => {
+    const h = makeHarness({ seedTeams: [team({ checkpoints: alone })], seedTasks: [short()], turns: [ONE] });
+    h.engine.start();
+    expect(h.engine.tryAgain('t0').ok).toBe(true);
+    await flush();
+    const all = h.engine.list().tasks;
+    expect(all.find((t) => t.id === 't0')).toMatchObject({ status: 'done' });
+    const next = all.find((t) => t.id !== 't0')!;
+    expect(next.brief).toBe("Count them\n\nTHE LAST TRY FELL SHORT: Needs a script. Do it another way: don't repeat what didn't work.");
+    expect(h.engine.tryAgain('t0').ok).toBe(false);
+  });
+
+  it('only tries again what fell short', () => {
+    const fine = short();
+    fine.pack!.outcome = 'delivered';
+    const h = makeHarness({ seedTeams: [team({ checkpoints: alone })], seedTasks: [fine] });
+    h.engine.start();
+    expect(h.engine.tryAgain('t0')).toMatchObject({ ok: false });
+  });
+});
+
+describe('TeamEngine without plan approval', () => {
+  const alone = { askFirst: false, approvePlan: false, reviewBeforeChallenge: false, finalReview: true };
+  const HIRING = PLAN.replace('"stages"', '"hires":[{"name":"Pricing analyst","role":"Prices","job":"Prices things.","why":"Nobody does."}],"stages"').replace('"member":"Ade"', '"member":"Pricing analyst"');
+
+  it('starts the plan as soon as it is made, never asking', async () => {
+    const h = makeHarness({ seedTeams: [team({ checkpoints: alone })], turns: [PLAN] });
+    h.engine.start();
+    h.engine.brief('team-1', 'Ship it');
+    await flush();
+    expect(task(h)).toMatchObject({ status: 'running', selfStarted: true });
+    expect(h.commissions.map((c) => c.workerId)).toEqual(['maya', 'ade']);
+    expect(h.notified.map((n) => n.title)).not.toContain('Discovery has a plan');
+  });
+
+  it('never gives a plan nobody approved the grant to act outside', async () => {
+    const h = makeHarness({ seedTeams: [team({ checkpoints: alone, piecesAskFirst: false })], turns: [PLAN] });
+    h.engine.start();
+    h.engine.brief('team-1', 'Ship it');
+    await flush();
+    expect(h.commissions.map((c) => c.allowExternalActions)).toEqual([undefined, undefined]);
+  });
+
+  it('still waits for a plan that hires, and its approval counts', async () => {
+    const h = makeHarness({ seedTeams: [team({ checkpoints: alone, piecesAskFirst: false })], turns: [HIRING], hire: () => ({ ok: true, worker: worker('pia', 'Pia') }) });
+    h.engine.start();
+    h.engine.brief('team-1', 'Ship it');
+    await flush();
+    expect(task(h).status).toBe('proposed');
+    expect(h.hireRequests).toEqual([]);
+    h.engine.approve(task(h).id);
+    await flush();
+    expect(h.commissions.map((c) => c.allowExternalActions)).toEqual([true, true]);
+  });
+
+  it('waits when the setting is turned back on while it plans', async () => {
+    const h = makeHarness({ seedTeams: [team({ checkpoints: alone })], turns: [PLAN] });
+    h.engine.start();
+    h.engine.brief('team-1', 'Ship it');
+    const t = h.engine.list().teams[0];
+    h.engine.save({ id: t.id, name: t.name, members: t.members, budgetUSDPerTask: 20, checkpoints: { ...alone, approvePlan: true } });
+    await flush();
+    expect(task(h).status).toBe('proposed');
+  });
+});
+
 describe('TeamEngine piece permissions', () => {
   const noQuestions = { askFirst: false, reviewBeforeChallenge: false, finalReview: true };
   const firstStage = async (overrides: Partial<Team>) => {

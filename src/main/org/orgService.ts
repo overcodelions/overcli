@@ -7,6 +7,8 @@
 // worker engine, runs in the runtime; this is a policy gate in front of both,
 // returning plain data each surface renders in its own way.
 
+import type { PackOutcome } from '../../shared/flows/team';
+import { memberReach, type MemberTools } from '../../shared/flows/teamTools';
 import { SERVER_TOOL, roleNamed, roleToolsFor, workerRunTools } from '../../shared/org/roleTools';
 import { KITS, type KitDef, type KitId, type KitUse, type Toolchain, type ToolchainService } from './toolchains';
 import type { CheckTrial } from './repoSetup';
@@ -432,6 +434,9 @@ export interface TeamTaskSummary {
   budgetUSD: number;
   stages: Array<{ label: string; state: 'done' | 'now' | 'next' | 'failed'; who: string[] }>;
   packSummary?: string;
+  /// Whether the pack is what was asked for, and what's missing when not.
+  outcome?: PackOutcome;
+  missing?: string;
   /// Its code, when it changed some: the task branch, and per repo how far
   /// ahead it is and whether it's been pushed (with the link to open a PR).
   code?: { branch: string; repos: Array<{ name: string; ahead?: number; pushed?: { url?: string } }> };
@@ -553,6 +558,8 @@ export interface TeamMemberRow {
   state: WorkerState;
   doing?: string;
   avatarUrl?: string;
+  /// What its job needs that it has no tool for.
+  lacks?: string[];
 }
 
 /// One file in a team task's shared folder, for its Files tab.
@@ -991,6 +998,8 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     /// What its work could change; empty when it only reads. Absent: every
     /// worker counts as one that could change something.
     changesOf?(id: UUID): string[];
+    /// What its piece of a team task can use (WorkerEngine.pieceToolsOf).
+    pieceToolsOf?(id: UUID): MemberTools | undefined;
     /// Whether its work changes code, its flows' steps included
     /// (`WorkerEngine.writesCode`). Absent: judged from the worker alone.
     writesCode?(id: UUID): boolean;
@@ -1095,6 +1104,8 @@ export interface OrgServiceDeps extends OverdbDeps, OverapiDeps {
     learn?(teamId: UUID, opts: { requestedBy?: TeamTask['requestedBy'] }): Result<{ task: TeamTask }>;
     /// Ask an answered question again, as work.
     planAsTask?(taskId: UUID): Result<{ task: TeamTask }>;
+    /// Another go at a task whose result fell short.
+    tryAgain?(taskId: UUID): Result<{ task: TeamTask }>;
     /// Weekly refresh of what the team knows, or only when asked.
     setKnowledgeRefresh?(teamId: UUID, mode: TeamKnowledgeRefresh): Result;
     /// Retire a team, keeping what it delivered (`TeamEngine.disband`).
@@ -10000,6 +10011,10 @@ export class OrgService {
     if (patch.whoCanBrief !== undefined && who !== (team.whoCanBrief ?? 'managers')) {
       this.record(caller, `${team.name} now takes tasks from ${who === 'org' ? 'everyone' : who === 'team' ? "anyone on a team with its members' managers" : "its members' managers"}.`);
     }
+    const wantsPlan = patch.checkpoints?.approvePlan;
+    if (wantsPlan !== undefined && wantsPlan !== (team.checkpoints?.approvePlan !== false)) {
+      this.record(caller, wantsPlan ? `${team.name}'s plans wait for approval again.` : `${team.name}'s plans start without approval.`);
+    }
     if (patch.piecesAskFirst !== undefined && patch.piecesAskFirst !== (team.piecesAskFirst !== false)) {
       this.record(caller, patch.piecesAskFirst ? `${team.name}'s members ask again before acting outside their sandbox.` : `${team.name}'s members act outside their sandbox without asking on its tasks.`);
     }
@@ -10206,6 +10221,8 @@ export class OrgService {
           : ['the coordinator'],
       })),
       ...(task.pack?.summary && !kept ? { packSummary: task.pack.summary } : {}),
+      ...(task.pack?.outcome ? { outcome: task.pack.outcome } : {}),
+      ...(task.pack?.missing && !kept ? { missing: task.pack.missing } : {}),
       ...(task.code
         ? {
             code: {
@@ -10303,12 +10320,15 @@ export class OrgService {
       const piece = live
         .flatMap((t) => (t.stages[t.stageIndex]?.assignments ?? []).filter((a) => a.workerId === m.workerId && (a.status === 'running' || a.status === 'paused')).map((a) => ({ t, a })))
         .at(0);
+      const has = w && this.deps.workers.pieceToolsOf?.(w.id);
+      const lacks = w && has ? memberReach(has, w.jobDescription).lacks : [];
       return {
         workerId: m.workerId,
         name: w?.name ?? 'a former worker',
         role: m.role,
         state: w ? workerState(w, runs) : ('idle' as WorkerState),
         ...(w?.avatarUrl ? { avatarUrl: w.avatarUrl } : {}),
+        ...(lacks.length ? { lacks } : {}),
         ...(piece && !kept ? { doing: `${piece.t.stages[piece.t.stageIndex].title}: ${piece.a.ask.split(/(?<=[.!?])\s/)[0].slice(0, 140)}` } : {}),
       };
     });
@@ -10856,7 +10876,7 @@ export class OrgService {
 
   /// What a team's card shows, for whoever can see the team: who is on it,
   /// how it works, what it's on and what it has made lately. No money.
-  teamAbout(caller: OrgCaller, idOrName: string): { id: UUID; name: string; shortName?: string; purpose?: string; picture?: string; members: Array<{ name: string; role: string; picture?: string }>; asksFirst: boolean; reviews: boolean; working?: string; latest: Array<{ title: string; at: number }> } | null {
+  teamAbout(caller: OrgCaller, idOrName: string): { id: UUID; name: string; shortName?: string; purpose?: string; picture?: string; members: Array<{ name: string; role: string; picture?: string }>; asksFirst: boolean; approvesPlan?: boolean; reviews: boolean; working?: string; latest: Array<{ title: string; at: number }> } | null {
     const teams = this.deps.teams;
     if (!teams) return null;
     const loose = (s: string) => s.trim().toLowerCase().replace(/^the\s+/, '').replace(/\s+team$/, '');
@@ -10881,6 +10901,7 @@ export class OrgService {
         return { name: row.members[i]?.name ?? 'a former worker', role: m.role, ...(face ? { picture: face } : {}) };
       }),
       asksFirst: team.checkpoints.askFirst,
+      approvesPlan: team.checkpoints.approvePlan !== false,
       reviews: team.checkpoints.finalReview,
       ...(working ? { working } : {}),
       latest: past.items.filter((i) => i.state === 'delivered').slice(0, 3).map((i) => ({ title: i.title, at: i.at })),
@@ -11048,7 +11069,7 @@ export class OrgService {
   decideTeamTask(
     caller: OrgCaller,
     taskId: UUID,
-    action: { kind: 'answer'; answers: string[] } | { kind: 'approve' } | { kind: 'revise'; feedback: string } | { kind: 'continue' } | { kind: 'cancel' } | { kind: 'retryPiece'; workerId: string } | { kind: 'accept' } | { kind: 'plan' },
+    action: { kind: 'answer'; answers: string[] } | { kind: 'approve' } | { kind: 'revise'; feedback: string } | { kind: 'continue' } | { kind: 'cancel' } | { kind: 'retryPiece'; workerId: string } | { kind: 'accept' } | { kind: 'plan' } | { kind: 'retry' },
   ): Result {
     const teams = this.deps.teams;
     if (!teams) return { ok: false, error: 'Teams are not running on this server.' };
@@ -11061,6 +11082,10 @@ export class OrgService {
         ? teams.planAsTask
           ? teams.planAsTask(taskId)
           : { ok: false as const, error: 'Planning it again isn’t available here.' }
+        : action.kind === 'retry'
+        ? teams.tryAgain
+          ? teams.tryAgain(taskId)
+          : { ok: false as const, error: 'Trying again isn’t available here.' }
         : action.kind === 'accept'
         ? teams.accept
           ? teams.accept(taskId)
@@ -11079,7 +11104,7 @@ export class OrgService {
               ? teams.continueTask(taskId)
               : teams.cancel(taskId);
     if (res.ok) {
-      const verb = { answer: 'Answered', approve: 'Approved the plan for', revise: 'Asked for changes to', continue: 'Continued', cancel: 'Cancelled', retryPiece: 'Retried a piece of', accept: 'Accepted the pack of', plan: 'Asked again as work' }[action.kind];
+      const verb = { answer: 'Answered', approve: 'Approved the plan for', revise: 'Asked for changes to', continue: 'Continued', cancel: 'Cancelled', retryPiece: 'Retried a piece of', accept: 'Accepted the pack of', plan: 'Asked again as work', retry: 'Tried again at' }[action.kind];
       this.record(caller, `${verb} ${task.teamName}'s task "${task.title ?? task.brief.slice(0, 60)}".`);
     }
     return res;

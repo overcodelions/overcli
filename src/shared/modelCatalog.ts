@@ -32,17 +32,17 @@ export const PREMIUM_MODELS: Record<Exclude<Backend, 'ollama'>, string[]> = {
   // Sol line at the same $2/$10 price as 6.1. `gpt-6.1-sol` and
   // `gpt-5.6-sol` stay right behind it for the same reason Opus 5 trails
   // Opus 5.5 — a CLI or account that predates 6.2 needs them one click
-  // away. `gpt-6.2-astra` (same day) is OpenAI's frontier model, 20%
-  // cheaper than `gpt-6-astra` but still priced well above the Sol line,
-  // so like `claude-fable-5-2` the frontier tier is opt-in; `gpt-6-astra`
-  // trails it as the not-rolled-out-yet fallback. `gpt-6.1-terra` (Oct
+  // away. `gpt-6.3-astra` (Dec 2026) is OpenAI's frontier model, priced
+  // well above the Sol line, so like `claude-fable-5-2` the frontier tier
+  // is opt-in; `gpt-6.2-astra` and `gpt-6-astra` trail it as the
+  // not-rolled-out-yet fallbacks. `gpt-6.1-terra` (Oct
   // 2026) is the standard-tier default; `gpt-5.6-terra` trails it for the
   // same reason as the Sol pair. `gpt-6-luna` is the fast/cheap default;
   // `gpt-5.6-luna` trails it the same way.
   // `ergo-1.0` is Amazon's open-weights Ergo (Dec 1 2026), run by Codex on
   // Bedrock rather than OpenAI (src/main/backends/ergo.ts). Last, so no tier
   // default ever lands on a model that needs Bedrock access.
-  codex: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-5.6-terra', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'ergo-1.0'],
+  codex: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-5.6-sol', 'gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-6.1-terra', 'gpt-5.6-terra', 'gpt-6-luna', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4', 'gpt-5.4-mini', 'ergo-1.0'],
   // Gemini's Flash line iterates far faster than its Pro line — 3.7 Flash
   // shipped while 3.1 Pro is still the newest Pro id. Pro leads the list so
   // it stays the auto-pick + drafter default (first entry = strongest).
@@ -232,6 +232,7 @@ const MODEL_SPEED: Record<string, ModelSpeed> = {
   // GPT-6 Astra is the frontier entry: a full generation up from the 5.6
   // line and priced to match, so like Fable it only lands on steps that
   // ask for 'frontier' outright.
+  'gpt-6.3-astra': 'frontier',
   'gpt-6.2-astra': 'frontier',
   'gpt-6-astra': 'frontier',
   // GPT-6.1/6.2 Sol nearly match Astra but are priced like the Sol line, so

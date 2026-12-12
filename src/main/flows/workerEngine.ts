@@ -43,6 +43,7 @@ import {
 import type { NotifyArgs } from '../host';
 import type { Attachment, Backend, MainToRendererEvent, UUID } from '../../shared/types';
 import { workerRunTools } from '../../shared/org/roleTools';
+import type { MemberTools } from '../../shared/flows/teamTools';
 import { FOLLOW_UP_NOTE, type Orchestration, type OrchestrationItem, type PrLink, type PrTarget } from '../../shared/flows/orchestration';
 import { flowRunTitle, type AdoptedWorktrees, type FlowRun } from '../../shared/flows/schema';
 import {
@@ -1947,6 +1948,21 @@ export class WorkerEngine {
   runToolsOf(id: UUID): string[] | undefined {
     const w = this.workers.get(id);
     return w ? this.mcpServersOf(w) : undefined;
+  }
+
+  /// What its piece of a team task can use: its usual flow's tools, and the
+  /// servers it was given. Undefined when its flow can't be read, or a step
+  /// doesn't say, so nothing is claimed about it.
+  pieceToolsOf(id: UUID): MemberTools | undefined {
+    const w = this.workers.get(id);
+    const flowId = w && defaultFlowOf(w);
+    const steps = flowId ? this.deps.flowsFor?.([flowId])[0]?.stepTools : undefined;
+    // No list of servers means every one (see `mcpServersOf`): it lacks none.
+    if (!w || this.mcpServersOf(w) === undefined || !steps?.length || steps.some((s) => !s.tools)) return undefined;
+    const tools = [...new Set(steps.flatMap((s) => s.tools ?? []))];
+    const servers = [...new Set([...workerRunTools(this.deps.roleTools?.(w) ?? [], w.mcpServers), ...(this.deps.sharedMcpServers?.() ?? [])])];
+    const problems = this.toolProblems?.(id) ?? [];
+    return { tools, servers, ...(problems.length ? { problems } : {}) };
   }
 
   private mcpServersOf(w: Worker): string[] | undefined {

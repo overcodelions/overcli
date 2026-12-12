@@ -156,6 +156,7 @@ describe('friendlyModelLabel — codex (OpenAI GPT)', () => {
     expect(friendlyModelLabel('codex', 'gpt-6.1-terra')).toBe('GPT-6.1 Terra (Codex)');
     expect(friendlyModelLabel('codex', 'gpt-6.2-sol')).toBe('GPT-6.2 Sol (Codex)');
     expect(friendlyModelLabel('codex', 'gpt-6.2-astra')).toBe('GPT-6.2 Astra (Codex)');
+    expect(friendlyModelLabel('codex', 'gpt-6.3-astra')).toBe('GPT-6.3 Astra (Codex)');
   });
 
   it('lists gpt-6.2-sol first so it is the codex default', () => {
@@ -165,6 +166,7 @@ describe('friendlyModelLabel — codex (OpenAI GPT)', () => {
     expect(PREMIUM_MODELS.codex[0]).toBe('gpt-6.2-sol');
     expect(PREMIUM_MODELS.codex[1]).toBe('gpt-6.1-sol');
     expect(PREMIUM_MODELS.codex[2]).toBe('gpt-5.6-sol');
+    expect(PREMIUM_MODELS.codex).toContain('gpt-6.3-astra');
     expect(PREMIUM_MODELS.codex).toContain('gpt-6.2-astra');
     expect(PREMIUM_MODELS.codex).toContain('gpt-6-astra');
   });
@@ -174,8 +176,9 @@ describe('friendlyModelLabel — codex (OpenAI GPT)', () => {
     expect(newestInFamily('codex', 'gpt-6.1-sol')).toBe('gpt-6.2-sol');
   });
 
-  it('offers gpt-6.2-astra as the upgrade for a gpt-6-astra pin', () => {
-    expect(newestInFamily('codex', 'gpt-6-astra')).toBe('gpt-6.2-astra');
+  it('offers gpt-6.3-astra as the upgrade for older astra pins', () => {
+    expect(newestInFamily('codex', 'gpt-6-astra')).toBe('gpt-6.3-astra');
+    expect(newestInFamily('codex', 'gpt-6.2-astra')).toBe('gpt-6.3-astra');
   });
 
   it('offers gpt-6.1-terra as the upgrade for a gpt-5.6-terra pin', () => {
@@ -279,6 +282,7 @@ describe('modelSpeed', () => {
     ['claude-sonnet-5', 'fast'],
     ['claude-sonnet-4-6', 'fast'],
     ['claude-haiku-4-5', 'fast'],
+    ['gpt-6.3-astra', 'frontier'],
     ['gpt-6.2-astra', 'frontier'],
     ['gpt-6-astra', 'frontier'],
     ['gpt-6.2-sol', 'thinking'],
@@ -359,7 +363,7 @@ describe('latestAtTier', () => {
     expect(latestAtTier('claude', 'frontier')).toBe('claude-fable-5-2');
     expect(latestAtTier('codex', 'thinking')).toBe('gpt-6.2-sol');
     expect(latestAtTier('codex', 'fast')).toBe('gpt-6-luna');
-    expect(latestAtTier('codex', 'frontier')).toBe('gpt-6.2-astra');
+    expect(latestAtTier('codex', 'frontier')).toBe('gpt-6.3-astra');
     expect(latestAtTier('gemini', 'standard')).toBe('gemini-3.7-flash');
   });
 

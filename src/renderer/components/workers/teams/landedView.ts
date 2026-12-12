@@ -3,6 +3,7 @@
 // that the pack doesn't have yet, whether the task is waiting on you (and
 // for what), and each reply in the debate folded to its point.
 
+import { shortfall } from '@shared/flows/team';
 import { parseWrapUp, type WrapUp } from '@shared/flows/teamWrapUp';
 import { piecesWaiting, type TeamMessage, type TeamTask } from '@shared/flows/team';
 import { teamAsk } from '../todayBoard';
@@ -157,7 +158,8 @@ export function yourTurn(task: TeamTask): TurnBand | null {
     case 'review': {
       const version = task.pack?.version ?? 1;
       const files = task.pack?.files.length ?? 0;
-      const head = `Version ${version}, ${plural(files, 'file')}.`;
+      const short = shortfall(task);
+      const head = `${short ? `${short.label}. ${short.why ? `${short.why} ` : ''}` : ''}Version ${version}, ${plural(files, 'file')}.`;
       // Picked up as a new run: the pack can still be reviewed, but more
       // debate or a rewrite belongs to the new task.
       if (task.continuedAs) {

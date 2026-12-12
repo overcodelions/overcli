@@ -18,7 +18,7 @@ export interface TeamYamlDraft {
   workIn?: string;
   whoCanBrief?: 'managers' | 'team' | 'org';
   piecesAskFirst?: boolean;
-  checkpoints?: { askFirst?: boolean; reviewBeforeChallenge?: boolean; finalReview?: boolean; approveRoomWork?: boolean };
+  checkpoints?: { askFirst?: boolean; approvePlan?: boolean; reviewBeforeChallenge?: boolean; finalReview?: boolean; approveRoomWork?: boolean };
   members: Array<{ workerId: string; name: string; role: string }>;
   /// Members not here yet whose worker file the team file carries: hired
   /// from it when the team is made.
@@ -42,7 +42,7 @@ export interface TeamYamlMissing {
 }
 
 const TOP_KEYS = new Set(['name', 'short_name', 'purpose', 'guidance', 'budget_per_task', 'works_in', 'who_can_give_tasks', 'pieces_ask_first', 'checkpoints', 'members', 'worker_files']);
-const CHECKS = { ask_first: 'askFirst', read_draft_first: 'reviewBeforeChallenge', final_review: 'finalReview', approve_follow_up_work: 'approveRoomWork' } as const;
+const CHECKS = { ask_first: 'askFirst', approve_plan: 'approvePlan', read_draft_first: 'reviewBeforeChallenge', final_review: 'finalReview', approve_follow_up_work: 'approveRoomWork' } as const;
 
 export function teamFromYaml(
   source: string,
@@ -166,7 +166,7 @@ export function teamToYaml(t: {
   workInLabel?: string;
   whoCanBrief?: string;
   piecesAskFirst?: boolean;
-  checkpoints: { askFirst?: boolean; reviewBeforeChallenge?: boolean; finalReview?: boolean; approveRoomWork?: boolean };
+  checkpoints: { askFirst?: boolean; approvePlan?: boolean; reviewBeforeChallenge?: boolean; finalReview?: boolean; approveRoomWork?: boolean };
   members: ReadonlyArray<{ name: string; role?: string }>;
 }, workerFiles: readonly TeamWorkerFile[] = []): string {
   const doc: Record<string, unknown> = { name: t.name };
@@ -180,6 +180,7 @@ export function teamToYaml(t: {
   if (t.piecesAskFirst !== undefined) doc.pieces_ask_first = t.piecesAskFirst;
   doc.checkpoints = {
     ask_first: !!t.checkpoints.askFirst,
+    approve_plan: t.checkpoints.approvePlan !== false,
     read_draft_first: !!t.checkpoints.reviewBeforeChallenge,
     final_review: !!t.checkpoints.finalReview,
     approve_follow_up_work: t.checkpoints.approveRoomWork !== false,

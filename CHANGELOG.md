@@ -4,6 +4,9 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **GPT-6.3 Astra is the codex frontier pick,** with GPT-6.2 Astra and GPT-6 Astra as fallbacks for a CLI or account that predates it. Flows pinned to an older Astra are offered the upgrade.
+
 ## [0.29.1] - 2026-12-10
 
 ### Added

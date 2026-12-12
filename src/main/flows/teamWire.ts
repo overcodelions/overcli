@@ -119,6 +119,7 @@ export function createTeamEngine(deps: {
     emit: deps.emit,
     notify: deps.notify,
     workers: () => workerEngine.list().map((entry) => entry.worker),
+    memberTools: (workerId) => workerEngine.pieceToolsOf(workerId),
     commission: (workerId, args) => workerEngine.commission(workerId, args),
     batch: (id) => orchestrator.get(id) ?? null,
     coordinatorTurn: async ({ system, message, cancelKey, onProgress, attachments }) => {

@@ -73,7 +73,7 @@ describe('writing a team file', () => {
     workInLabel: 'Workspace: acme',
     whoCanBrief: 'org',
     piecesAskFirst: false,
-    checkpoints: { askFirst: true, reviewBeforeChallenge: false, finalReview: true, approveRoomWork: true },
+    checkpoints: { askFirst: true, approvePlan: false, reviewBeforeChallenge: false, finalReview: true, approveRoomWork: true },
     members: [{ workerId: 'w-lena', name: 'Lena', role: 'Chief Architect' }],
   };
 

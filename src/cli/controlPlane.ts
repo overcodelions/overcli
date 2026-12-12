@@ -477,7 +477,7 @@ function brandFont(): Buffer | null {
   return fontCache;
 }
 
-const CHECKPOINT_KEYS = ['askFirst', 'reviewBeforeChallenge', 'finalReview', 'approveRoomWork'] as const;
+const CHECKPOINT_KEYS = ['askFirst', 'approvePlan', 'reviewBeforeChallenge', 'finalReview', 'approveRoomWork'] as const;
 
 /// A team published from the app or `overcli teams push`.
 function teamPublishInput(b: Record<string, unknown>): TeamPublishInput {
@@ -506,6 +506,7 @@ function teamInput(b: Record<string, unknown>): Parameters<OrgService['makeTeam'
       ? {
           checkpoints: {
             askFirst: cp.askFirst !== false,
+            approvePlan: cp.approvePlan !== false,
             reviewBeforeChallenge: cp.reviewBeforeChallenge === true,
             finalReview: cp.finalReview !== false,
             approveRoomWork: cp.approveRoomWork !== false,
@@ -1645,7 +1646,7 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
         const cp = b.checkpoints && typeof b.checkpoints === 'object' ? (b.checkpoints as Record<string, unknown>) : null;
         const flag = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
         const checkpoints = cp
-          ? Object.fromEntries((['askFirst', 'reviewBeforeChallenge', 'finalReview', 'approveRoomWork'] as const).flatMap((k) => (typeof cp[k] === 'boolean' ? [[k, cp[k] as boolean]] : [])))
+          ? Object.fromEntries(CHECKPOINT_KEYS.flatMap((k) => (typeof cp[k] === 'boolean' ? [[k, cp[k] as boolean]] : [])))
           : undefined;
         return org.updateTeamSettings(c, decodeURIComponent(id), {
           ...(checkpoints ? { checkpoints } : {}),
@@ -1754,7 +1755,7 @@ function apiRoutes(org: OrgService, access?: AccessService, slackPeople?: () => 
         const kind = str(b.kind);
         if (kind === 'answer') return org.decideTeamTask(c, id, { kind, answers: Array.isArray(b.answers) ? b.answers.map(String) : [str(b.answers)] });
         if (kind === 'revise') return org.decideTeamTask(c, id, { kind, feedback: str(b.feedback) });
-        if (kind === 'approve' || kind === 'continue' || kind === 'cancel' || kind === 'accept' || kind === 'plan') return org.decideTeamTask(c, id, { kind });
+        if (kind === 'approve' || kind === 'continue' || kind === 'cancel' || kind === 'accept' || kind === 'plan' || kind === 'retry') return org.decideTeamTask(c, id, { kind });
         if (kind === 'retryPiece') return org.decideTeamTask(c, id, { kind, workerId: str(b.workerId) });
         return { ok: false, error: 'Say answer, approve, revise, continue, cancel, accept or retryPiece.' };
       },
