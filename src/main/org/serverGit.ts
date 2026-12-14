@@ -45,7 +45,10 @@ export interface TrustedRemote {
   url: string;
 }
 
-let trustedRemotes: () => TrustedRemote[] = () => [];
+/// Who registered which trusted remotes: the connected repos ('repos'), and
+/// any repo the server keeps itself (the org history's backup).
+const remoteSources = new Map<string, () => TrustedRemote[]>();
+const trustedRemotes = (): TrustedRemote[] => [...remoteSources.values()].flatMap((fn) => fn());
 
 /// The credential helpers the server gives git, as `[key, value]` config
 /// pairs: one per connected repo's host (repos.ts credentialHelper).
@@ -57,9 +60,10 @@ export function useTrustedGitCredentials(fn: () => Array<[string, string]>): voi
 /// repo's `remote.<name>.url` is let through only when it is that repo's own
 /// address (for a worktree, the repo it was made from). Anything else, even
 /// another connected repo's, would send the server's authenticated push
-/// (and this repo's code) somewhere a worker chose.
-export function useTrustedGitRemotes(fn: () => TrustedRemote[]): void {
-  trustedRemotes = fn;
+/// (and this repo's code) somewhere a worker chose. `source` keeps one
+/// caller's list from replacing another's.
+export function useTrustedGitRemotes(fn: () => TrustedRemote[], source = 'repos'): void {
+  remoteSources.set(source, fn);
 }
 
 export function isGitBinary(file: string): boolean {

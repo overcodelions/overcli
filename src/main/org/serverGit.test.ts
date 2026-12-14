@@ -186,6 +186,28 @@ describe("the server's git while workers run as their own user", () => {
     }
   });
 
+  it('keeps each source of trusted addresses apart', () => {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-steer-src-a-'));
+    const history = fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-steer-src-b-'));
+    try {
+      execFileSync('git', ['init', '-q'], { cwd: repo });
+      execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/acme/web.git'], { cwd: repo });
+      execFileSync('git', ['init', '-q'], { cwd: history });
+      execFileSync('git', ['remote', 'add', 'backup', 'https://bitbucket.org/acme/history.git'], { cwd: history });
+      useTrustedGitRemotes(() => [{ path: repo, url: 'https://github.com/acme/web.git' }]);
+      useTrustedGitRemotes(() => [{ path: history, url: 'https://bitbucket.org/acme/history.git' }], 'org-history');
+      expect(unsafeRepoConfig(repo, [])).toEqual([]);
+      expect(unsafeRepoConfig(history, [])).toEqual([]);
+      // Each address is trusted only for its own repo.
+      execFileSync('git', ['remote', 'add', 'other', 'https://bitbucket.org/acme/history.git'], { cwd: repo });
+      expect(unsafeRepoConfig(repo, [])).toEqual(['remote.other.url']);
+    } finally {
+      useTrustedGitRemotes(() => [], 'org-history');
+      fs.rmSync(repo, { recursive: true, force: true });
+      fs.rmSync(history, { recursive: true, force: true });
+    }
+  });
+
   it('refuses when the repo config cannot be read, whatever the shared HOME holds', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-steer-broken-'));
     try {

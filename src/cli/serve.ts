@@ -38,7 +38,8 @@ import { ensureDefaultProject } from '../main/org/defaultProject';
 import { parseControlAddress, type ServeOptions } from './args';
 import { EXIT } from './run';
 import { nodeHost } from '../main/hostNode';
-import { activeWorkerUser, enableWorkerUser, reprobeWorkerSecrets } from '../main/org/workerUser';
+import { activeWorkerUser, enableWorkerUser, reprobeWorkerSecrets, workerWritableRoots } from '../main/org/workerUser';
+import { useTrustedGitRemotes } from '../main/org/serverGit';
 import { guardChildCaps } from '../main/org/childCaps';
 import os from 'node:os';
 import { log } from '../main/diagnostics';
@@ -317,11 +318,21 @@ export function startDaemon(
   // setup, committed to a git repository beside the live files. Off with
   // $OVERCLI_ORG_HISTORY=off.
   const historian: OrgCaller = { name: 'overgo', admin: true };
+  const historyRepo = process.env.OVERCLI_ORG_HISTORY === 'off' ? null : new OrgHistoryRepo(path.join(host().dataDir(), 'org-history'));
+  // The history's backup remote is one the server wrote itself, in a folder
+  // only the server can write: its push is let through the remote guard
+  // (serverGit.ts). Not if that folder ever became one workers share.
+  if (historyRepo) {
+    useTrustedGitRemotes(() => {
+      const url = historyRepo.backupUrl();
+      return url && !workerWritableRoots().some((r) => isWithin(historyRepo.dir, r)) ? [{ path: historyRepo.dir, url }] : [];
+    }, 'org-history');
+  }
   const orgHistory =
-    process.env.OVERCLI_ORG_HISTORY === 'off'
+    !historyRepo
       ? null
       : new OrgHistory({
-          repo: new OrgHistoryRepo(path.join(host().dataDir(), 'org-history')),
+          repo: historyRepo,
           snapshot: () => {
             const res = exportOrgBundle(engines.org, engines.processes, historian, 'server', engines.access, { forHistory: true });
             return res.ok ? res.bundle : null;
@@ -617,4 +628,11 @@ function slackDirectory(): () => Promise<SlackPerson[]> {
     cache = { at: Date.now(), people: res.data };
     return res.data;
   };
+}
+
+/// Whether `dir` is `root` or inside it.
+function isWithin(dir: string, root: string): boolean {
+  const d = path.resolve(dir);
+  const r = path.resolve(root);
+  return d === r || d.startsWith(r + path.sep);
 }
