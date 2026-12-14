@@ -293,6 +293,22 @@ export function runSession(run: FlowRun, input: StatusFeedInput): StatusSession 
   const state = run.state;
   const pos = runStepPosition(run);
   const steps = pos ? { steps: { position: pos.position, total: pos.total } } : {};
+  // A run that is not running can still have a turn going: you talking to
+  // one of its participants after it finished or paused. That's your own
+  // conversation, worker run or not, so it shows as working (or as needing
+  // you, when that turn asks for something) instead of "Finished".
+  if (state.kind !== 'running') {
+    const talk = liveParticipant(run, input.runners);
+    if (talk) {
+      const pending = pendingRequest(talk.runner.events);
+      return {
+        ...base,
+        state: pending ? 'needsYou' : 'working',
+        line: `${talk.name} · ${pending?.line ?? (talk.runner.activityLabel?.trim() || 'Working')}`,
+        since: talk.runner.runningSince ?? null,
+      };
+    }
+  }
   if (state.kind === 'paused') {
     if (!runNeedsYou(run, input.now, input.touchedAt)) return null;
     const line = [stepLine(run), pauseReasonLabel(run) ?? 'Paused'].filter(Boolean).join(' · ');
@@ -309,6 +325,20 @@ export function runSession(run: FlowRun, input: StatusFeedInput): StatusSession 
     return state.success
       ? { ...base, state: 'done', line: 'Finished', since: endedAt }
       : { ...base, state: 'failed', line: 'Failed', since: endedAt };
+  }
+  return null;
+}
+
+/// The first of a run's participants with a turn running, and its name.
+function liveParticipant(
+  run: FlowRun,
+  runners: StatusFeedInput['runners'],
+): { name: string; runner: RunnerSlice } | null {
+  for (const [participantId, convId] of Object.entries(run.conversationIds ?? {})) {
+    const runner = runners[convId];
+    if (!runner?.isRunning) continue;
+    const p = run.flowSnapshot.participants?.find((x) => x.id === participantId);
+    return { name: p?.name?.trim() || participantId, runner };
   }
   return null;
 }

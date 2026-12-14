@@ -401,6 +401,7 @@ export class OrgHistoryRepo {
 
 function pushFailure(text: string): string {
   const t = text.toLowerCase();
+  if (/overcli: not running git/.test(t)) return 'The server\u2019s git guard wouldn\u2019t push from the history repository: its config names an address the server doesn\u2019t trust.';
   if (/src refspec|does not match any/.test(t)) return 'Nothing has been saved yet to push.';
   if (/authentication failed|could not read username|invalid username|permission .* denied|\b403\b|\b401\b/.test(t)) return 'The address refused the sign-in. Check the token can write to that repository.';
   if (/not found|\b404\b/.test(t)) return 'There is no repository at that address, or the token can\u2019t see it.';

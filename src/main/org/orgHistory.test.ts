@@ -330,3 +330,16 @@ describe.skipIf(!hasGit)('the history kept in git', () => {
     expect(pushes).toBe(4);
   }, 30_000);
 });
+
+describe('a push the server git guard refused', () => {
+  it('says so, rather than the push just not going through', async () => {
+    const dir = tmp();
+    const repo = new OrgHistoryRepo(dir, runGit, async () => {
+      throw Object.assign(new Error('Command failed: git push'), { stderr: `overcli: not running git in ${dir}: its own config sets remote.backup.url, which could send the server's credentials elsewhere or start a program.` });
+    });
+    repo.setBackup('https://example.com/acme/history.git');
+    const res = await repo.push();
+    expect(res.ok).toBe(false);
+    expect(res.why).toMatch(/git guard/);
+  });
+});

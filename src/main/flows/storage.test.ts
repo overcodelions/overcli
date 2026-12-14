@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useTestHost } from '../testHost';
 
-import { deleteFlow, flowContentHash, loadAllFlows, saveFlow, validateFlowYaml } from './storage';
+import { deleteFlow, flowContentHash, loadAllFlows, loadAllFlowsRecent, saveFlow, validateFlowYaml } from './storage';
 import { parseFlowYaml } from '../../shared/flows/yaml';
 
 let userDataDir = '';
@@ -204,5 +204,43 @@ describe('contentHash', () => {
     fs.writeFileSync(file, VALID_YAML.replace('tools: [Read]', 'tools: [Read, Bash]'));
     const second = loadAllFlows({ projectPaths: [projectPath] }).find((f) => f.filePath === file)!;
     expect(second.contentHash).not.toBe(first.contentHash);
+  });
+});
+
+describe('loadAllFlowsRecent', () => {
+  beforeEach(() => {
+    userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-flows-recent-'));
+    settings = {};
+  });
+  afterEach(() => {
+    fs.rmSync(userDataDir, { recursive: true, force: true });
+  });
+
+  const flow = (id: string) => {
+    const f = parseFlowYaml({ yaml: VALID_YAML, id, source: 'user', filePath: '' });
+    if (!f) throw new Error('fixture failed to parse');
+    return f;
+  };
+
+  it('reads the flows once for asks close together, and again once they are stale', () => {
+    expect(saveFlow({ flow: flow('acme-research'), target: 'user' }).ok).toBe(true);
+    const first = loadAllFlowsRecent({}, 1_000);
+    expect(first.map((f) => f.id)).toEqual(['acme-research']);
+    // A file written behind its back is not seen while the read is fresh…
+    const dir = path.dirname(loadAllFlows()[0].filePath!);
+    fs.copyFileSync(loadAllFlows()[0].filePath!, path.join(dir, 'acme-weekly.yaml'));
+    expect(loadAllFlowsRecent({}, 2_500)).toBe(first);
+    // …and is once it isn't.
+    expect(loadAllFlowsRecent({}, 3_100).map((f) => f.id)).toEqual(['acme-research', 'acme-weekly']);
+  });
+
+  it('forgets at once when a flow is saved or deleted in the app, or the projects change', () => {
+    loadAllFlowsRecent({}, 1_000);
+    expect(saveFlow({ flow: flow('acme-research'), target: 'user' }).ok).toBe(true);
+    expect(loadAllFlowsRecent({}, 1_001).map((f) => f.id)).toEqual(['acme-research']);
+    expect(deleteFlow({ flowId: 'acme-research', source: 'user' }).ok).toBe(true);
+    expect(loadAllFlowsRecent({}, 1_002)).toEqual([]);
+    const cached = loadAllFlowsRecent({}, 1_003);
+    expect(loadAllFlowsRecent({ projectPaths: [userDataDir] }, 1_004)).not.toBe(cached);
   });
 });

@@ -160,7 +160,7 @@ import {
   WEBHOOK_TOKEN_ENV,
   WEBHOOK_TOKEN_KEY,
 } from './webhookNotify';
-import { loadAllFlows, saveFlow, deleteFlow, validateFlowYaml } from './flows/storage';
+import { loadAllFlows, loadAllFlowsRecent, saveFlow, deleteFlow, validateFlowYaml } from './flows/storage';
 import { answerOnlyFlow, teamHireJobDescription, teamPieceFlow, type TeamHireRequest } from '../shared/flows/team';
 import { buildWorkerShare, describeImport, importWorkerYaml } from './flows/workerShare';
 import { buildCiDeploy, buildFlowCiDeploy, type CiWorkspace } from '../shared/flows/ciDeploy';
@@ -912,7 +912,7 @@ export function registerIpc(): void {
       (flowRuntime?.listRuns() ?? []).filter((r) => r.workerId === workerId && (r.state.kind === 'running' || r.state.kind === 'paused')),
     flowsFor: (ids) => {
       const byId = new Map(
-        loadAllFlows({ projectPaths: Store.load().projects.map((p) => p.path) }).map((f) => [f.id, f]),
+        loadAllFlowsRecent({ projectPaths: Store.load().projects.map((p) => p.path) }).map((f) => [f.id, f]),
       );
       return ids.flatMap((id) => {
         const f = byId.get(id);

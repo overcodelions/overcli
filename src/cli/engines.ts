@@ -29,7 +29,7 @@ import { isEphemeralWorker, setUnlistedWorkerTools } from '../shared/org/ephemer
 import { workerFilesDir } from '../main/flows/workerFiles';
 import { randomUUID } from 'node:crypto';
 import { projectIdFor } from '../main/projectIds';
-import { loadAllFlows, saveFlow } from '../main/flows/storage';
+import { loadAllFlows, loadAllFlowsRecent, saveFlow } from '../main/flows/storage';
 import { answerOnlyFlow, teamPieceFlow } from '../shared/flows/team';
 import { draftFlowFromPrompt } from '../main/flows/drafter';
 import { workerOrigin } from '../shared/flows/worker';
@@ -369,7 +369,7 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
     // ran through the worker's first flow — a worker given a repo's flow
     // still answered with its research flow.
     flowsFor: (ids) => {
-      const byId = new Map(loadAllFlows({ projectPaths: Store.load().projects.map((p) => p.path) }).map((f) => [f.id, f]));
+      const byId = new Map(loadAllFlowsRecent({ projectPaths: Store.load().projects.map((p) => p.path) }).map((f) => [f.id, f]));
       return ids.flatMap((id) => {
         const f = byId.get(id);
         return f ? [{ id: f.id, name: f.name, ...(f.description ? { description: f.description } : {}), steps: f.steps.map((s) => s.id), stepTools: f.steps.map((s) => ({ ...(s.role ? { role: s.role } : {}), ...(s.effect ? { effect: s.effect } : {}), ...(s.tools ? { tools: s.tools } : {}) })) }] : [];

@@ -257,6 +257,30 @@ describe('flow runs', () => {
     expect(buildStatusSummary(withRuns(runs, { runOpenedAt: { ok: NOW, bad: NOW } })).sessions).toEqual([]);
     expect(buildStatusSummary(withRuns(runs, { now: NOW + RUN_ENDED_VISIBLE_MS + 5000 })).sessions).toEqual([]);
   });
+
+  it('shows a finished run as working while you talk to one of its participants', () => {
+    const done = run('r', {
+      state: { kind: 'done', success: true },
+      attempts: [{ endedAt: NOW - 1000 }],
+      conversationIds: { reviewer: 'c1' },
+      flowSnapshot: { name: 'Release notes', steps: [], participants: [{ id: 'reviewer', name: 'Reviewer' }] },
+    });
+    const live = { c1: runner({ isRunning: true, runningSince: NOW - 500, activityLabel: 'Running tests' }) };
+    // Opened, long ago, and a worker's: still shown, because the turn is yours.
+    const s = buildStatusSummary({
+      ...withRuns({ r: { ...done, workerId: 'w1' } as FlowRun }, { runOpenedAt: { r: NOW } }),
+      runners: live,
+      now: NOW + RUN_ENDED_VISIBLE_MS + 5000,
+    });
+    expect(s.sessions).toEqual([
+      expect.objectContaining({ id: 'r', kind: 'run', state: 'working', line: 'Reviewer · Running tests' }),
+    ]);
+
+    const asking = { c1: runner({ isRunning: true, events: [user(), permission('p1')] }) };
+    const q = buildStatusSummary({ ...withRuns({ r: done }), runners: asking });
+    expect(q.sessions[0]).toMatchObject({ state: 'needsYou', line: 'Reviewer · Wants to use Bash' });
+    expect(q.sessions[0].approval).toBeUndefined();
+  });
 });
 
 describe('spend today', () => {
