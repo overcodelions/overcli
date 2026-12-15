@@ -1,0 +1,16 @@
+{
+  // Type-checks the org console's script (src/cli/console/js). The pieces have
+  // no import or export, so they share one global scope, as they do in the
+  // page, where they run inside one function. Not strict: this is plain JS.
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "target": "ES2020",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "types": [],
+    "skipLibCheck": true
+  },
+  "include": ["src/cli/console/js/*.js"]
+}

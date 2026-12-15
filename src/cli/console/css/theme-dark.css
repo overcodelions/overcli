@@ -1,0 +1,15 @@
+
+  --bg: #161619; --side: #0d0d10; --head: #202026; --panel: #1b1b20; --panel-2: #23232a; --line: #2c2c33; --line-2: #3a3a43;
+  --field: #121215; --field-line: #686874;
+  --ink: #ececf1; --muted: #b0b0ba; --faint: #8e8e98; --solid: #ececf1; --solid-ink: #17171c;
+  --go: #7c8bff; --go-ink: #10121f; --go-soft: rgba(124, 139, 255, 0.16);
+  --tu-work: #6b7af0; --tu-wait: #c0863a;
+  --ok: #4ccf8f; --ok-soft: rgba(76, 207, 143, 0.13);
+  --chip-ink-l: 84%; --chip-bg-a: 0.22;
+  --chart: #6b7af0;
+  --info: #7cb4ff; --info-soft: rgba(124, 180, 255, 0.14);
+  --violet: #b896ff; --violet-soft: rgba(184, 150, 255, 0.14);
+  --need: #f2b04a; --need-ink: #241700; --need-soft: rgba(242, 176, 74, 0.14);
+  --bad: #ff8f84; --bad-ink: #2a0703; --bad-soft: rgba(255, 143, 132, 0.13); --bad-line: rgba(255, 143, 132, 0.35);
+  --shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 1px 2px rgba(0, 0, 0, 0.35);
+  color-scheme: dark;

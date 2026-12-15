@@ -1,23 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { CONSOLE_JS } from './consoleAssets';
 
-// The console is one big script edited in place. A helper cut out by an edit
-// (it happened: reachView went with the function next to it) only shows up as
-// "x is not defined" on the page that calls it. This catches it here.
+// The console's script (src/cli/console/js) as the page gets it. A name that
+// isn't defined anywhere is caught by `npm run typecheck:console`; this checks
+// the joined script still parses, and the helpers below on their own.
 describe('the console script', () => {
   it('parses as JavaScript (an escape lost in the template string breaks the whole page)', () => {
     expect(() => new Function(CONSOLE_JS)).not.toThrow();
-  });
-
-  it('defines every view, card and helper it calls', () => {
-    // Code only: drop string literals and comments so words in copy don't count.
-    const code = CONSOLE_JS.replace(/\/\/[^\n]*/g, '').replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"/g, "''");
-    const params = [...code.matchAll(/function\s*[\w$]*\s*\(([^)]*)\)/g)].flatMap((m) => m[1].split(',').map((x) => x.trim()).filter(Boolean));
-    const defined = new Set([...code.matchAll(/function\s+([A-Za-z_$][\w$]*)\s*\(/g)].map((m) => m[1]).concat([...code.matchAll(/(?:var|let|const)\s+([A-Za-z_$][\w$]*)\s*=/g)].map((m) => m[1])).concat(params));
-    const called = new Set([...code.matchAll(/(?<![\w$.\\])([a-z][A-Za-z0-9]*)\s*\(/g)].map((m) => m[1]));
-    const browser = new Set(['if', 'for', 'while', 'switch', 'catch', 'function', 'return', 'typeof', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'requestAnimationFrame', 'fetch', 'encodeURIComponent', 'decodeURIComponent', 'parseInt', 'parseFloat', 'isNaN', 'alert', 'confirm', 'open']);
-    const missing = [...called].filter((n) => !defined.has(n) && !browser.has(n));
-    expect(missing).toEqual([]);
   });
 });
 

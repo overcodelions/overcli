@@ -1,5 +1,8 @@
 import type http from 'node:http';
+import { get as httpGet } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import zlib from 'node:zlib';
+import { CONSOLE_JS } from './consoleAssets';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
@@ -196,6 +199,37 @@ describe('control plane HTTP', () => {
     expect(await page.text()).toContain('/console.js');
     expect((await fetch(`${base}/console.js`)).status).toBe(200);
     expect((await fetch(`${base}/healthz`)).status).toBe(200);
+  });
+
+  it('sends the console script compressed, and a 304 once the browser has it', async () => {
+    // Raw http, not fetch: fetch asks for and undoes the compression itself.
+    const raw = (path: string, headers: Record<string, string>) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>((resolve, reject) => {
+        httpGet(`${base}${path}`, { headers }, (res) => {
+          const chunks: Buffer[] = [];
+          res.on('data', (c: Buffer) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode!, headers: res.headers, body: Buffer.concat(chunks) }));
+        }).on('error', reject);
+      });
+    const br = await raw('/console.js', { 'Accept-Encoding': 'gzip, deflate, br' });
+    expect(br.status).toBe(200);
+    expect(br.headers['content-encoding']).toBe('br');
+    expect(br.headers.vary).toBe('Accept-Encoding');
+    expect(zlib.brotliDecompressSync(br.body).toString('utf8')).toBe(CONSOLE_JS);
+    const plain = await raw('/console.js', {});
+    expect(plain.headers['content-encoding']).toBeUndefined();
+    expect(plain.body.toString('utf8')).toBe(CONSOLE_JS);
+    const cached = await raw('/console.js', { 'Accept-Encoding': 'br', 'If-None-Match': String(br.headers.etag) });
+    expect(cached.status).toBe(304);
+    expect(cached.body.length).toBe(0);
+    for (const path of ['/console.css', '/docs.js', '/docs.css', '/icon.svg']) {
+      const r = await raw(path, { 'Accept-Encoding': 'gzip' });
+      expect(r.status, path).toBe(200);
+      expect(r.headers.etag, path).toBeTruthy();
+      expect(r.headers['x-content-type-options'], path).toBe('nosniff');
+    }
+    // An API answer is never compressed.
+    expect((await raw('/healthz', { 'Accept-Encoding': 'br, gzip' })).headers['content-encoding']).toBeUndefined();
   });
 
   it('refuses data without a token', async () => {

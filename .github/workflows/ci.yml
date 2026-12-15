@@ -59,6 +59,7 @@ jobs:
           node -e "const p=require('./package.json'), l=require('./package-lock.json'); if (p.version !== l.version || p.version !== l.packages[''].version) { console.error('Version mismatch: package.json=' + p.version + ', package-lock.json=' + l.version + ', package-lock root=' + l.packages[''].version); process.exit(1); }"
 
       - run: npm run typecheck
+      - run: npm run typecheck:console
 
       - run: npm test
 
