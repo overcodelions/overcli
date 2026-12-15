@@ -377,6 +377,10 @@ export interface TeamTask {
   startFrom?: string;
   /// Its plan started without anyone approving it (`TeamCheckpoints.approvePlan`).
   selfStarted?: boolean;
+  /// Tried again as this task (tryAgain): whoever waits on it follows there.
+  retriedAs?: UUID;
+  /// Someone read the pack and signed it off (accept).
+  packAccepted?: boolean;
   /// Short title the coordinator gives the task once it has planned it.
   title?: string;
   status: TeamTaskStatus;
@@ -645,6 +649,17 @@ export function shortfall(task: Pick<TeamTask, 'pack'>): { label: string; why: s
   const outcome = task.pack?.outcome;
   if (outcome !== 'partial' && outcome !== 'failed') return null;
   return { label: outcome === 'failed' ? 'Couldn’t do it' : 'Partly done', why: task.pack?.missing ?? '' };
+}
+
+/// The task a waiting process should read: the last retry of `taskId`.
+export function taskAfterRetries<T extends { id: string; retriedAs?: string }>(tasks: readonly T[], taskId: string): T | undefined {
+  let t = tasks.find((x) => x.id === taskId);
+  for (let hops = 0; t?.retriedAs && hops < 20; hops++) {
+    const next = tasks.find((x) => x.id === t!.retriedAs);
+    if (!next) break;
+    t = next;
+  }
+  return t;
 }
 
 /// Whether a plan waits for someone to approve it.

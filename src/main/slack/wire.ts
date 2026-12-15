@@ -27,7 +27,7 @@ import { TestSystemsService, testSystemsServerScript } from '../org/testSystems'
 import { checkSystem, discoverSystem } from '../org/testSystemsServer';
 import { TEST_SYSTEMS_FILE, TEST_SYSTEMS_VERSION, TEST_SYSTEMS_TOOL, type TestSystemsFile } from '../../shared/testSystems';
 import { makeNotifyPerson, type NotifyPerson } from './notifyPerson';
-import { talkNotInPack } from '../../shared/flows/team';
+import { shortfall, talkNotInPack, taskAfterRetries } from '../../shared/flows/team';
 import type { AboutCard } from './aboutCards';
 import { postedName } from './deliver';
 import { isMissingScope, setChannelGuard, slackConnectCheck, listPeople, unescapeSlack, downloadFile, fetchMessage, fetchRecent, openIm, fetchThread, deleteMessage, addReaction, lookupByEmail, openView, permalink, postMessage, slackRead, updateMessage, uploadFile } from './slackApi';
@@ -403,15 +403,18 @@ export function createOrgControl(
         });
     },
     task: (taskId) => {
-      const t = engines.teams?.()?.list().tasks.find((x) => x.id === taskId);
+      const t = taskAfterRetries(engines.teams?.()?.list().tasks ?? [], taskId);
       if (!t) return null;
+      // A pack that fell short and nobody signed off holds the process.
+      const short = t.status === 'done' && !t.packAccepted ? shortfall(t) : null;
       return {
-        status: t.status,
+        id: t.id,
+        status: short ? 'failed' : t.status,
         ...(t.title ? { title: t.title } : {}),
         ...(t.pack ? { pack: { summary: t.pack.summary, files: t.pack.files } } : {}),
         ...(talkNotInPack(t) ? { discussed: true } : {}),
         ...(t.code?.branch ? { branch: t.code.branch } : {}),
-        ...(t.error ? { error: t.error } : {}),
+        ...(short ? { error: `Its pack fell short${short.why ? `: ${short.why}` : '.'}` } : t.error ? { error: t.error } : {}),
         ...(t.waiting ? { waiting: t.waiting.message } : {}),
       };
     },

@@ -23,6 +23,8 @@ import { isSamePath } from '@shared/pathScope';
 import { deleteFlowRunWithDirtyGuard } from './deleteRun';
 import { FlowMonogram } from './FlowMonogram';
 import { SidebarMarker } from '../SidebarMarker';
+import { PinButton } from '../PinButton';
+import { runTabKey } from '../../conversationTabs';
 
 /// True when the run's orchestrator is running, or any of its
 /// participant convs is currently streaming (e.g. you're hijack-chatting
@@ -254,36 +256,43 @@ export function ActiveFlowRow({
   }
 
   return (
-    <button
-      onClick={onClick}
-      onDoubleClick={() => setRenameValue(run.title ?? '')}
+    <div
       className={
-        'sidebar-row group mt-0.5 flex w-full items-center gap-1 rounded px-2 py-1 text-left text-xs ' +
+        'sidebar-row group mt-0.5 flex w-full items-center gap-1 rounded pr-1 text-xs ' +
         'text-ink-muted hover:bg-card-strong hover:text-ink hover:border-card'
       }
-      title={`${runTitle(run)} · ${ownerName} · ${run.state.kind}${isLive ? ' (responding)' : ''}${unreviewed ? ' — finished with unreviewed changes' : ''} — double-click to rename`}
     >
-      <SidebarMarker color={restColor} active={isLive} completed={completed} />
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">
-          {runTitle(run)}
-          {/* The Active section has no StateBadge, so the dot rides on the
-              title itself — same amber, same meaning as the Flows row. */}
-          {unreviewed && (
-            <span
-              className="ml-1 inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500 align-middle"
-              aria-label="finished with unreviewed changes"
-            />
-          )}
+      <button
+        onClick={onClick}
+        onDoubleClick={() => setRenameValue(run.title ?? '')}
+        className="flex min-w-0 flex-1 items-center gap-1 py-1 pl-2 text-left"
+        title={`${runTitle(run)} · ${ownerName} · ${run.state.kind}${isLive ? ' (responding)' : ''}${unreviewed ? ' — finished with unreviewed changes' : ''} — double-click to rename`}
+      >
+        <SidebarMarker color={restColor} active={isLive} completed={completed} />
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">
+            {runTitle(run)}
+            {/* The Active section has no StateBadge, so the dot rides on the
+                title itself — same amber, same meaning as the Flows row. */}
+            {unreviewed && (
+              <span
+                className="ml-1 inline-block h-1.5 w-1.5 flex-shrink-0 rounded-full bg-amber-500 align-middle"
+                aria-label="finished with unreviewed changes"
+              />
+            )}
+          </span>
+          <span className="block truncate text-[9px] leading-3.5 text-ink-faint">
+            {ownerKind === 'workspace' ? 'workspace · ' : ''}
+            {/* Named for its WORKER, not its project: this run is one nobody
+                started by hand, and the row has to say so before you click it. */}
+            {ownerKind === 'worker' ? `${ownerName} · worker` : ownerName}
+          </span>
         </span>
-        <span className="block truncate text-[9px] leading-3.5 text-ink-faint">
-          {ownerKind === 'workspace' ? 'workspace · ' : ''}
-          {/* Named for its WORKER, not its project: this run is one nobody
-              started by hand, and the row has to say so before you click it. */}
-          {ownerKind === 'worker' ? `${ownerName} · worker` : ownerName}
-        </span>
-      </span>
-    </button>
+      </button>
+      {/* A worker's run leaves this section when it stops, pinned or not, so
+          it doesn't offer a pin it wouldn't honour. */}
+      {ownerKind !== 'worker' && <PinButton pinKey={runTabKey(run.id)} />}
+    </div>
   );
 }
 

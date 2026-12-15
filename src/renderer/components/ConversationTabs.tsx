@@ -19,7 +19,7 @@ import { SidebarMarker } from './SidebarMarker';
 import { FlowMonogram } from './flows/FlowMonogram';
 import { useFlowsStore } from '../flowsStore';
 import { parseTabKey, runTabKey } from '../conversationTabs';
-import { flowRunTitle } from '@shared/flows/schema';
+import { flowRunTitle, isWorkerRun } from '@shared/flows/schema';
 
 export function ConversationTabStrip() {
   const tabs = useStore((s) => s.conversationTabs);
@@ -315,6 +315,13 @@ function ConversationTab({
   const poppedOut = useStore((s) => s.poppedOutConversationIds.includes(id));
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const [dropHere, setDropHere] = useState(false);
+  const pin = usePinMenuItem(id);
+  // A worker's run leaves Working on when it stops, so a pin wouldn't hold.
+  const isWorkerRunTab = useFlowsStore((s) => {
+    const tab = parseTabKey(id);
+    const run = tab.kind === 'run' ? s.runs[tab.id] : undefined;
+    return !!run && isWorkerRun(run);
+  });
   // A deleted conversation leaves the strip via the store; this only covers
   // the moment in between. A run that hasn't loaded still shows, as a
   // placeholder you can close.
@@ -411,7 +418,11 @@ function ConversationTab({
           <MenuAt
             at={menuAt}
             onClose={() => setMenuAt(null)}
-            items={[...(active ? [] : [{ label: 'Open', run: () => useStore.getState().activateTab(id) }]), ...closeItems]}
+            items={[
+              ...(active ? [] : [{ label: 'Open', run: () => useStore.getState().activateTab(id) }]),
+              ...(pin && !info.missing && !isWorkerRunTab ? [pin] : []),
+              ...closeItems,
+            ]}
           />
         ))}
     </div>
@@ -499,6 +510,18 @@ export interface ConversationMenuItem {
   run: () => void;
 }
 
+/// Pin or unpin a tab key. Null when the Working on section is turned off:
+/// there would be nowhere for the pin to show.
+function usePinMenuItem(key: string): ConversationMenuItem | null {
+  const pinned = useStore((s) => s.settings.pinnedWork?.includes(key) ?? false);
+  const sectionShown = useStore((s) => s.settings.showActiveSidebarSection ?? true);
+  if (!sectionShown) return null;
+  return {
+    label: pinned ? 'Unpin from Working on' : 'Pin to Working on',
+    run: () => void useStore.getState().togglePinnedWork(key),
+  };
+}
+
 /// Right-click actions for a conversation, shared by the tab strip and the
 /// sidebar: open it, open it beside the current one, or in its own window.
 export function ConversationContextMenu({
@@ -516,6 +539,8 @@ export function ConversationContextMenu({
   const split = useStore((s) => s.splitConversationId);
   const poppedOut = useStore((s) => s.poppedOutConversationIds.includes(id));
 
+  const pin = usePinMenuItem(id);
+
   const store = useStore.getState();
   const items: (ConversationMenuItem | 'sep')[] = [];
   if (id !== selected) items.push({ label: 'Open', run: () => store.selectConversation(id) });
@@ -529,6 +554,7 @@ export function ConversationContextMenu({
     if (id === split) items.push({ label: 'Close the side view', run: () => store.closeSplit() });
     items.push({ label: 'Open in new window', run: () => void store.popOutConversation(id) });
   }
+  if (pin) items.push(pin);
   if (extra.length) items.push('sep', ...extra);
   return <MenuAt at={at} onClose={onClose} items={items} />;
 }

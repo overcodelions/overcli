@@ -48,6 +48,9 @@ export interface ActiveCandidate<T> {
   ///
   /// Defaults to 0: no history, no extended slot, no effect on order.
   momentum?: number;
+  /// Position in the user's own pinned list, when they pinned this. A pinned
+  /// row is always shown, above the rest, in pin order.
+  pinRank?: number;
 }
 
 /// The most recent items always stay in Active, however long they've been
@@ -101,6 +104,10 @@ export const ACTIVE_MOMENTUM_FLOOR = 3;
 /// this still one of the things I'm working on", which is a question about
 /// history, and it is useless for "which of these did I touch last", which is
 /// the question the eye asks of a list's first row.
+///
+/// Pins sit outside all of that: they come first, never expire, and use up
+/// neither the cap nor the floor, so pinning several things doesn't cost you
+/// the recent ones.
 export function selectActiveEntries<T>(
   candidates: ActiveCandidate<T>[],
   {
@@ -115,7 +122,10 @@ export function selectActiveEntries<T>(
   const touchedAt = (c: ActiveCandidate<T>) => c.touchedAt ?? c.promptedAt;
   const qualifies = (c: ActiveCandidate<T>) =>
     c.active || touchedAt(c) >= touchCutoff || (c.momentum ?? 0) >= momentumFloor;
-  const ranked = [...candidates].sort(
+  const pinned = candidates
+    .filter((c) => c.pinRank !== undefined)
+    .sort((a, b) => a.pinRank! - b.pinRank!);
+  const ranked = candidates.filter((c) => c.pinRank === undefined).sort(
     (a, b) =>
       Number(qualifies(b)) - Number(qualifies(a)) ||
       touchedAt(b) - touchedAt(a) ||
@@ -123,5 +133,6 @@ export function selectActiveEntries<T>(
   );
   const earned = ranked.filter(qualifies).length;
   const take = Math.min(Math.max(earned, floor), Math.max(cap, floor));
-  return ranked.slice(0, take).sort((a, b) => b.promptedAt - a.promptedAt);
+  const recent = ranked.slice(0, take).sort((a, b) => b.promptedAt - a.promptedAt);
+  return [...pinned, ...recent];
 }

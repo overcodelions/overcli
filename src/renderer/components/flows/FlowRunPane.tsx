@@ -2097,6 +2097,8 @@ function HijackComposer({
   const steerRun = useFlowsStore((s) => s.steerRun);
   const noteUserTurn = useFlowsStore((s) => s.noteUserTurn);
   const [steerError, setSteerError] = useState<string | null>(null);
+  const [sendError, setSendError] = useState<string | null>(null);
+  useEffect(() => setSendError(null), [draftKey]);
   // Short-lived acknowledgement on the button itself. The queued strip above
   // the composer is the durable signal, but it appears away from the cursor —
   // without this, a successful hold looks identical to a click that did
@@ -2147,12 +2149,21 @@ function HijackComposer({
   const sendTurn = (prompt: string, attachments: Attachment[], clearComposer: boolean) => {
     // Resumes the participant's own step session, so the chat continues the
     // thread the step ran on — see sendParticipantTurn.
-    void sendParticipantTurn({
+    setSendError(null);
+    sendParticipantTurn({
       run,
       participantId: participant.id,
       prompt,
       attachments,
       serviceWorkspaceIds,
+    }).catch((err: unknown) => {
+      setSendError(err instanceof Error ? err.message : String(err));
+      if (!clearComposer) return;
+      // Refused, so hand the message back, unless another is being written.
+      const s = useStore.getState();
+      if (s.conversationDrafts[draftKey] || s.conversationAttachments[draftKey]?.length) return;
+      s.setDraft(draftKey, prompt);
+      for (const a of attachments) s.addAttachment(draftKey, a);
     });
     if (!clearComposer) return;
     setDraft(draftKey, '');
@@ -2223,6 +2234,7 @@ function HijackComposer({
           </button>
         </div>
       )}
+      {sendError && <div className="text-[11px] text-amber-500 px-0.5">{sendError}</div>}
       {steerError && <div className="text-[11px] text-amber-500 px-0.5">{steerError}</div>}
       {chromeGuard.banner}
       {designGuard.banner}

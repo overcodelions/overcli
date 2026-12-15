@@ -2,8 +2,8 @@
 // its steps, and for whoever may change it, the flow builder on its own copy.
 //
 // The builder is the one the Flows tab uses, pointed at the server: Save
-// sends the flow back as YAML and the server decides what holds (its models
-// stay as they are, for everyone; only the worker's own tools; a flow other
+// sends the flow back as YAML and the server decides what holds (a model
+// changes only for the worker's manager or an admin; only the worker's own tools; a flow other
 // workers run is copied for this one unless you change it for everyone and
 // manage them all). What it said comes back here.
 

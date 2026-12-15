@@ -18,6 +18,7 @@ import {
 import { pathBasename } from '@shared/workspaceNames';
 
 import type { ActiveCandidate } from '../activeSection';
+import { runTabKey } from '../conversationTabs';
 import {
   ACTIVE_CONVERSATION_WINDOW_MS,
   conversationActivityAt,
@@ -149,12 +150,15 @@ export function collectActiveCandidates(
   /// The roster, for naming a worker run after its worker. Optional so the
   /// section still builds before the workers store has loaded.
   workers: Record<string, { name: string }> = {},
+  /// `settings.pinnedWork`: tab keys, in pin order.
+  pinnedWork: readonly string[] = [],
 ): ActiveCandidate<ActiveItem>[] {
   const cutoff = now - ACTIVE_CONVERSATION_WINDOW_MS;
   // Runs waiting on the user get a longer leash than runs that merely
   // finished recently — see WAITING_RUN_WINDOW_MS.
   const waitingCutoff = now - WAITING_RUN_WINDOW_MS;
   const out: ActiveCandidate<ActiveItem>[] = [];
+  const pinRanks = new Map(pinnedWork.map((key, rank) => [key, rank]));
 
   const pushConversation = (
     conv: Conversation,
@@ -175,6 +179,7 @@ export function collectActiveCandidates(
         selection.lastSelectedAt[conv.id] ?? 0,
       ),
       momentum: conversationMomentum(conv, now),
+      pinRank: pinRanks.get(conv.id),
     });
   };
 
@@ -228,6 +233,7 @@ export function collectActiveCandidates(
         selection.lastOpenedAtByRun[run.id] ?? 0,
       ),
       momentum: flowMomentum(run, now),
+      pinRank: pinRanks.get(runTabKey(run.id)),
     });
   }
 

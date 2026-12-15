@@ -35,6 +35,8 @@ type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
 /// A team's task as a process reads it.
 export interface ProcessTaskLook {
+  /// The task actually read, when a retry replaced the one asked for.
+  id?: string;
   status: 'planning' | 'questions' | 'proposed' | 'running' | 'waiting' | 'review' | 'done' | 'failed' | 'cancelled' | 'queued';
   title?: string;
   pack?: { summary: string; files: string[] };
@@ -1344,6 +1346,14 @@ export class ProcessService {
         this.block(def, item, byWorker ? 'Its ask to the worker is gone.' : 'Its team task is gone.');
         changed = true;
         continue;
+      }
+      if (!byWorker && task.id && task.id !== item.taskId) {
+        item.taskId = task.id;
+        // The retry is fresh work: what stopped the last one no longer holds.
+        delete item.blocked;
+        delete item.stageNote;
+        delete item.ownerTurn;
+        changed = true;
       }
       const owner = this.stageOwner(def, stage).name;
       const note =

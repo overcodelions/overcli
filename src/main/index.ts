@@ -1506,7 +1506,13 @@ export function registerIpc(): void {
 
   // Everything arriving here was typed into the app by a person who is
   // watching, so the chat permission policy applies. See SendArgs.interactive.
-  ipcMain.handle('runner:send', (_e, args) => runner!.send({ ...args, interactive: true }));
+  ipcMain.handle('runner:send', (_e, args) => {
+    const res = runner!.send({ ...args, interactive: true });
+    if (!res.ok) {
+      log('warn', 'runner.refused', `${args.backend} conv=${args.conversationId} model=${args.model || '-'} :: ${res.error}`);
+    }
+    return res;
+  });
   ipcMain.handle('runner:prewarm', (_e, args) => runner!.prewarm({ ...args, prompt: '', interactive: true }));
   ipcMain.handle('runner:stop', (_e, { conversationId }) => runner!.stop(conversationId));
   ipcMain.handle('runner:newConversation', (_e, { conversationId }) => runner!.newConversation(conversationId));

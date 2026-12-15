@@ -6,6 +6,26 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ### Added
 - **GPT-6.3 Astra is the codex frontier pick,** with GPT-6.2 Astra and GPT-6 Astra as fallbacks for a CLI or account that predates it. Flows pinned to an older Astra are offered the upgrade.
+- **Pin chats and flow runs to Working on.** Use the pin on a row there, or right-click a chat anywhere and pick **Pin to Working on**. Pinned rows stay at the top until you unpin them, on top of the recent ones.
+- **overgo in the status pill and menu bar.** What overgo has waiting on you shows beside your chats. Approving there decides only the step that was shown, and the server checks it too. (#1572)
+- **Ask a worker by name on a pull request (org server).** A comment that @mentions a worker, or opens with its name, goes to that worker when it comes from someone it works for there. (#1572)
+- **Teams can start a plan without approval.** Turn off **Approve the plan** and a team's plan starts as soon as it is made. A plan that hires still waits, and a plan nobody approved pre-approves nothing: members ask before acting outside. (#1581)
+- **Packs say whether they delivered.** Each pack is marked delivered, partly done or couldn't do it, with what is missing, and **Try again** runs it as a fresh task that knows what went wrong. (#1581)
+- **The coordinator plans around what each member can reach,** and the team page shows the gaps. (#1581)
+
+### Changed
+- **Enter sends your own answer when the assistant is asking.** Shift+Enter adds a new line. With several questions, Enter moves to the next one and sends from the last.
+- **Settings save automatically.** (#1572)
+- **The console loads faster (org server).** Its files are sent compressed (brotli or gzip) and cached by ETag. (#1598)
+
+### Fixed
+- **A message that can't be sent says why.** Chats and flow steps show the reason instead of sitting there with no reply, and a flow step's message goes back in the box. Refused sends are logged too.
+- **A finished run you are still talking to stays on the status pill,** as working, or as needing you when that turn asks for something. (#1591)
+- **History backup pushes get through the server's git guard (org server).** (#1591)
+- **Console sign-in only leads home or to pairing (org server),** never to an address taken from the link. (#1598)
+- **Try again inside a process** carries the process on with the new task, and a pack that fell short and nobody signed off holds the process instead of moving on.
+- **A refused first message in a forked chat keeps the fork's history** for the resend.
+- **⌥⌘A / ⌥⌘D answer only the request the status pill is showing.**
 
 ## [0.29.1] - 2026-12-10
 

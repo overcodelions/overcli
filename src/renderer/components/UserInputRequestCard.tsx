@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { UserInputQuestion, UserInputRequestInfo, UUID } from '@shared/types';
 import { useStore } from '../store';
+import { sendsOnEnter } from '../sendsOnEnter';
 
 const OTHER_OPTION_LABEL = 'None of the above';
 const OTHER_OPTION_DESCRIPTION = 'Optionally add details below.';
@@ -18,6 +19,7 @@ export function UserInputRequestCard({
   );
   const [notes, setNotes] = useState<Record<number, string>>({});
   const [submitted, setSubmitted] = useState(!!info.submitted);
+  const cardRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (info.submitted) setSubmitted(true);
@@ -40,8 +42,19 @@ export function UserInputRequestCard({
     void respondUserInput(conversationId, info.requestId, answers);
   };
 
+  // Enter answers. With several questions it steps to the next one first, so
+  // it can't send answers to questions you haven't reached.
+  const onAnswerKey = (e: KeyboardEvent<HTMLElement>) => {
+    if (!sendsOnEnter(e)) return;
+    e.preventDefault();
+    const fields = Array.from(cardRef.current?.querySelectorAll<HTMLElement>('[data-answer-field]') ?? []);
+    const next = fields[fields.indexOf(e.currentTarget) + 1];
+    if (next && !e.metaKey && !e.ctrlKey) next.focus();
+    else submit();
+  };
+
   return (
-    <div className="rounded-lg border border-blue-500/35 bg-blue-500/15 dark:bg-blue-500/[0.12] text-xs">
+    <div ref={cardRef} className="rounded-lg border border-blue-500/35 bg-blue-500/15 dark:bg-blue-500/[0.12] text-xs">
       <div className="px-3 py-1.5 border-b border-blue-500/30 text-[10px] uppercase tracking-wide text-blue-800 dark:text-blue-200 font-semibold">
         Assistant is asking
       </div>
@@ -98,6 +111,8 @@ export function UserInputRequestCard({
                     value={notes[qi] ?? ''}
                     disabled={submitted}
                     onChange={(e) => setNotes((cur) => ({ ...cur, [qi]: e.target.value }))}
+                    onKeyDown={onAnswerKey}
+                    data-answer-field
                     placeholder={hasOptions ? 'Add notes (optional)' : 'Type your answer (optional)'}
                     className="px-2.5 py-1.5 rounded border border-blue-500/30 bg-blue-500/5 text-ink placeholder:text-ink-faint outline-none focus:border-blue-500"
                   />
@@ -106,6 +121,8 @@ export function UserInputRequestCard({
                     value={notes[qi] ?? ''}
                     disabled={submitted}
                     onChange={(e) => setNotes((cur) => ({ ...cur, [qi]: e.target.value }))}
+                    onKeyDown={onAnswerKey}
+                    data-answer-field
                     placeholder={hasOptions ? 'Add notes (optional)' : 'Type your answer (optional)'}
                     rows={hasOptions ? 2 : 3}
                     className="px-2.5 py-1.5 rounded border border-blue-500/30 bg-blue-500/5 text-ink placeholder:text-ink-faint outline-none focus:border-blue-500 resize-y min-h-[56px]"

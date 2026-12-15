@@ -11,6 +11,7 @@
 // that reflects the conversation.
 
 import { useFlowsStore } from '../../flowsStore';
+import { sendToRunner } from '../../runnerSend';
 import { attachMentionedServiceLogs } from '../../serviceLogContext';
 import type { FlowRun } from '@shared/flows/schema';
 import type { Attachment } from '@shared/types';
@@ -24,7 +25,8 @@ export function newConversationId(): string {
 }
 
 /// Send `prompt` to `participantId` on `run`. Resolves to the conversation id
-/// it went to — minted when this participant has not spoken yet.
+/// it went to — minted when this participant has not spoken yet. Rejects with
+/// the reason when the turn is refused.
 export async function sendParticipantTurn(args: {
   run: FlowRun;
   participantId: string;
@@ -42,7 +44,7 @@ export async function sendParticipantTurn(args: {
     views: (ids) => window.overcli.invoke('services:viewAll', ids),
     log: (workspaceId, serviceId) => window.overcli.invoke('services:log', { workspaceId, serviceId }),
   }).catch(() => prompt);
-  void window.overcli.invoke('runner:send', {
+  const refused = await sendToRunner({
     conversationId,
     prompt: outgoing,
     displayText: prompt,
@@ -57,6 +59,7 @@ export async function sendParticipantTurn(args: {
     chrome: run.chrome,
     attachments: args.attachments ?? [],
   });
+  if (refused) throw new Error(refused);
   useFlowsStore.getState().noteUserTurn(run.id);
   return conversationId;
 }

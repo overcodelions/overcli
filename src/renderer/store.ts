@@ -44,6 +44,7 @@ import {
   InitRepoFailure,
 } from '@shared/types';
 import { buildResponseModePrompt } from './responseMode';
+import { sendToRunner } from './runnerSend';
 import { withoutMissingWorktree } from './missingWorktree';
 import { TIERS, modelTier, resolvePreset } from '@shared/reboundPresets';
 import { effortForBackend } from '@shared/effort';
@@ -127,6 +128,7 @@ import {
   pickDefaultBackend,
   startingPermissionMode,
 } from './components/conversationHeaderHelpers';
+import { togglePinned } from './places';
 import { isSupportedPremiumModel, latestAtTier, premiumModelsForBackend } from '@shared/modelCatalog';
 import type { PaletteScope } from './components/sheets/commandPalette';
 const ALL_BACKENDS: Backend[] = ['claude', 'codex', 'gemini', 'copilot', 'ollama'];
@@ -411,6 +413,8 @@ interface StoreState {
   saveWorkspaces(): Promise<void>;
   saveColosseums(): Promise<void>;
   saveSettings(next: AppSettings): Promise<void>;
+  /// Pin a chat or flow run to Working on, or unpin it. Takes a tab key.
+  togglePinnedWork(key: string): Promise<void>;
   toggleFlowStar(flow: { source: Flow['source']; id: string }): Promise<void>;
 
   // Project / workspace mutations
@@ -1906,6 +1910,11 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!backendSettingsChanged(prev, next)) return;
     await get().refreshBackendHealth();
     await get().refreshInstalledReviewers();
+  },
+
+  async togglePinnedWork(key) {
+    const { settings } = get();
+    await get().saveSettings({ ...settings, pinnedWork: togglePinned(settings.pinnedWork ?? [], key) });
   },
 
   async toggleFlowStar(flow) {
@@ -3737,6 +3746,7 @@ export const useStore = create<StoreState>((set, get) => ({
         conversationAttachments: nextAtts,
       };
     });
+    const wasRunning = getRunner(conversationId)?.isRunning ?? false;
     useRunnersStore.getState().patchRunner(conversationId, (runner) => {
       const nextPending = new Set(runner.pendingLocalUserIds);
       nextPending.add(optimisticUserId);
@@ -3842,13 +3852,6 @@ export const useStore = create<StoreState>((set, get) => ({
       // than the notes themselves (visibleUserPrompt).
       outgoingPrompt = wrapAgentContext(conv.pendingContextUpdate, outgoingPrompt);
     }
-    if (conv.forkPreamble || conv.pendingContextUpdate) {
-      mutateConversation(set, get, conversationId, (c) => ({
-        ...c,
-        forkPreamble: undefined,
-        pendingContextUpdate: undefined,
-      }));
-    }
     outgoingPrompt = buildResponseModePrompt(
       outgoingPrompt,
       conv.responseStyle ?? 'normal',
@@ -3893,7 +3896,7 @@ export const useStore = create<StoreState>((set, get) => ({
     // can tell whether THIS chat moved it (see captureWorkBranch).
     noteTurnStartBranch(get(), conversationId);
 
-    await window.overcli.invoke('runner:send', {
+    const refused = await sendToRunner({
       conversationId,
       prompt: outgoingPrompt,
       // Always preserve the human-authored form for main-process echoes. The
@@ -3929,6 +3932,23 @@ export const useStore = create<StoreState>((set, get) => ({
       allowedDirs: backend === 'claude' ? computeAllowedDirs(get(), conversationId) : undefined,
       claudeTransport: backend === 'claude' ? get().settings.claudeTransport ?? 'cli' : undefined,
     });
+    if (refused) {
+      // Nothing started, so no event will clear the optimistic running state.
+      // A follow-up refused mid-turn leaves the turn already going alone.
+      useRunnersStore.getState().patchRunner(conversationId, (runner) => ({
+        errorMessage: refused,
+        isRunning: wasRunning && runner.isRunning,
+        activityLabel: wasRunning ? runner.activityLabel : undefined,
+      }));
+    } else if (conv.forkPreamble || conv.pendingContextUpdate) {
+      // Only once the send was accepted: a refused one is sent again, and
+      // must still carry the fork's history and the queued notes.
+      mutateConversation(set, get, conversationId, (c) => ({
+        ...c,
+        forkPreamble: c.forkPreamble === conv.forkPreamble ? undefined : c.forkPreamble,
+        pendingContextUpdate: c.pendingContextUpdate === conv.pendingContextUpdate ? undefined : c.pendingContextUpdate,
+      }));
+    }
 
     await saveConversationState(get);
   },
