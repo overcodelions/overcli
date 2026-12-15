@@ -51,8 +51,15 @@ function renderSsoDone() {
       if (x.ok === false) { box.lastChild.remove(); append(box, [h('p', { class: 'msg err', role: 'alert', text: x.error }), h('a', { class: 'btn go', href: '/sso/start?next=%2F', text: 'Try again' })]); return; }
       store(TOKEN_KEY, x.token);
       state.me = null;
-      var next = q.get('next') || '/';
-      location.replace(/^\/(?!\/)/.test(next) ? next : '/');
+      location.replace(afterSignIn(q.get('next')));
     });
+}
+
+/// Where a sign-in goes next: back to pairing a device, or home. Built here
+/// from those two, never the address as given: anyone can write a link to
+/// this page, and a browser reads "/\evil.example" as another site.
+function afterSignIn(next) {
+  var pair = /^\/pair\?code=([A-Za-z0-9-]+)$/.exec(next || '');
+  return pair ? '/pair?code=' + encodeURIComponent(pair[1]) : '/';
 }
 

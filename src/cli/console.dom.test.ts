@@ -19,6 +19,7 @@ type Reply = { status?: number; type?: string; json?: unknown; text?: string };
 type Page = {
   state: Record<string, unknown>;
   hashFor: () => string;
+  afterSignIn: (next: string | null) => string;
   fromHash: () => void;
   api: (method: string, path: string, body?: unknown) => Promise<unknown>;
   peoplePicker: (people: Array<{ name: string; slackUserId?: string }>, chosen: string[], label: string) => { node: El; value: () => string[] };
@@ -48,7 +49,7 @@ function boot(opts: { hash?: string; token?: string; reply?: (c: Call) => Reply 
     const type = r.type ?? 'application/json';
     return new Response(r.text ?? JSON.stringify(r.json ?? { ok: true, people: [] }), { status: r.status ?? 200, headers: { 'Content-Type': type } });
   };
-  const page = w.eval(`(function () {\n'use strict';\n${BODY}\nreturn { state: state, hashFor: hashFor, fromHash: fromHash, api: api, peoplePicker: peoplePicker, ruleSection: ruleSection, h: h, watchForm: watchForm };\n})()`) as Page;
+  const page = w.eval(`(function () {\n'use strict';\n${BODY}\nreturn { state: state, hashFor: hashFor, afterSignIn: afterSignIn, fromHash: fromHash, api: api, peoplePicker: peoplePicker, ruleSection: ruleSection, h: h, watchForm: watchForm };\n})()`) as Page;
   return { page, w, calls, doc: w.document };
 }
 
@@ -101,6 +102,22 @@ describe('the address bar', () => {
     w.location.hash = 'people';
     page.fromHash();
     expect([page.state.tab, page.state.setupTab]).toEqual(['setup', 'people']);
+  });
+});
+
+describe('after a company sign-in', () => {
+  it('goes back to pairing a device, or home', () => {
+    const { page } = boot();
+    expect(page.afterSignIn('/pair?code=ABC-DEF')).toBe('/pair?code=ABC-DEF');
+    expect(page.afterSignIn('/')).toBe('/');
+    expect(page.afterSignIn(null)).toBe('/');
+  });
+
+  it('never leaves this site, however the address is written', () => {
+    const { page } = boot();
+    for (const next of ['//evil.example', '/\\evil.example', '/\t/evil.example', 'https://evil.example', 'javascript:alert(1)', '/pair?code=A//evil.example', '/pair?code=A&next=//evil.example', '/pair?code=A\n']) {
+      expect(page.afterSignIn(next), JSON.stringify(next)).toBe('/');
+    }
   });
 });
 
