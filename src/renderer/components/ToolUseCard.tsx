@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { CommandFileChange, ToolResultBlock, ToolUseBlock, UUID } from '@shared/types';
+import { sendsOnEnter } from '../sendsOnEnter';
 import { useStore } from '../store';
 import { openPathWithHighlight, useInsideSubagentDrawer, useOpenFile } from '../openFile';
 import { useRunnerEvents, useSubagentEvents, useTaskProgress } from '../runnersStore';
@@ -590,7 +591,7 @@ function AskUserQuestionCard({
     (questions.length > 0 && questions.every((_, i) => (selections[i]?.size ?? 0) > 0));
 
   const submit = () => {
-    if (!canSubmit || !convId) return;
+    if (submitted || !canSubmit || !convId) return;
     if (hasOther) {
       void send(convId, otherTrimmed);
       setSubmitted(true);
@@ -681,7 +682,7 @@ function AskUserQuestionCard({
             disabled={submitted}
             onChange={(e) => setOther(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+              if (sendsOnEnter(e)) {
                 e.preventDefault();
                 submit();
               }

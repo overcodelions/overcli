@@ -721,8 +721,9 @@ export class TeamEngine {
     const marker = '\n\nTHE LAST TRY FELL SHORT';
     const ask = `${from.brief.split(marker)[0]}${marker}${short.why ? `: ${short.why}` : '.'} Do it another way: don't repeat what didn't work.`;
     const res = this.continueAsNew(taskId, ask, { conversation: true });
-    if (res.ok && from.status === 'review') {
-      from.status = 'done';
+    if (res.ok) {
+      from.retriedAs = res.task.id;
+      if (from.status === 'review') from.status = 'done';
       this.persist(from);
     }
     return res;
@@ -1468,6 +1469,7 @@ export class TeamEngine {
     if (!task) return { ok: false, error: 'That task no longer exists.' };
     if (task.status !== 'review') return { ok: false, error: 'There is no pack waiting for review.' };
     task.status = 'done';
+    task.packAccepted = true;
     task.finishedAt = task.finishedAt ?? this.now();
     this.persist(task);
     return { ok: true };
@@ -1652,10 +1654,9 @@ export class TeamEngine {
           ...(piecesActFreely(team) && !stage.fromRoom && !task.selfStarted ? { allowExternalActions: true } : {}),
           ...(a.grant?.length ? { externalActionGrant: a.grant } : {}),
           // Learning what each member knows only reads: nothing to approve.
-          // Any other piece is part of a plan someone approved (or a team
-          // set to run plans without asking), which covers what the piece
-          // needs. Work the room handed off started on the model's say-so.
-          ...(task.kind === 'learn' ? { readOnly: true } : !stage.fromRoom ? { planApproved: true } : {}),
+          // Any other piece is part of a plan someone approved, which covers
+          // what the piece needs. Work the room handed off started on the model's say-so.
+          ...(task.kind === 'learn' ? { readOnly: true } : !stage.fromRoom && !task.selfStarted ? { planApproved: true } : {}),
           // Code that merges into the task branch is checked first, by the
           // member's own check step, when its flow has one. A piece with the
           // stage to itself works on the task branch directly: nobody else is

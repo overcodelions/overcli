@@ -119,7 +119,9 @@ describe('answering', () => {
   it('answers only the request that can be answered in place', () => {
     const plan = session({ id: 'p', state: 'needsYou', line: 'Plan ready for review' });
     const org = session({ id: 'o', kind: 'org', state: 'needsYou', line: 'needs approval: push' });
-    expect(topApproval(summary([org, plan, ask]))?.id).toBe('a');
+    // Something else leads the strip: the keys answer nothing.
+    expect(topApproval(summary([org, plan, ask]))).toBeNull();
+    expect(topApproval(summary([ask, org, plan]))?.id).toBe('a');
     expect(answerFor(org, true)).toBeNull();
     expect(orgDecision(org, true)).toBeNull();
     const step = session({

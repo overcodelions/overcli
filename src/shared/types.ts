@@ -1418,6 +1418,9 @@ export interface AppSettings {
   /// Places pinned to the top of the Places sidebar — project and workspace
   /// ids, in the order they show.
   pinnedPlaces?: string[];
+  /// Chats and flow runs held at the top of Working on, in the order they
+  /// show. Same keys as the tab strip: a conversation id, or `run:<id>`.
+  pinnedWork?: string[];
   /// Set once the user has opened Flows → Schedules. Until then the segment
   /// carries a discovery glow. Persisted rather than per-session so the hint
   /// doesn't come back every launch — a highlight that never retires is one

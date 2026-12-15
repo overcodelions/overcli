@@ -9,6 +9,7 @@
 // its tools in view. Everything goes to the server it lives on, and the
 // server decides who may do what.
 
+import { sendsOnEnter } from '../../../sendsOnEnter';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { OrgServerStatus } from '@shared/types';
 import { Markdown } from '../../Markdown';
@@ -759,12 +760,6 @@ function exchanges(parts: Thread[], asks: Map<string, Ask>): Array<{ said: Threa
     else out.push({ said: p, steps: [] });
   }
   return out;
-}
-
-/// Enter sends, as in every chat here; Shift+Enter is a new line. ⌘/Ctrl+Enter
-/// too. Never while an input method is still composing a character.
-export function sendsOnEnter(e: { key: string; shiftKey: boolean; nativeEvent: { isComposing?: boolean } }): boolean {
-  return e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing;
 }
 
 /// The box at the foot of the page: solid, pinned, Enter sends; Shift+Enter for a new line.

@@ -888,7 +888,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         "Have overgo write a change to one of a worker's flows from plain words (e.g. \"run the tests before you push\"). Returns the new flow, what changed and a draftId; nothing is saved. " +
         'Pass draftId from an earlier draft to change that draft again. Then try_flow_change on a past run, or save_flow_change, with the draftId: never copy the yaml back, it is long and slow to resend. ' +
         'If other workers share the flow (worker_flows\' sharedWith), say before saving that it will become this worker\'s own copy. ' +
-        'It never changes which model a step uses: what it asked for and kept is in notChanged; say so. ' +
+        "It may change which model a step uses, for the worker's manager or an admin and only to a model the server offers; anything asked for that the server kept is in notChanged: say so. " +
         'To have it post results to Slack, just say so ("post the top 10 to channel C…"): it adds a step that uses the server\'s notify call.',
       inputSchema: { worker: z.string(), flowId: z.string(), ask: z.string().min(1).max(ASK_MAX), draftId: z.string().optional(), yaml: z.string().optional().describe('Only for a flow you wrote by hand; a draft goes by draftId.') },
     },
@@ -904,7 +904,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
       description:
         "Save a drafted flow change by its draftId, from draft_flow_change, so the worker works that way from its next run. " +
         "If other workers run the same flow (worker_flows' sharedWith), the worker gets its own copy and theirs is left as it was, unless everyone is set: " +
-        "then it changes for all of them, which needs you to manage them all or be an admin. Tell the person which happened: the result's said and copied, and anything in notChanged (a flow change never changes a step's model).",
+        "then it changes for all of them, which needs you to manage them all or be an admin. Tell the person which happened: the result's said and copied, and anything in notChanged (a model changes only for the worker's manager or an admin, and only to a model the server offers).",
       inputSchema: { worker: z.string(), flowId: z.string(), draftId: z.string().optional(), yaml: z.string().optional().describe('Only for a flow you wrote by hand; a draft goes by draftId.'), everyone: z.boolean().optional() },
     },
     async ({ worker, flowId, draftId, yaml, everyone }) => {

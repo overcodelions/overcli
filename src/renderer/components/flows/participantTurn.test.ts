@@ -14,6 +14,7 @@ import type { FlowRun } from '@shared/flows/schema';
 const invoke = vi.fn();
 beforeEach(() => {
   invoke.mockReset();
+  invoke.mockResolvedValue({ ok: true });
   noteUserTurn.mockReset();
   (globalThis as unknown as { window: unknown }).window = { overcli: { invoke } };
 });
@@ -55,6 +56,14 @@ describe('sendParticipantTurn', () => {
     const conv = await sendParticipantTurn({ run, participantId: 'builder', prompt: 'hi' });
     expect(conv).not.toBe('conv-r');
     expect(invoke.mock.calls[0][1]).toMatchObject({ conversationId: conv, sessionId: undefined, model: 'claude-sonnet-5' });
+  });
+
+  it('rejects with the reason when the turn is refused, and notes no user turn', async () => {
+    invoke.mockResolvedValue({ ok: false, error: 'Its worktree is being tidied away.' });
+    await expect(sendParticipantTurn({ run, participantId: 'reviewer', prompt: 'x' })).rejects.toThrow(
+      'Its worktree is being tidied away.',
+    );
+    expect(noteUserTurn).not.toHaveBeenCalled();
   });
 
   it('refuses a participant the run does not have', async () => {

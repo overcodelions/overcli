@@ -37,6 +37,7 @@ import {
   continuationLines,
   TEAM_ROLLOVER_AGE_MS,
   answerOnlyFlow,
+  taskAfterRetries,
 } from './team';
 
 const roster = [
@@ -867,5 +868,14 @@ describe('what the pack doesn’t have yet', () => {
     expect(talkNotInPack({ room: { messages: [msg('you')] } })).toBe(false);
     expect(talkNotInPack({ room: { messages: [msg('you'), msg('coordinator', 'broke', { failed: true })] } })).toBe(false);
     expect(talkNotInPack({})).toBe(false);
+  });
+});
+
+describe('taskAfterRetries', () => {
+  it('follows retries to the last one', () => {
+    const tasks = [{ id: 'a', retriedAs: 'b' }, { id: 'b', retriedAs: 'c' }, { id: 'c' }];
+    expect(taskAfterRetries(tasks, 'a')?.id).toBe('c');
+    expect(taskAfterRetries(tasks, 'c')?.id).toBe('c');
+    expect(taskAfterRetries(tasks, 'x')).toBeUndefined();
   });
 });

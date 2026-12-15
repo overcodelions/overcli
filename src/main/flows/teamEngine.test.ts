@@ -59,6 +59,7 @@ function makeHarness(opts: {
     id: string;
     projectPath?: string;
     allowExternalActions?: boolean;
+    planApproved?: boolean;
     externalActionGrant?: string[];
     baseBranch?: string;
     adoptWorktrees?: { branch: string; repos: Array<{ worktreePath: string }> };
@@ -174,6 +175,7 @@ function makeHarness(opts: {
         id,
         projectPath: args.projectPath,
         allowExternalActions: args.allowExternalActions,
+        planApproved: args.planApproved,
         externalActionGrant: args.externalActionGrant,
         baseBranch: args.baseBranch,
         adoptWorktrees: args.adoptWorktrees,
@@ -1841,6 +1843,7 @@ describe('TeamEngine: a result that falls short', () => {
     const all = h.engine.list().tasks;
     expect(all.find((t) => t.id === 't0')).toMatchObject({ status: 'done' });
     const next = all.find((t) => t.id !== 't0')!;
+    expect(all.find((t) => t.id === 't0')!.retriedAs).toBe(next.id);
     expect(next.brief).toBe("Count them\n\nTHE LAST TRY FELL SHORT: Needs a script. Do it another way: don't repeat what didn't work.");
     expect(h.engine.tryAgain('t0').ok).toBe(false);
   });
@@ -1874,6 +1877,7 @@ describe('TeamEngine without plan approval', () => {
     h.engine.brief('team-1', 'Ship it');
     await flush();
     expect(h.commissions.map((c) => c.allowExternalActions)).toEqual([undefined, undefined]);
+    expect(h.commissions.map((c) => c.planApproved)).toEqual([undefined, undefined]);
   });
 
   it('still waits for a plan that hires, and its approval counts', async () => {
@@ -1886,6 +1890,7 @@ describe('TeamEngine without plan approval', () => {
     h.engine.approve(task(h).id);
     await flush();
     expect(h.commissions.map((c) => c.allowExternalActions)).toEqual([true, true]);
+    expect(h.commissions.map((c) => c.planApproved)).toEqual([true, true]);
   });
 
   it('waits when the setting is turned back on while it plans', async () => {

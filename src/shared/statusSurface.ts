@@ -176,11 +176,11 @@ export function topState(summary: StatusSummary | null): StatusSessionState | nu
   return STATUS_STATE_ORDER.find((s) => summary.counts[s] > 0) ?? null;
 }
 
-/// The request the keyboard and the pill's strip answer: the first one that
-/// can be answered in place. Only ever the one on show.
+/// The request the keyboard answers: the one the strip shows, and only when it can be answered in place. Null when something else leads the strip.
 export function topApproval(summary: StatusSummary | null): (StatusSession & { approval: NonNullable<StatusSession['approval']> }) | null {
-  const s = summary?.sessions.find((x) => x.state === 'needsYou' && x.approval);
-  return s && s.approval ? (s as StatusSession & { approval: NonNullable<StatusSession['approval']> }) : null;
+  const s = stripSession(summary);
+  if (!s || s.state !== 'needsYou' || !s.approval || s.kind !== 'chat') return null;
+  return s as StatusSession & { approval: NonNullable<StatusSession['approval']> };
 }
 
 /// What the collapsed strip leads with: what needs you; else the thing that

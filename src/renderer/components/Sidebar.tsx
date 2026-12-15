@@ -13,6 +13,8 @@ import { estimateTidyCandidates } from './sheets/cleanupNudge';
 import { useWorkersStore } from '../workersStore';
 import { ActiveFlowRow, FlowRunRow, flowRunMatchesQuery, runIsLive } from './flows/FlowRunSidebarRow';
 import { SidebarMarker } from './SidebarMarker';
+import { PinButton } from './PinButton';
+import { ConversationContextMenu } from './ConversationTabs';
 import { MomentumMeter, SleepRollup } from './SidebarAtoms';
 import { SidebarStream } from './SidebarStream';
 import { SLEEP_AFTER_MS } from '../sidebarSleep';
@@ -98,6 +100,7 @@ export function Sidebar() {
   const showActiveSection = useStore((s) => s.settings.showActiveSidebarSection ?? true);
   const sidebarLayout = useStore((s) => s.settings.sidebarLayout ?? 'projects');
   const pinnedPlaces = useStore((s) => s.settings.pinnedPlaces) ?? NO_PINS;
+  const pinnedWork = useStore((s) => s.settings.pinnedWork) ?? NO_PINS;
   // Read through getState rather than subscribing to the whole settings
   // object: the switch writes once a click, and a sidebar that re-rendered on
   // every unrelated settings change would be paying for it constantly.
@@ -399,6 +402,7 @@ export function Sidebar() {
           },
           now,
           workers,
+          pinnedWork,
         ),
       ),
     [
@@ -412,6 +416,7 @@ export function Sidebar() {
       openedRunId,
       lastOpenedAtByRun,
       workers,
+      pinnedWork,
     ],
   );
   // The Stream layout's flat list. Built regardless of the current layout so
@@ -1003,27 +1008,38 @@ function RecentConversationRow({
   const completedAt = useRunnerCompletedAt(item.conv.id);
   const completed = !isRunning && !!completedAt;
   const isAgent = isAgentConversation(item.conv);
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
 
   return (
-    <button
-      onClick={onClick}
+    <div
       className={
-        'sidebar-row group mt-0.5 flex w-full items-center gap-1 rounded px-2 py-1 text-left text-xs ' +
+        'sidebar-row group mt-0.5 flex w-full items-center gap-1 rounded pr-1 text-xs ' +
         'text-ink-muted hover:bg-card-strong hover:text-ink hover:border-card'
       }
-      title={`${item.conv.name} · ${item.ownerName}`}
     >
-      <SidebarMarker color={bgColor} active={isRunning} completed={completed} />
-      {isAgent && <span className="text-[10px] text-ink-faint">⎇</span>}
-      <span className="min-w-0 flex-1">
-        <span className="block truncate">{item.conv.name}</span>
-        <span className="block truncate text-[9px] leading-3.5 text-ink-faint">
-          {item.ownerKind === 'workspace' ? 'workspace · ' : ''}
-          {item.ownerName}
+      <button
+        onClick={onClick}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setMenuAt({ x: e.clientX, y: e.clientY });
+        }}
+        className="flex min-w-0 flex-1 items-center gap-1 py-1 pl-2 text-left"
+        title={`${item.conv.name} · ${item.ownerName}`}
+      >
+        <SidebarMarker color={bgColor} active={isRunning} completed={completed} />
+        {isAgent && <span className="text-[10px] text-ink-faint">⎇</span>}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate">{item.conv.name}</span>
+          <span className="block truncate text-[9px] leading-3.5 text-ink-faint">
+            {item.ownerKind === 'workspace' ? 'workspace · ' : ''}
+            {item.ownerName}
+          </span>
         </span>
-      </span>
-      {!isRunning && <MomentumMeter score={momentum} />}
-    </button>
+        {!isRunning && <MomentumMeter score={momentum} />}
+      </button>
+      <PinButton pinKey={item.conv.id} />
+      {menuAt && <ConversationContextMenu id={item.conv.id} at={menuAt} onClose={() => setMenuAt(null)} />}
+    </div>
   );
 }
 

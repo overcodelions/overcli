@@ -67,6 +67,22 @@ const order = (projects: Project[], runs: FlowRun[], runners: any, selection: an
   ).map((c) => (c.entry.kind === 'flow' ? c.entry.run.id : c.entry.conv.id));
 
 describe('collectActiveCandidates', () => {
+  it('ranks pinned chats and runs, and still leaves archived ones out', () => {
+    const picked = collectActiveCandidates(
+      [project('a', [conv('chat'), conv('other'), conv('gone', { hidden: true })])],
+      [],
+      { r1: run('r1') } as Record<UUID, FlowRun>,
+      {},
+      NO_SELECTION,
+      NOW,
+      {},
+      ['run:r1', 'gone', 'chat'],
+    );
+    expect(
+      picked.map((c) => [c.entry.kind === 'flow' ? c.entry.run.id : c.entry.conv.id, c.pinRank]),
+    ).toEqual([['chat', 2], ['other', undefined], ['r1', 0]]);
+  });
+
   // A worker run lives at its worker's desk, not in the project's flow list.
   // Active is the exception, and only while the run is actually happening:
   // this section answers "what is going on right now", and a run nobody

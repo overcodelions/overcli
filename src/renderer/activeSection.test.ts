@@ -15,14 +15,28 @@ function candidate(
     promptedAt = 0,
     touchedAt,
     momentum,
+    pinRank,
   }: Partial<Omit<ActiveCandidate<string>, 'entry'>> = {},
 ): ActiveCandidate<string> {
-  return { entry: name, active, promptedAt, touchedAt, momentum };
+  return { entry: name, active, promptedAt, touchedAt, momentum, pinRank };
 }
 
 const names = (entries: ActiveCandidate<string>[]) => entries.map((e) => e.entry);
 
 describe('selectActiveEntries', () => {
+  it('keeps pins first, in pin order, without using up the recent slots', () => {
+    const busy = Array.from({ length: ACTIVE_SECTION_CAP + 2 }, (_, i) =>
+      candidate(`busy-${i}`, { active: true, promptedAt: 100 - i }),
+    );
+    const picked = selectActiveEntries([
+      ...busy,
+      candidate('second', { promptedAt: 2, pinRank: 1 }),
+      candidate('first', { promptedAt: 1, pinRank: 0 }),
+    ]);
+    expect(names(picked).slice(0, 3)).toEqual(['first', 'second', 'busy-0']);
+    expect(picked).toHaveLength(ACTIVE_SECTION_CAP + 2);
+  });
+
   it('keeps the most recent items when nothing is active', () => {
     const picked = selectActiveEntries([
       candidate('oldest', { promptedAt: 1 }),

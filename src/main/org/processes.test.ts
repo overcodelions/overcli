@@ -102,6 +102,26 @@ describe('processes', () => {
     expect(h.state().items[0].artifacts[0].files).toEqual(['pack/BRIEF.md']);
   });
 
+  it('follows a retried task', () => {
+    const h = harness();
+    const made = h.make();
+    if (!made.ok) throw new Error(made.error);
+    h.svc.submit({ name: 'Riley', slackUserId: 'U0RILEY' }, made.process.id, { brief: 'Let customers export reports to CSV', source: 'slack' });
+    h.tasks.set('task-1', { status: 'failed', error: 'Its pack fell short.' });
+    h.svc.poll();
+    expect(h.state().items[0].blocked).toBeDefined();
+    const notices = h.told.length;
+    h.tasks.set('task-1', { id: 'task-9', status: 'running' });
+    h.svc.poll();
+    expect(h.state().items[0].taskId).toBe('task-9');
+    expect(h.state().items[0].blocked).toBeUndefined();
+    expect(h.state().items[0].stageNote).toBe('Working');
+    h.tasks.set('task-1', { id: 'task-9', status: 'failed', error: 'Its pack fell short.' });
+    h.svc.poll();
+    expect(h.state().items[0].blocked).toBeDefined();
+    expect(h.told.length).toBeGreaterThan(notices);
+  });
+
   it('moves an item through team and people stages, handing each pack on', () => {
     const h = harness();
     const made = h.make();
