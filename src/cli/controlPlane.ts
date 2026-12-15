@@ -63,6 +63,7 @@ import { slackManifestForConsole } from '../main/slack/slackManifest';
 import type { CarryOn, OrgService, SetupPublishInput, TeamPublishInput } from '../main/org/orgService';
 import { AUDIENCE_ROLES, isAdmin, parseAudience, type OrgCaller } from '../shared/org/policy';
 import { CONSOLE_CSS, CONSOLE_HTML, CONSOLE_ICON, CONSOLE_JS } from './consoleAssets';
+import { sendAsset, staticAsset, type StaticAsset } from './staticAsset';
 import { registerOrgTools } from './orgMcpTools';
 import { FileLinks, fileHeaders } from './fileLinks';
 
@@ -185,6 +186,15 @@ export function bearer(req: Pick<http.IncomingMessage, 'headers'>): string | und
   if (value.length <= 7 || value.slice(0, 6).toLowerCase() !== 'bearer' || !/\s/.test(value[6])) return undefined;
   return value.slice(7).trim() || undefined;
 }
+
+/// The console's fixed files, compressed and ETagged (see staticAsset.ts).
+const STATIC_ASSETS = new Map<string, StaticAsset>([
+  ['/console.js', staticAsset('text/javascript; charset=utf-8', CONSOLE_JS)],
+  ['/console.css', staticAsset('text/css; charset=utf-8', CONSOLE_CSS)],
+  ['/docs.js', staticAsset('text/javascript; charset=utf-8', DOCS_JS)],
+  ['/docs.css', staticAsset('text/css; charset=utf-8', DOCS_CSS)],
+  ['/icon.svg', staticAsset('image/svg+xml', CONSOLE_ICON)],
+]);
 
 const ASSET_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
@@ -2141,37 +2151,19 @@ export function createControlPlane(deps: ControlPlaneDeps): http.Server {
           res.writeHead(200, PAGE_HEADERS);
           return res.end(CONSOLE_HTML);
         }
-        if (req.method === 'GET' && path === '/console.js') {
-          res.writeHead(200, { ...ASSET_HEADERS, 'Content-Type': 'text/javascript; charset=utf-8' });
-          return res.end(CONSOLE_JS);
-        }
-        if (req.method === 'GET' && path === '/icon.svg') {
-          res.writeHead(200, { ...ASSET_HEADERS, 'Content-Type': 'image/svg+xml' });
-          return res.end(CONSOLE_ICON);
-        }
+        const asset = req.method === 'GET' ? STATIC_ASSETS.get(path) : undefined;
+        if (asset) return await sendAsset(req, res, asset);
         if (req.method === 'GET' && path === '/fonts/bricolage.woff2') {
           const font = brandFont();
           if (!font) return send(res, 404, 'Not found.');
           res.writeHead(200, { ...ASSET_HEADERS, 'Content-Type': 'font/woff2' });
           return res.end(font);
         }
-        if (req.method === 'GET' && path === '/docs.css') {
-          res.writeHead(200, { ...ASSET_HEADERS, 'Content-Type': 'text/css; charset=utf-8' });
-          return res.end(DOCS_CSS);
-        }
-        if (req.method === 'GET' && path === '/docs.js') {
-          res.writeHead(200, { ...ASSET_HEADERS, 'Content-Type': 'text/javascript; charset=utf-8' });
-          return res.end(DOCS_JS);
-        }
         if (req.method === 'GET' && (path === '/docs' || path.startsWith('/docs/'))) {
           const page = renderDocsPage(path);
           if (!page) return send(res, 404, { ok: false, error: 'No such page in the docs.' });
           res.writeHead(200, PAGE_HEADERS);
           return res.end(page);
-        }
-        if (req.method === 'GET' && path === '/console.css') {
-          res.writeHead(200, { ...ASSET_HEADERS, 'Content-Type': 'text/css; charset=utf-8' });
-          return res.end(CONSOLE_CSS);
         }
 
         const base = loadOrgPolicy().policy.publicUrl ?? originOf(req);

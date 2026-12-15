@@ -324,7 +324,8 @@ src/
   cli/           the headless `overcli` command and `overcli serve`
     serve.ts             the org server: engines, Slack, control plane
     controlPlane.ts      the console's /api, MCP at /mcp
-    consoleAssets.ts     the web console (one dependency-free page)
+    consoleAssets.ts     the web console's loader (one dependency-free page)
+    console/             its script (js/, in run order) and styles (css/)
 deploy/          overgo's Dockerfile, compose file and docs
 ```
 
