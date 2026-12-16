@@ -3753,6 +3753,7 @@ export const useStore = create<StoreState>((set, get) => ({
       return {
         events: [...runner.events, optimisticEvent],
         pendingLocalUserIds: nextPending,
+        userSentAt: Date.now(),
         errorMessage: undefined,
         isRunning: true,
         runningSince: runner.isRunning ? runner.runningSince ?? Date.now() : Date.now(),

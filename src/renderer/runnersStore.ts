@@ -47,6 +47,9 @@ export interface RunnerState {
   activityLabel?: string;
   errorMessage?: string;
   pendingLocalUserIds: Set<UUID>;
+  /// When you last sent a message here (ms). The transcript jumps to the
+  /// latest on it, wherever you had scrolled to.
+  userSentAt?: number;
   /// Current model as reported by system:init events. May diverge from
   /// conv.currentModel if the user switched mid-session.
   currentModel: string;

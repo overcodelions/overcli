@@ -349,21 +349,21 @@ describe('replying in a thread', () => {
     const deps = (h.svc as unknown as { deps: { workers: { runErrand: unknown } } }).deps;
     deps.workers.runErrand = async (_id: string, text: string) => {
       sent.push(text);
-      return { ok: true, result: { orchestrationId: 'o', count: 0, queued: 0, launchedNothing: true, reply: sent.length === 1 ? 'Introw sells co-selling. Track it?' : 'Will do.', choices: ['Yes, track Introw'] } };
+      return { ok: true, result: { orchestrationId: 'o', count: 0, queued: 0, launchedNothing: true, reply: sent.length === 1 ? 'Globex sells co-selling. Track it?' : 'Will do.', choices: ['Yes, track Globex'] } };
     };
-    const first = h.svc.startAsk(pat, 'Triage', 'do you know introw', 'console');
+    const first = h.svc.startAsk(pat, 'Triage', 'do you know globex', 'console');
     if (!first.ok) throw new Error(first.error);
     await first.done;
-    const second = h.svc.startAsk(pat, 'Triage', 'Yes, track Introw', 'console', undefined, `ask:${first.askId}`);
+    const second = h.svc.startAsk(pat, 'Triage', 'Yes, track Globex', 'console', undefined, `ask:${first.askId}`);
     if (!second.ok) throw new Error(second.error);
     await second.done;
-    expect(sent[1]).toContain('I asked: "do you know introw"');
-    expect(sent[1]).toContain('You answered: "Introw sells co-selling. Track it?"');
-    expect(sent[1]).toMatch(/My reply: Yes, track Introw$/);
+    expect(sent[1]).toContain('I asked: "do you know globex"');
+    expect(sent[1]).toContain('You answered: "Globex sells co-selling. Track it?"');
+    expect(sent[1]).toMatch(/My reply: Yes, track Globex$/);
     const t = h.svc.workerThreads(pat, 'Triage');
     if (!t.ok) throw new Error(t.error);
     expect(t.threads).toHaveLength(1);
-    expect(t.threads[0]).toMatchObject({ choices: ['Yes, track Introw'], followUps: [{ prompt: 'Yes, track Introw', stage: 'answered' }] });
+    expect(t.threads[0]).toMatchObject({ choices: ['Yes, track Globex'], followUps: [{ prompt: 'Yes, track Globex', stage: 'answered' }] });
     // A thread id that isn't one is ignored rather than quoted.
     const odd = h.svc.startAsk(pat, 'Triage', 'hi', 'console', undefined, '../../etc');
     if (odd.ok) await odd.done;
