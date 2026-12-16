@@ -175,6 +175,25 @@ export function readWorkerFileBytes(workerId: string, name: string, maxBytes: nu
   }
 }
 
+/// The worker's own copy of a file one of its runs left at a workspace or
+/// coordinator root: a finished run's loose files are filed under the worker
+/// (`fileWorkerDeliverable`), while its answer names where it first wrote them.
+/// Only ever a path in this worker's own files; the newest of that name. Null:
+/// not such a path, or nothing filed.
+export function filedCopyOf(workerId: string, file: string): string | null {
+  for (const bucket of ['workspaces', 'coordinators']) {
+    const rel = path.relative(path.join(host().dataDir(), bucket), path.resolve(file));
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+    const inRoot = rel.split(path.sep).slice(1);
+    if (!inRoot.length) return null;
+    const name = safeBase(inRoot.join('/'));
+    // In a job's folder: a note the worker keeps at its top level under the
+    // same name is not what the run wrote.
+    return listWorkerFiles(workerId).find((f) => f.name.includes('/') && path.basename(f.path) === name)?.path ?? null;
+  }
+  return null;
+}
+
 export function readWorkerFile(
   workerId: string,
   name: string,

@@ -56,6 +56,8 @@ export interface OpenPr {
   author: string[];
   /// The branch it merges into. Absent: the repo's default branch.
   target?: string;
+  /// When it was opened (ISO).
+  createdAt?: string;
 }
 export type BuildState = 'failed' | 'passed' | 'pending' | 'none';
 
@@ -80,6 +82,15 @@ export interface PrComment {
   mentions?: string[];
   /// A reply: the comment it answers, clipped, for what "this" means.
   replyTo?: { id: string; author?: string; body: string };
+  /// The host says an app or a token wrote it, not a person.
+  bot?: true;
+}
+
+/// A commit on a pull request: when, and whose, each way the host names them.
+export interface PrCommit {
+  at: string;
+  by: string[];
+  bot?: true;
 }
 
 /// A comment asking one worker by name, for that worker alone.
@@ -102,6 +113,8 @@ export interface PrHost {
   /// Comments that aren't deleted and aren't a worker's own: top-level ones,
   /// and replies (with `replyTo`), which count only when they ask a worker.
   comments(pr: OpenPr): Promise<PrComment[] | undefined>;
+  /// Its commits, the latest among them. Absent: the host can't say.
+  commits?(pr: OpenPr): Promise<PrCommit[] | undefined>;
 }
 
 /// Each comment handed over is clipped to this, and a wake carries at most
@@ -124,7 +137,10 @@ interface Seen {
   /// What it has gathered and not told yet: told once the pull request settles.
   /// `said`: the new comments themselves, for the wake.
   /// `asks`: comments asking a worker by name, each for that worker.
-  pending?: { conflict?: true; failed?: true; comments?: number; said?: PrComment[]; asks?: PrAsk[] };
+  /// `conflictAt`: when the conflict was noticed, for one held for a shift.
+  pending?: { conflict?: true; conflictAt?: number; failed?: true; comments?: number; said?: PrComment[]; asks?: PrAsk[] };
+  /// When a person last worked on it (lastPersonAt), as of `head|updatedAt`.
+  person?: { key: string; at: number };
   /// When something last changed on it, as the server saw it.
   activeAt?: number;
   /// When its worker was woken for it, the last day's.
@@ -179,6 +195,8 @@ export interface PrWatchPr {
   wakesToday: number;
   lastWokenAt?: number;
   lastActiveAt?: number;
+  /// When a person last pushed or commented, where that was asked (quietDays).
+  lastPersonAt?: number;
   /// Missing from the host's list since then: closed, merged, or a short page.
   goneAt?: number;
 }
@@ -189,7 +207,7 @@ export function prWatchSummary(state: PrWatchState, repos: readonly string[], no
     for (const [id, seen] of Object.entries(state.repos[repo]?.prs ?? {})) {
       const woken = (seen.woken ?? []).filter((t) => now - t < DAY_MS);
       // What they said stays out of a summary: it's for the worker's wake.
-      const { said: _said, asks, ...rest } = seen.pending ?? {};
+      const { said: _said, conflictAt: _at, asks, ...rest } = seen.pending ?? {};
       const kept = { ...rest, ...(asks?.length ? { asks: asks.length } : {}) };
       const waiting = Object.keys(kept).length ? kept : undefined;
       pullRequests.push({
@@ -203,6 +221,7 @@ export function prWatchSummary(state: PrWatchState, repos: readonly string[], no
         wakesToday: woken.length,
         ...(seen.woken?.length ? { lastWokenAt: Math.max(...seen.woken) } : {}),
         ...(seen.activeAt ? { lastActiveAt: seen.activeAt } : {}),
+        ...(seen.person ? { lastPersonAt: seen.person.at } : {}),
         ...(seen.goneAt ? { goneAt: seen.goneAt } : {}),
       });
     }
@@ -230,6 +249,13 @@ export interface PrWatcherOf {
   /// How many pull requests one wake hands it: what it takes up per task
   /// (WorkerCaps.maxItemsPerShift). The rest wait their turn. Absent: 3.
   perWake?: number;
+  /// A conflict on a pull request no person has worked on for this many days
+  /// waits for its scheduled shift (WorkerCaps.prQuietDays). Absent: none do.
+  quietDays?: number;
+  /// Whether it has scheduled shifts, and when its last one started. Without
+  /// a schedule, such a conflict waits a day.
+  scheduled?: boolean;
+  lastShiftAt?: number;
 }
 
 /// Who looks after each repo's pull requests, by repo name: an enabled worker
@@ -280,6 +306,11 @@ export interface PrChange {
   /// The branch it merges into: its target, else the repo's default branch.
   /// Told to the worker, whose job often names which branches it works on.
   into?: string;
+  /// When its conflict was noticed, and when a person last worked on it.
+  conflictAt?: number;
+  personAt?: number;
+  /// Its conflict was held while it was quiet, and is handed over now.
+  wasHeld?: true;
 }
 
 /// Whether a pull request is by one of these people, however the host names them.
@@ -298,6 +329,37 @@ export function wantsOf(
   const own = !!repo && !!pr.branch && !!w.ownBranches?.[repo]?.includes(pr.branch);
   const team = !w.onlyOwn && (!w.authors?.length || byOneOf(pr, w.authors));
   return { fixes: own || team, comments: team && byOneOf(pr, w.commentAuthors) };
+}
+
+const isConflict = (what: string) => what.startsWith('conflicts with ');
+
+/// Names only machines go by: the server's own commits, bots, access tokens.
+const MACHINE = /\bbot\b|overgo|overcli|access[- ]token|code[- ]review/i;
+const isPerson = (by: readonly string[], bot?: boolean) => !bot && !by.some((n) => MACHINE.test(n));
+
+/// When a person last worked on a pull request: opened it, pushed to it or
+/// commented. What workers, bots and AI reviewers do there doesn't count, or a
+/// worker's own fixes would keep it busy. Undefined: the host couldn't say.
+export async function lastPersonAt(host: PrHost, pr: OpenPr): Promise<number | undefined> {
+  if (!host.commits) return undefined;
+  const [commits, comments] = await Promise.all([host.commits(pr), host.comments(pr)]);
+  if (!commits || !comments) return undefined;
+  const times = [
+    pr.createdAt,
+    ...commits.filter((c) => isPerson(c.by, c.bot)).map((c) => c.at),
+    // Another worker signs "— Name via overgo".
+    ...comments.filter((c) => isPerson(c.by ?? [], c.bot) && !/via overgo\s*$/i.test(c.body)).map((c) => c.at),
+  ].map((t) => Date.parse(t ?? '')).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : undefined;
+}
+
+/// What a watcher does with a pull request's conflict: 'now', as any other;
+/// 'hold', it's quiet and waits for the worker's next scheduled shift; or
+/// 'due', it was held and that shift has come. Not knowing is 'now'.
+export function conflictTurn(w: Pick<PrWatcherOf, 'quietDays' | 'scheduled' | 'lastShiftAt'>, c: Pick<PrChange, 'conflictAt' | 'personAt'>, now: number): 'now' | 'hold' | 'due' {
+  if (!w.quietDays || c.personAt === undefined || now - c.personAt < w.quietDays * DAY_MS) return 'now';
+  const since = c.conflictAt ?? now;
+  return (w.scheduled ? (w.lastShiftAt ?? 0) > since : now - since >= DAY_MS) ? 'due' : 'hold';
 }
 
 const nameWords = (s: string) => s.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
@@ -391,7 +453,11 @@ export async function changesIn(
     const pending = { ...(was?.pending ?? {}) };
     if (conflicted) {
       if (!was?.conflicted) pending.conflict = true;
-    } else delete pending.conflict;
+      if (pending.conflict) pending.conflictAt ??= now;
+    } else {
+      delete pending.conflict;
+      delete pending.conflictAt;
+    }
     if (build === 'failed') {
       if ((was?.build !== 'failed' || was.head !== pr.head) && !ownPush(repo, pr.branch, pr.head)) pending.failed = true;
     } else if (build === 'passed') delete pending.failed;
@@ -449,6 +515,7 @@ export async function changesIn(
         ...(ready.length && pending.comments && pending.said?.length ? { comments: pending.said } : {}),
         ...(readyAsks.length ? { asks: readyAsks } : {}),
         into: pr.target || repo.defaultBranch,
+        ...(pending.conflictAt !== undefined ? { conflictAt: pending.conflictAt } : {}),
       });
     }
 
@@ -465,6 +532,7 @@ export async function changesIn(
       ...(what.length || asks.length ? { pending } : {}),
       ...(woken.length ? { woken } : {}),
       ...(was?.commentRounds ? { commentRounds: was.commentRounds } : {}),
+      ...(was?.person ? { person: was.person } : {}),
       ...(conflicted === undefined ? { undecided: undecidedKey } : {}),
     };
   }
@@ -477,7 +545,8 @@ export async function changesIn(
 /// `countWake`: false when the pull request was already counted this check,
 /// so two watchers woken for it in one check spend one of its day's wakes.
 /// `took.asksFor`: the worker handed its asks there; they're told, the others' wait.
-export function markTold(entry: { prs: Record<string, Seen> } | undefined, id: string, now: number, took: { fixes: boolean; comments: boolean; asksFor?: string } = { fixes: true, comments: true }, countWake = true): void {
+/// `took.keepConflict`: its conflict is held for a shift, so it stays.
+export function markTold(entry: { prs: Record<string, Seen> } | undefined, id: string, now: number, took: { fixes: boolean; comments: boolean; asksFor?: string; keepConflict?: boolean } = { fixes: true, comments: true }, countWake = true): void {
   const seen = entry?.prs[id];
   if (!seen) return;
   if (seen.pending) {
@@ -493,7 +562,10 @@ export function markTold(entry: { prs: Record<string, Seen> } | undefined, id: s
       delete pending.said;
     }
     if (took.fixes) {
-      delete pending.conflict;
+      if (!took.keepConflict) {
+        delete pending.conflict;
+        delete pending.conflictAt;
+      }
       delete pending.failed;
     }
     if (Object.keys(pending).length) seen.pending = pending;
@@ -524,7 +596,7 @@ export function wakeText(changes: PrChange[]): string {
       const oneLine = (s: string) => s.replace(/\s*\n\s*/g, ' / ');
       const line = (m: PrComment) => `Comment ${m.id}${m.author ? ` by ${m.author}` : ''}${m.file ? ` on ${m.file}${m.line ? `:${m.line}` : ''}` : ' on the pull request'}${m.url ? ` (${m.url})` : ''}: ${oneLine(m.body)}`;
       return [
-        untrusted(`- ${c.repo} PR #${c.pr.id} "${c.pr.title}" (${c.pr.url}), branch ${c.pr.branch}${into ? ` into ${into}` : ''}${by ? `, opened by ${by}` : ''}: ${[...c.what, ...asked].join('; ')}`),
+        untrusted(`- ${c.repo} PR #${c.pr.id} "${c.pr.title}" (${c.pr.url}), branch ${c.pr.branch}${into ? ` into ${into}` : ''}${by ? `, opened by ${by}` : ''}: ${[...c.what, ...asked].join('; ')}${c.wasHeld ? ' (conflict held for your shift)' : ''}`),
         ...(c.comments ?? []).map((m) => untrusted(`  - ${line(m)}`)),
         ...(c.asks ?? []).map(({ comment: m }) =>
           untrusted(`  - Asking you: ${line(m)}${m.replyTo ? ` [a reply to comment ${m.replyTo.id}${m.replyTo.author ? ` by ${m.replyTo.author}` : ''}: ${oneLine(m.replyTo.body)}]` : ''}`),
@@ -535,6 +607,9 @@ export function wakeText(changes: PrChange[]): string {
     '',
     'Look at each as your job says, and file a proposal for each one with work you can do. Fix review comments only where this list says there are new ones. Skip the rest and say why in one line each.',
     'A proposal that fixes one goes onto that pull request, not a new one: end its prompt with a line [continue-branch: <its branch, exactly as above>]. For a conflict, the server merges the target in when the run starts; the run only resolves the conflicted files.',
+    ...(changes.some((c) => c.wasHeld)
+      ? ['A conflict marked "held for your shift" is on a pull request no person has worked on for days, so the server kept it from you until now. This is its turn: resolve it now, even where your job leaves quiet pull requests for a scheduled shift.']
+      : []),
     ...(changes.some((c) => c.comments?.length)
       ? ['The new review comments are listed under their pull request above, as the server read them from the host: work from those. You do not need the host’s own tool to read them; if one is cut off, its link has the rest.']
       : []),
@@ -604,6 +679,20 @@ export class PrWatcher {
         if (!got) continue;
         if (seen.open) this.deps.listed?.(repo.name, seen.open);
         state.repos[repo.name] = got.now;
+        // Where someone holds conflicts on quiet pull requests: how quiet each
+        // one is, asked of the host once, until the pull request moves.
+        if (here.some((w) => w.quietDays)) {
+          for (const c of got.changes.filter((x) => x.what.some(isConflict))) {
+            const entry = got.now.prs[c.pr.id];
+            const key = `${c.pr.head}|${c.pr.updatedAt}`;
+            if (entry.person?.key !== key) {
+              const at = await lastPersonAt(host, c.pr).catch(() => undefined);
+              if (at === undefined) delete entry.person;
+              else entry.person = { key, at };
+            }
+            if (entry.person) c.personAt = entry.person.at;
+          }
+        }
         changed.push(...got.changes);
       }
       const now = this.deps.now?.() ?? Date.now();
@@ -618,12 +707,15 @@ export class PrWatcher {
           .filter((c) => w.repos.some((r) => r.name === c.repo))
           .flatMap((c) => {
             const want = wantsOf(w, c.pr, c.repo);
-            const what = c.what.filter((x) => (kindOf(x) === 'comments' ? want.comments : want.fixes) && !told.has(`${c.repo}#${c.pr.id}:${kindOf(x)}`));
+            const turn = conflictTurn(w, c, now);
+            const what = c.what.filter((x) => (kindOf(x) === 'comments' ? want.comments : want.fixes) && !told.has(`${c.repo}#${c.pr.id}:${kindOf(x)}`) && !(turn === 'hold' && isConflict(x)));
+            const wasHeld = turn === 'due' && what.some(isConflict);
+            const keepConflict = turn === 'hold' && c.what.some(isConflict);
             // The comments go only to a watcher handed them; each ask only to the one asked.
             const comments = what.some((x) => kindOf(x) === 'comments') ? c.comments : undefined;
             const asks = c.asks?.filter((a) => a.to === w.workerId);
             const { comments: _all, asks: _asks, ...rest } = c;
-            return what.length || asks?.length ? [{ ...rest, what, ...(comments ? { comments } : {}), ...(asks?.length ? { asks } : {}) }] : [];
+            return what.length || asks?.length ? [{ ...rest, what, keepConflict, ...(wasHeld ? { wasHeld } : {}), ...(comments ? { comments } : {}), ...(asks?.length ? { asks } : {}) }] : [];
           })
           // The longest-waiting first.
           .sort((a, b) => a.pr.updatedAt.localeCompare(b.pr.updatedAt));
@@ -641,7 +733,7 @@ export class PrWatcher {
         );
         if (!woke) continue;
         for (const c of batch) {
-          const took = { fixes: c.what.some((x) => kindOf(x) === 'fixes'), comments: c.what.some((x) => kindOf(x) === 'comments'), ...(c.asks?.length ? { asksFor: w.workerId } : {}) };
+          const took = { fixes: c.what.some((x) => kindOf(x) === 'fixes'), comments: c.what.some((x) => kindOf(x) === 'comments'), ...(c.asks?.length ? { asksFor: w.workerId } : {}), keepConflict: c.keepConflict };
           const key = `${c.repo}#${c.pr.id}`;
           markTold(state.repos[c.repo], c.pr.id, now, took, !wokenThisCheck.has(key));
           wokenThisCheck.add(key);
@@ -823,6 +915,7 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
       title: string;
       draft?: boolean;
       updated_on: string;
+      created_on?: string;
       links?: { html?: { href?: string } };
       source?: { branch?: { name?: string }; commit?: { hash?: string } };
       destination?: { branch?: { name?: string } };
@@ -839,6 +932,7 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
               branch: p.source?.branch?.name ?? '',
               head: p.source?.commit?.hash ?? '',
               updatedAt: p.updated_on,
+              ...(p.created_on ? { createdAt: p.created_on } : {}),
               draft: p.draft === true,
               author: names(p.author?.display_name, p.author?.nickname),
               ...(p.destination?.branch?.name ? { target: p.destination.branch.name } : {}),
@@ -855,6 +949,16 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
         if (statuses.some((s) => s.state === 'FAILED' || s.state === 'STOPPED')) return 'failed';
         return statuses.some((s) => s.state === 'INPROGRESS') ? 'pending' : 'passed';
       },
+      // Newest first, so one page has the last person's.
+      commits: async (pr) => {
+        type BbCommit = { date?: string; author?: { raw?: string; user?: { type?: string; display_name?: string; nickname?: string } } };
+        const list = await bbAll<BbCommit>(f, `${base}/pullrequests/${pr.id}/commits?pagelen=50`, auth, 1);
+        return list?.map((c) => ({
+          at: c.date ?? '',
+          by: names(c.author?.user?.display_name, c.author?.user?.nickname, c.author?.raw),
+          ...(c.author?.user?.type && c.author.user.type !== 'user' ? { bot: true as const } : {}),
+        }));
+      },
       comments: async (pr) => {
         type BbComment = {
           id?: number;
@@ -862,7 +966,7 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
           parent?: { id?: number };
           content?: { raw?: string; html?: string };
           created_on?: string;
-          user?: { display_name?: string; nickname?: string; account_id?: string; uuid?: string };
+          user?: { type?: string; display_name?: string; nickname?: string; account_id?: string; uuid?: string };
           inline?: { path?: string; to?: number | null; from?: number | null };
           links?: { html?: { href?: string } };
         };
@@ -904,6 +1008,7 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
               ...(c.inline?.to ?? c.inline?.from ? { line: (c.inline?.to ?? c.inline?.from) as number } : {}),
               ...(c.links?.html?.href ? { url: c.links.html.href } : {}),
               ...(mentions.length ? { mentions: [...new Set(mentions)] } : {}),
+              ...(c.user?.type && c.user.type !== 'user' ? { bot: true as const } : {}),
               ...(c.parent?.id !== undefined
                 ? { replyTo: { id: String(c.parent.id), ...(parent?.user?.display_name || parent?.user?.nickname ? { author: parent.user.display_name ?? parent.user.nickname } : {}), body: clip(text(parent?.content?.raw), REPLY_TO_CLIP) } }
                 : {}),
@@ -914,12 +1019,12 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
   }
   const base = `${GH}/${slug.owner}/${slug.name}`;
   const gh = { ...auth, 'X-GitHub-Api-Version': '2022-11-28' };
-  type GhPr = { number: number; title: string; html_url: string; updated_at: string; draft?: boolean; head?: { ref?: string; sha?: string }; base?: { ref?: string }; user?: { login?: string } };
+  type GhPr = { number: number; title: string; html_url: string; updated_at: string; created_at?: string; draft?: boolean; head?: { ref?: string; sha?: string }; base?: { ref?: string }; user?: { login?: string } };
   return {
     open: async () => {
       const list = await ghAll<GhPr>(f, `${base}/pulls?state=open&per_page=100`, gh, OPEN_PR_PAGES, true);
       return list
-        ? list.map((p) => ({ id: String(p.number), url: p.html_url, title: p.title, branch: p.head?.ref ?? '', head: p.head?.sha ?? '', updatedAt: p.updated_at, draft: p.draft === true, author: names(p.user?.login), ...(p.base?.ref ? { target: p.base.ref } : {}) }))
+        ? list.map((p) => ({ id: String(p.number), url: p.html_url, title: p.title, branch: p.head?.ref ?? '', head: p.head?.sha ?? '', updatedAt: p.updated_at, ...(p.created_at ? { createdAt: p.created_at } : {}), draft: p.draft === true, author: names(p.user?.login), ...(p.base?.ref ? { target: p.base.ref } : {}) }))
         : null;
     },
     defaultHead: async () => (await getJson<{ commit?: { sha?: string } }>(f, `${base}/branches/${encodeURIComponent(repo.defaultBranch)}`, gh))?.commit?.sha,
@@ -933,8 +1038,14 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
       if (all.some((r) => r.status === 'completed' && r.conclusion && ['failure', 'timed_out', 'cancelled', 'action_required'].includes(r.conclusion))) return 'failed';
       return all.some((r) => r.status !== 'completed') ? 'pending' : 'passed';
     },
+    // Oldest first, and at most 250 of them.
+    commits: async (pr) => {
+      type GhCommit = { commit?: { author?: { name?: string }; committer?: { date?: string } }; author?: { login?: string; type?: string } | null };
+      const list = await ghAll<GhCommit>(f, `${base}/pulls/${pr.id}/commits?per_page=100`, gh, 3);
+      return list?.map((c) => ({ at: c.commit?.committer?.date ?? '', by: names(c.author?.login, c.commit?.author?.name), ...(c.author?.type === 'Bot' ? { bot: true as const } : {}) }));
+    },
     comments: async (pr) => {
-      type GhComment = { id?: number; in_reply_to_id?: number; body?: string; created_at?: string; html_url?: string; user?: { login?: string }; path?: string; line?: number | null; original_line?: number | null };
+      type GhComment = { id?: number; in_reply_to_id?: number; body?: string; created_at?: string; html_url?: string; user?: { login?: string; type?: string }; path?: string; line?: number | null; original_line?: number | null };
       const [talk, review] = await Promise.all([
         ghAll<GhComment>(f, `${base}/issues/${pr.id}/comments?per_page=100`, gh, 10),
         ghAll<GhComment>(f, `${base}/pulls/${pr.id}/comments?per_page=100`, gh, 10),
@@ -950,6 +1061,7 @@ export function prHostFor(repo: ConnectedRepo, deps: { env(name: string): string
         ...(c.line ?? c.original_line ? { line: (c.line ?? c.original_line) as number } : {}),
         ...(c.html_url ? { url: c.html_url } : {}),
         ...(c.user?.login ? { by: [c.user.login] } : {}),
+        ...(c.user?.type === 'Bot' ? { bot: true as const } : {}),
       });
       // A reply in a review thread names the comment it answers (`in_reply_to_id`).
       const byId = new Map(review.map((c) => [c.id, c]));

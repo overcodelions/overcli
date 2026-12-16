@@ -134,6 +134,8 @@ export function keeperOf(w: Pick<CiWatch, 'repo' | 'prUrl' | 'workerId'>, keeper
 /// The marker a fix's prompt carries: the orchestrator starts it on this
 /// branch, so the push adds to the same pull request.
 export const continueBranchOf = (prompt: string): string | null => /\[continue-branch: ([^\]\s]+)\]/.exec(prompt)?.[1] ?? null;
+/// Every branch a prompt's markers name.
+export const continueBranchesOf = (prompt: string): string[] => [...prompt.matchAll(/\[continue-branch: ([^\]\s]+)\]/g)].map((m) => m[1]);
 
 const tail = (s: string, n = LOG_TAIL) => (s.length > n ? `…${s.slice(-n)}` : s);
 

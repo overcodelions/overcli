@@ -83,6 +83,18 @@ describe('parseClaudeUsage', () => {
     expect(parseClaudeUsage('', 1_000)).toBeNull();
   });
 
+  it('keeps a line with extra facts between the percentage and the reset', () => {
+    const snap = parseClaudeUsage(
+      `Current week (all models): 20% used · day 2 of 7 · resets Dec 22 at 10am (America/New_York)
+Current week (Fable): 26% used · resets Dec 22 at 10am (America/New_York)`,
+      1_000,
+    )!;
+    expect(snap.windows.map((w) => [w.label, w.usedPercent, w.resetsLabel])).toEqual([
+      ['Week (all models)', 20, 'Dec 22 at 10am'],
+      ['Week (Fable)', 26, 'Dec 22 at 10am'],
+    ]);
+  });
+
   it('survives a missing reset clause', () => {
     const snap = parseClaudeUsage('Current session: 7% used', 1_000)!;
     expect(snap.windows[0].usedPercent).toBe(7);

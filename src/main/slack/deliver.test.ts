@@ -96,6 +96,14 @@ describe('a folder a reply names', () => {
     expect(x.uploads).toEqual(['rows.csv']);
   });
 
+  it('attaches a document the answer talks about where no button opens it, but not a bare pointer', async () => {
+    const x = io({ attachNamed: true });
+    await send(x, `The same 249 everywhere.\n\u2022 The full list is in \`${DIR}/spec.md\`.\nFull write-up: ${DIR}/research.md`);
+    expect(x.uploads).toEqual(['spec.md']);
+    expect(x.posts[0]).toContain('The full list is in `spec.md (attached)`.');
+    expect(x.posts[0]).not.toContain('research');
+  });
+
   it('finds folders, not files, in a reply', () => {
     expect(foldersInReply(`in ${DIR}/ and ${DIR}/spec.md and /a/b/../c/`)).toEqual([DIR]);
   });

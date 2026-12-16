@@ -125,6 +125,8 @@ function narrates(conv: Pick<Conversation, 'transcriptLevel'> | null, settings: 
 import {
   enabledBackends,
   isBackendEnabled,
+  isSameModel,
+  nextTurnModel,
   pickDefaultBackend,
   startingPermissionMode,
 } from './components/conversationHeaderHelpers';
@@ -3773,27 +3775,13 @@ export const useStore = create<StoreState>((set, get) => ({
     }
     const effectivePermissionMode = conv.pendingPermissionMode ?? conv.permissionMode ?? 'default';
 
-    let model =
-      backend === 'codex'
-        ? conv.codexModel ?? conv.currentModel
-        : backend === 'gemini'
-        ? conv.geminiModel ?? conv.currentModel
-        : backend === 'ollama'
-        ? conv.ollamaModel ?? conv.currentModel
-        : backend === 'copilot'
-        ? conv.copilotModel ?? conv.currentModel
-        : conv.claudeModel ?? conv.currentModel;
-
     // Never ship an empty premium model. `buildArgs` omits `--model` when it's
     // blank, and the backend CLI then silently substitutes its own default —
     // so the user runs on a model they didn't pick, with the header still
     // showing the one they did. Resolve the configured default, then the
     // catalog's first id, so the flag is always explicit. (Ollama resolves its
     // own tag from the local pull list below.)
-    if (backend !== 'ollama' && !model) {
-      model =
-        state.settings.backendDefaultModels?.[backend] ?? premiumModelsForBackend(backend)[0] ?? '';
-    }
+    let model = nextTurnModel(conv, backend, state.settings);
 
     if (backend !== 'ollama' && model && !isSupportedPremiumModel(backend, model)) {
       useRunnersStore.getState().patchRunner(conversationId, {
@@ -3897,6 +3885,13 @@ export const useStore = create<StoreState>((set, get) => ({
     // can tell whether THIS chat moved it (see captureWorkBranch).
     noteTurnStartBranch(get(), conversationId);
 
+    // Only Claude reports its model again after a mid-session switch, so say
+    // which one this turn runs on here. A CLI that does report still wins.
+    const priorModel = getRunner(conversationId)?.currentModel ?? '';
+    if (model && !isSameModel(priorModel, model)) {
+      useRunnersStore.getState().patchRunner(conversationId, { currentModel: model });
+    }
+
     const refused = await sendToRunner({
       conversationId,
       prompt: outgoingPrompt,
@@ -3938,6 +3933,7 @@ export const useStore = create<StoreState>((set, get) => ({
       // A follow-up refused mid-turn leaves the turn already going alone.
       useRunnersStore.getState().patchRunner(conversationId, (runner) => ({
         errorMessage: refused,
+        currentModel: priorModel,
         isRunning: wasRunning && runner.isRunning,
         activityLabel: wasRunning ? runner.activityLabel : undefined,
       }));

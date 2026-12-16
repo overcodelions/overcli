@@ -39,9 +39,12 @@ export interface ClaudeUsageSnapshot {
 ///   Current session: 15% used · resets Aug 19 at 6:59pm (America/New_York)
 ///   Current week (all models): 22% used · resets Aug 25 at 10:59am (…)
 ///   Current week (Fable): 9% used · resets Aug 25 at 10:59am (…)
+/// Newer versions put extra facts between the two, and not on every line:
+///   Current week (all models): 20% used · day 2 of 7 · resets Dec 22 at 10am (…)
+/// so whatever follows "used" is split on "·" and only the reset is read.
 /// Everything below "What's contributing to your limits usage?" is prose we
 /// deliberately ignore.
-const LINE = /^Current\s+([^:]+):\s*([\d.]+)%\s*used(?:\s*·\s*resets\s+(.+?))?\s*$/;
+const LINE = /^Current\s+([^:]+):\s*([\d.]+)%\s*used(?:\s*·\s*(.+))?$/;
 
 function titleCase(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
@@ -63,6 +66,10 @@ export function parseClaudeUsage(text: string, capturedAt: number): ClaudeUsageS
     const label = m[1].trim();
     const percent = Number(m[2]);
     if (!isFinite(percent)) continue;
+    const reset = m[3]
+      ?.split('·')
+      .map((part) => /^resets\s+(.+)$/.exec(part.trim())?.[1])
+      .find(Boolean);
     windows.push({
       label: titleCase(label),
       usedPercent: percent,
@@ -72,7 +79,7 @@ export function parseClaudeUsage(text: string, capturedAt: number): ClaudeUsageS
       // Claude Code already formatted for a human and show it verbatim,
       // minus the trailing "(America/New_York)" the card has no room for.
       resetsAt: null,
-      resetsLabel: m[3]?.replace(/\s*\([^)]*\)\s*$/, '').trim() || undefined,
+      resetsLabel: reset?.replace(/\s*\([^)]*\)\s*$/, '').trim() || undefined,
       tokens: 0,
     });
   }

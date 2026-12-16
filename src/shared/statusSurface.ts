@@ -312,17 +312,27 @@ export function clampRect(r: Rect, area: Rect): Rect {
 
 export type PillAnchorX = 'left' | 'center' | 'right';
 
-/// A pill this close to the middle of its screen counts as centred.
+/// A pill this close to a spot along an edge counts as centred on it.
 const CENTER_SLACK = 24;
 
-/// Where a pill hangs from: the nearest corner, or the middle of an edge. A
-/// pill on the right grows leftward, one in the middle grows both ways, one in
+/// The spots along the top and bottom edges a pill sits centred on: the
+/// middle, and halfway from there to each corner. A screen too narrow to tell
+/// the halfway spots from the corners has only the middle.
+function edgeCenters(area: Rect): number[] {
+  const at = (f: number) => area.x + area.width * f;
+  const roomy = area.width / 4 - PILL_STRIP.width / 2 > 2 * CENTER_SLACK;
+  return roomy ? [at(0.25), at(0.5), at(0.75)] : [at(0.5)];
+}
+
+/// Where a pill hangs from: the nearest corner, or a spot along an edge. A
+/// pill on the right grows leftward, one along an edge grows both ways, one in
 /// the bottom half grows upward — so it never opens off the screen, and the
 /// spot you put it in stays put as it changes shape.
 export function pillAnchors(r: Rect, area: Rect): { x: PillAnchorX; bottom: boolean } {
-  const offset = r.x + r.width / 2 - (area.x + area.width / 2);
+  const mid = r.x + r.width / 2;
+  const centred = edgeCenters(area).some((c) => Math.abs(mid - c) <= CENTER_SLACK);
   return {
-    x: Math.abs(offset) <= CENTER_SLACK ? 'center' : offset > 0 ? 'right' : 'left',
+    x: centred ? 'center' : mid > area.x + area.width / 2 ? 'right' : 'left',
     bottom: r.y + r.height / 2 > area.y + area.height / 2,
   };
 }
@@ -331,21 +341,28 @@ function anchoredX(a: PillAnchorX, from: Rect, width: number): number {
   return a === 'right' ? from.x + from.width - width : a === 'center' ? from.x + (from.width - width) / 2 : from.x;
 }
 
-/// The six places a pill snaps to: each corner, and the middle of the top
-/// and bottom edges.
+/// The places a pill snaps to: each corner, and the spots along the top and
+/// bottom edges.
 export function snapTargets(area: Rect): Rect[] {
   const { width, height } = PILL_STRIP;
-  const xs = [area.x + SNAP_MARGIN, area.x + (area.width - width) / 2, area.x + area.width - width - SNAP_MARGIN];
+  const xs = [
+    area.x + SNAP_MARGIN,
+    ...edgeCenters(area).map((c) => c - width / 2),
+    area.x + area.width - width - SNAP_MARGIN,
+  ];
   const ys = [area.y + SNAP_MARGIN, area.y + area.height - height - SNAP_MARGIN];
   return ys.flatMap((y) => xs.map((x) => ({ x: Math.round(x), y: Math.round(y), width, height })));
 }
 
-/// The snap target nearest where the pill was dropped.
-export function snapHome(home: Rect, area: Rect): Rect {
+/// The home nearest where a pill of any size was dropped, judged by where the
+/// pill would sit at that size: a dot goes to the spot the dot is closest to,
+/// not the one its wider strip would be.
+export function snapHome(dropped: Rect, area: Rect): Rect {
   let best = snapTargets(area)[0];
   let bestD = Infinity;
   for (const t of snapTargets(area)) {
-    const d = Math.hypot(t.x - home.x, t.y - home.y);
+    const at = pillSizedRect(t, dropped, area);
+    const d = Math.hypot(at.x - dropped.x, at.y - dropped.y);
     if (d < bestD) {
       best = t;
       bestD = d;
@@ -385,13 +402,4 @@ export function pillSizedRect(home: Rect, size: { width: number; height: number 
   const x = anchoredX(a.x, home, size.width);
   const y = a.bottom ? home.y + home.height - size.height : home.y;
   return clampRect({ x, y, width: size.width, height: size.height }, area);
-}
-
-/// The inverse: where a pill of any size was dragged to, as a home.
-export function pillHomeFromRect(r: Rect, area: Rect): Rect {
-  const { width, height } = PILL_STRIP;
-  const a = pillAnchors(r, area);
-  const x = anchoredX(a.x, r, width);
-  const y = a.bottom ? r.y + r.height - height : r.y;
-  return clampRect({ x, y, width, height }, area);
 }

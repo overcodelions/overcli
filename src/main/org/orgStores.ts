@@ -533,6 +533,7 @@ export interface WorkerConfig {
   approvers?: unknown;
   prAuthors?: string[];
   prCommentAuthors?: string[];
+  prQuietDays?: number;
   alwaysAllow?: string[];
   /// The model it plans on. Absent in versions kept before it was, which
   /// leave the current one alone when restored.

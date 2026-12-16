@@ -4,7 +4,7 @@ import { TriggerService, cooldownKey, eventItem, firedAt, namesWorker, offCooldo
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail?: string; owner?: boolean; quietMs?: number; quickQuietMs?: number; launched?: number; reviewer?: boolean; live?: boolean } = {}) {
+function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail?: string; owner?: boolean; quietMs?: number; quickQuietMs?: number; launched?: number; reviewer?: boolean; live?: boolean; files?: boolean } = {}) {
   const cards: string[] = [];
   let progress: unknown = null;
   let triggers: WorkerTrigger[] = [];
@@ -22,6 +22,7 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
   const heard: Array<{ channel: string; threadTs: string; user: string; text: string; who: string; team: boolean; followUp: boolean }> = [];
   let toolResult: unknown = opts.items ?? { issues: [{ key: 'ACME-1', fields: { summary: 'Export fails' } }] };
   let now = new Date(2026, 9, 20, 12).getTime();
+  const replies: Array<{ workerId: string; where: string; text: string; asked?: string }> = [];
   const svc = new TriggerService({
     ...(opts.quietMs ? { quietMs: opts.quietMs } : {}),
     ...(opts.quickQuietMs ? { quickQuietMs: opts.quickQuietMs } : {}),
@@ -50,6 +51,14 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
         posts.push(`${channel}${threadTs ? '@' + threadTs : ''}:${text.split('\n')[0]}`);
         return true;
       },
+      ...(opts.files
+        ? {
+            reply: async (workerId: string, channel: string, ts: string, text: string, _as: unknown, asked?: string) => {
+              replies.push({ workerId, where: `${channel}@${ts}`, text, asked });
+              return true;
+            },
+          }
+        : {}),
       message: async () => ({ text: 'The export button does nothing', user: 'U0ACMEPAT' }),
       thread: async () => [
         { user: 'U1', text: 'how often does collateral get indexed?' },
@@ -106,6 +115,7 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
     startsFlags,
     posts,
     fullPosts,
+    replies,
     postedAs,
     calls,
     reviews,
@@ -549,6 +559,21 @@ describe('slack triggers', () => {
       expect(h.asked[0]).toContain('Also: For setup questions, link the docs page too.');
       expect(h.asked[0]).toContain('how often does collateral get indexed?');
       expect(h.posts).toEqual(['C0ACMESUP@6.1:Every 15 minutes, from the indexer schedule.']);
+    });
+
+    it('sends its whole answer with the files it names, and tells the worker how to send one', async () => {
+      const long = `The list is in /data/worker-files/triage/list.csv\n${'x'.repeat(5000)}`;
+      const h = harness({ reply: long, files: true });
+      const made = h.svc.create(listen());
+      if (!made.ok) throw new Error(made.error);
+      await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U1', ts: '6.1', text: 'can you give me that list as a csv?' });
+      await tick();
+      expect(h.replies).toEqual([{ workerId: 'triage', where: 'C0ACMESUP@6.1', text: long, asked: 'can you give me that list as a csv?' }]);
+      expect(h.posts).toEqual([]);
+      expect(h.asked[0]).toContain("never say you can't attach one");
+      expect(h.deliverables()[0].deliveredTo).toContain('the Slack thread');
+      await h.svc.handedBack('a1', { ok: true, reply: 'Done.' });
+      expect(h.replies[1]).toMatchObject({ text: 'Done.', asked: 'can you give me that list as a csv?' });
     });
 
     it('hears a follow-up in a thread it answered in, with the thread so far, and answers there', async () => {

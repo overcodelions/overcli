@@ -98,7 +98,7 @@ import { OverapiOrg, type OverapiDeps } from './overapi';
 import { catalogFor, connectorTitle, connectorTool, TOOL_CATALOG, type CatalogTool } from './toolCatalog';
 import type { Discovery, SignInSummary } from './toolSignIn';
 import type { Deliverable, Destination, TriggerService, WorkerTrigger } from './triggers';
-import { argsFor, LISTEN_RULES, untrusted } from './triggers';
+import { argsFor, FILE_RULES, LISTEN_RULES, untrusted } from './triggers';
 import type { CoverageRule, PrLimits, RiskRules } from './prGate';
 import { checkGrantWarning, newPullRequestLink, pullRequestBase, prFlowId as prFlowIdFor, prFlowYaml as prFlowFor, workspaceFlowId, workspaceFlowYaml, type ConnectedRepo, type OrgWorkspace } from './repos';
 import type { ModelProvider, SecretStatus } from './secrets/service';
@@ -305,6 +305,8 @@ export interface WorkerSummary {
   /// Whose (WorkerCaps.prAuthors), and whose review comments (prCommentAuthors).
   prAuthors?: string[];
   prCommentAuthors?: string[];
+  /// Days without a person before a conflict waits for a shift (WorkerCaps.prQuietDays).
+  prQuietDays?: number;
   /// Steps it always runs without asking, `flowId/stepId`.
   alwaysAllow?: string[];
   /// Set by hand: whether it changes code. Absent: from its flows (`coding`).
@@ -1894,6 +1896,7 @@ export class OrgService {
           ...(w.caps.approvers ? { approvers: structuredClone(w.caps.approvers) as Audience } : {}),
           ...(w.caps.prAuthors?.length ? { prAuthors: [...w.caps.prAuthors] } : {}),
           ...(w.caps.prCommentAuthors?.length ? { prCommentAuthors: [...w.caps.prCommentAuthors] } : {}),
+          ...(w.caps.prQuietDays ? { prQuietDays: w.caps.prQuietDays } : {}),
           ...(w.caps.alwaysAllow?.length ? { alwaysAllow: [...w.caps.alwaysAllow] } : {}),
           ...(w.projectPath ? { place: placeOf(w.projectPath) } : {}),
           ...((this.deps.workers.writesCode?.(w.id) ?? isCodingWorker(w)) ? { coding: true } : {}),
@@ -2996,6 +2999,7 @@ export class OrgService {
             'Now write your answer to it. It is posted in the thread as it is, to the person who asked, so start with the answer itself: nothing about the run, the flow, what changed or didn’t, who asked or how it gets posted. Answer the way your job says to, for whoever asked; unless they’re plainly an engineer, keep code paths, setting names, ticket keys, branches and commit hashes out, and offer the technical detail if they want it. Say in one short line where the answer comes from. Mention a caveat only if it changes what they should do or say.',
             "Don't start more work unless this result can't be used. Don't message anyone yourself.",
             SLACK_BUDGET,
+            FILE_RULES,
           ]
         : a.via === 'trigger'
         ? [
@@ -4644,6 +4648,8 @@ export class OrgService {
       /// Whose pull requests, and whose review comments; names, or [] for the default.
       prAuthors?: string[];
       prCommentAuthors?: string[];
+      /// Days without a person before a conflict waits for a shift; null for never. Its manager's call.
+      prQuietDays?: number | null;
       /// Steps it may always run without asking, `flowId/stepId`.
       alwaysAllow?: string[];
       /// Whether it changes code; null for "from its flows" again.
@@ -4781,6 +4787,14 @@ export class OrgService {
       const caps = { ...next.caps };
       if (people.length) caps[key] = people;
       else delete caps[key];
+      next.caps = caps;
+    }
+    if (patch.prQuietDays !== undefined && (patch.prQuietDays || null) !== (w.caps.prQuietDays ?? null)) {
+      const days = patch.prQuietDays;
+      if (days && !(Number.isInteger(days) && days >= 1 && days <= 90)) return { ok: false, error: 'Days before a pull request counts as quiet: a whole number from 1 to 90.' };
+      const caps = { ...next.caps };
+      if (days) caps.prQuietDays = days;
+      else delete caps.prQuietDays;
       next.caps = caps;
     }
     if (patch.audience !== undefined) {
@@ -6390,6 +6404,8 @@ export class OrgService {
     repos: string[];
     tracked: number;
     limits: { wakesPerDay: number; commentRounds: number };
+    /// Days without a person before a conflict waits for its scheduled shift.
+    quietDays?: number;
     pullRequests: PrWatchPr[];
   }> {
     const w = this.resolve(caller, idOrName);
@@ -6406,6 +6422,7 @@ export class OrgService {
       repos: names,
       tracked,
       limits: { wakesPerDay: MAX_WAKES_PER_DAY, commentRounds: MAX_COMMENT_ROUNDS },
+      ...(w.caps.prQuietDays ? { quietDays: w.caps.prQuietDays } : {}),
       pullRequests,
     };
   }
@@ -8147,6 +8164,7 @@ export class OrgService {
       ...(w.caps.approvers ? { approvers: structuredClone(w.caps.approvers) } : {}),
       ...(w.caps.prAuthors?.length ? { prAuthors: [...w.caps.prAuthors] } : {}),
       ...(w.caps.prCommentAuthors?.length ? { prCommentAuthors: [...w.caps.prCommentAuthors] } : {}),
+      ...(w.caps.prQuietDays ? { prQuietDays: w.caps.prQuietDays } : {}),
       ...(w.caps.alwaysAllow?.length ? { alwaysAllow: [...w.caps.alwaysAllow] } : {}),
       ...(w.heartbeatModel ? { heartbeatModel: w.heartbeatModel } : {}),
       ...(w.heartbeatModel && w.heartbeatBackend ? { heartbeatBackend: w.heartbeatBackend } : {}),
@@ -8162,7 +8180,7 @@ export class OrgService {
     const WORDS: Record<keyof WorkerConfig, string> = {
       jobDescription: 'its job', tagline: 'its tagline', slackTag: 'its Slack tag', mcpServers: 'its tools', toolScopes: 'how much of its tools', trust: 'its trust', visibility: 'who can ask it',
       budgetUSDPerMonth: 'its budget', cadence: 'when it runs', preferredFlowId: 'its usual flow', answersAtOnce: 'answers at once',
-      skipCheckpoints: 'checkpoints', continueOpenPrs: 'the team\u2019s pull requests', anyoneMayStart: 'who may start its work', startAudience: 'who may start its work', approvers: 'who approves its work', prAuthors: 'whose pull requests', prCommentAuthors: 'whose review comments', alwaysAllow: 'what it may always do',
+      skipCheckpoints: 'checkpoints', continueOpenPrs: 'the team\u2019s pull requests', anyoneMayStart: 'who may start its work', startAudience: 'who may start its work', approvers: 'who approves its work', prAuthors: 'whose pull requests', prCommentAuthors: 'whose review comments', prQuietDays: 'conflicts on quiet pull requests', alwaysAllow: 'what it may always do',
       heartbeatModel: 'its conversation model', heartbeatBackend: 'its conversation model', aboveModelCeiling: 'the model limit',
     };
     const keys = [...new Set([...Object.keys(was), ...Object.keys(now)])] as Array<keyof WorkerConfig>;
@@ -8272,6 +8290,7 @@ export class OrgService {
       approvers: (c.approvers as Audience | undefined) ?? null,
       prAuthors: c.prAuthors ?? [],
       prCommentAuthors: c.prCommentAuthors ?? [],
+      prQuietDays: c.prQuietDays ?? null,
       alwaysAllow: c.alwaysAllow ?? [],
       // A version kept before the backend was is on the backend it has now.
       ...(c.heartbeatModel ? { heartbeatModel: c.heartbeatModel, heartbeatBackend: (c.heartbeatBackend ?? found.worker.heartbeatBackend ?? 'claude') as Backend } : {}),

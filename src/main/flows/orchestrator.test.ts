@@ -817,6 +817,24 @@ describe('OrchestratorImpl runIn', () => {
     expect(h.started[1].prompt).toBe('do that');
   });
 
+  it('does not start a run whose branch is refused or can\u2019t be worked out, unless it pushes nothing', async () => {
+    const h = makeHarness();
+    h.engine.continueBranch = async (args) => {
+      if (args.title === 'throws') throw new Error('origin is down');
+      return { refused: 'not yours' };
+    };
+    const go = (title: string, flowId: string) =>
+      h.engine.startBatch({ title: 'b', projectPath: '/proj', maxConcurrent: 1, origin: { kind: 'worker', workerId: 'w1', workerName: 'Triage' }, items: [{ candidate: { id: title, title, prompt: 'do it' }, flowId }] });
+    await go('refused', 'flow-a');
+    await go('throws', 'flow-a');
+    expect(h.started).toHaveLength(0);
+    const notes = h.engine.list().flatMap((o) => o.items.map((i) => [i.status, i.note]));
+    expect(notes).toContainEqual(['failed', 'not yours']);
+    expect(notes).toContainEqual(['failed', expect.stringContaining('origin is down')]);
+    await go('a ticket', 'org-ticket-actions-jira');
+    expect(h.started).toHaveLength(1);
+  });
+
   it('tells a run on an open pull request why its build failed, read by the server', async () => {
     const h = makeHarness();
     h.engine.continueBranch = async () => 'feature/ACME-9-sort';

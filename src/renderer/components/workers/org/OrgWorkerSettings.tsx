@@ -30,6 +30,7 @@ export interface SettingsWorker extends OrgWorker {
   skipCheckpoints?: boolean;
   prAuthors?: string[];
   prCommentAuthors?: string[];
+  prQuietDays?: number;
   alwaysAllow?: string[];
   writesCode?: boolean;
   slackHomeChannels?: string[];
@@ -95,6 +96,7 @@ interface Form {
   keepOwnPrsMergeable: boolean;
   prAuthors: string;
   prCommentAuthors: string;
+  prQuietDays: string;
   skipCheckpoints: boolean;
   alwaysAllow: string[];
   canDelegate: boolean;
@@ -105,7 +107,7 @@ const LABELS: Partial<Record<keyof Form, string>> = {
   name: 'Name', tagline: 'What it does', slackTag: 'Slack tag', avatarUrl: 'Picture', job: 'Its job', manager: 'Manager', reportsTo: 'Reports to', ask: 'Who can ask it', audience: 'Who can ask it',
   start: 'Starts work for', startAudience: 'Starts work for', approve: 'Approves the rest', approvers: 'Approves the rest', trust: 'Trust', when: 'When it runs', time: 'When it runs',
   every: 'When it runs', budget: 'Budget', role: 'Role', tools: 'Tools', scopes: 'Tools', writesCode: 'Writes code', flow: 'Preferred flow', answersAtOnce: 'Conversations at once',
-  homeChannels: 'Home channels', desktopHandOff: 'Your desktop', continueOpenPrs: 'Team pull requests', keepOwnPrsMergeable: 'Its pull requests', prAuthors: 'Team pull requests', prCommentAuthors: 'Team pull requests', skipCheckpoints: 'Checkpoints', alwaysAllow: 'Always allowed',
+  homeChannels: 'Home channels', desktopHandOff: 'Your desktop', continueOpenPrs: 'Team pull requests', keepOwnPrsMergeable: 'Its pull requests', prAuthors: 'Team pull requests', prCommentAuthors: 'Team pull requests', prQuietDays: 'Quiet pull requests', skipCheckpoints: 'Checkpoints', alwaysAllow: 'Always allowed',
   canDelegate: 'Handing work on', delegatesTo: 'Handing work on',
 };
 
@@ -145,6 +147,7 @@ function formOf(d: SettingsDetail): Form {
     keepOwnPrsMergeable: w.keepOwnPrsMergeable === true,
     prAuthors: (w.prAuthors ?? []).join(', '),
     prCommentAuthors: (w.prCommentAuthors ?? []).join(', '),
+    prQuietDays: w.prQuietDays ? String(w.prQuietDays) : '',
     skipCheckpoints: !!w.skipCheckpoints,
     alwaysAllow: w.alwaysAllow ?? [],
     canDelegate: !!w.canDelegate,
@@ -206,6 +209,11 @@ export function patchOf(f: Form, i: Form): { patch: Record<string, unknown>; tru
   if (f.keepOwnPrsMergeable !== i.keepOwnPrsMergeable) patch.keepOwnPrsMergeable = f.keepOwnPrsMergeable;
   if (f.prAuthors !== i.prAuthors) patch.prAuthors = list(f.prAuthors);
   if (f.prCommentAuthors !== i.prCommentAuthors) patch.prCommentAuthors = list(f.prCommentAuthors);
+  if (f.prQuietDays.trim() !== i.prQuietDays.trim()) {
+    const days = Number(f.prQuietDays);
+    if (f.prQuietDays.trim() && !(Number.isInteger(days) && days >= 1 && days <= 90)) return { patch, error: 'Days before a pull request counts as quiet: a whole number from 1 to 90.' };
+    patch.prQuietDays = days || null;
+  }
   if (f.skipCheckpoints !== i.skipCheckpoints) patch.skipCheckpoints = f.skipCheckpoints;
   if (!same(f.alwaysAllow, i.alwaysAllow)) patch.alwaysAllow = f.alwaysAllow;
   if (f.canDelegate !== i.canDelegate) patch.canDelegate = f.canDelegate;
@@ -493,6 +501,13 @@ export function OrgWorkerSettings({ server, detail, onChanged, top = 0 }: { serv
               )}
               <Check checked={f.skipCheckpoints} onChange={(v) => set('skipCheckpoints', v)} label="Run straight through its flows’ checkpoints" help="A checkpoint is where someone meant to look." />
             </fieldset>
+            {(f.continueOpenPrs || f.keepOwnPrsMergeable) && (
+              <div className="mt-4 max-w-md">
+                <Field id="s-quiet" label="Leave conflicts for its scheduled run after" help="Days since a person last pushed or commented. Broken builds, review comments and anything asked directly don’t wait. Empty: every conflict wakes it.">
+                  <input id="s-quiet" inputMode="numeric" value={f.prQuietDays} onChange={(e) => set('prQuietDays', e.target.value)} placeholder="Never" className={field} />
+                </Field>
+              </div>
+            )}
             <SubHead title="Always allowed" help="Steps you said it may always run without asking. Take one off and it asks again." className="mt-5" />
             <div className="mt-2 flex flex-col gap-1.5">
               {f.alwaysAllow.map((s) => (

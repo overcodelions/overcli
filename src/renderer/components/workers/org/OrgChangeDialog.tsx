@@ -28,6 +28,7 @@ const FIELD: Record<string, string> = {
   continueOpenPrs: 'Looks after the team’s open pull requests',
   prAuthors: 'Whose pull requests',
   prCommentAuthors: 'Whose review comments',
+  prQuietDays: 'Days before a quiet pull request’s conflicts wait for its shift',
   skipCheckpoints: 'Runs through its flows’ checkpoints',
   toolScopes: 'How much of each tool',
   manager: 'Manager',

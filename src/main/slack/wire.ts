@@ -29,7 +29,7 @@ import { TEST_SYSTEMS_FILE, TEST_SYSTEMS_VERSION, TEST_SYSTEMS_TOOL, type TestSy
 import { makeNotifyPerson, type NotifyPerson } from './notifyPerson';
 import { shortfall, talkNotInPack, taskAfterRetries } from '../../shared/flows/team';
 import type { AboutCard } from './aboutCards';
-import { postedName } from './deliver';
+import { deliverText, postedName, slug } from './deliver';
 import { isMissingScope, setChannelGuard, slackConnectCheck, listPeople, unescapeSlack, downloadFile, fetchMessage, fetchRecent, openIm, fetchThread, deleteMessage, addReaction, lookupByEmail, openView, permalink, postMessage, slackRead, updateMessage, uploadFile } from './slackApi';
 import { FrontDoor, namedWorker, type FrontDoorState, type FrontDoorWorker } from './frontDoor';
 import { isEmptyAudience } from '../../shared/org/policy';
@@ -43,7 +43,7 @@ import { asksForOk, type ProcessPerson, type ProcessState } from '../../shared/o
 import { ProcessService } from '../org/processes';
 import { jsonOrgStore } from '../org/orgStores';
 import fs from 'node:fs';
-import { workerFilesDir } from '../flows/workerFiles';
+import { filedCopyOf, workerFilesDir } from '../flows/workerFiles';
 import { teamTaskDir } from '../flows/teamsStore';
 import path from 'node:path';
 import { TriggerService, triggerFiles } from '../org/triggers';
@@ -107,6 +107,27 @@ export function createSlackBridge(engines: {
       log(level, 'slack', redactSecrets(message, known).text);
     },
   });
+}
+
+/// A file a worker's reply names, to attach. Only ever one in the worker's own
+/// files, with links resolved first: a reply naming `/etc/passwd`, or a link it
+/// planted pointing out, sends nothing. One a run left in the workspace is sent
+/// from the copy filed under the worker.
+function ownFile(workerId: string, file: string, maxBytes: number): Buffer | null {
+  try {
+    const root = fs.realpathSync(workerFilesDir(workerId));
+    const inside = (p: string | null): string | null => {
+      if (!p || !fs.existsSync(p)) return null;
+      const real = fs.realpathSync(p);
+      return real.startsWith(root + path.sep) ? real : null;
+    };
+    const real = inside(file) ?? inside(filedCopyOf(workerId, file));
+    if (!real) return null;
+    const st = fs.statSync(real);
+    return st.isFile() && st.size <= maxBytes ? fs.readFileSync(real) : null;
+  } catch {
+    return null;
+  }
 }
 
 /// The org control plane and its Slack commands, built together because each
@@ -541,6 +562,41 @@ export function createOrgControl(
         if (!res.ok && as && isMissingScope(res.error)) res = await postMessage(bot, { channel, text: text.startsWith(`*${as.name}*`) ? text : `*${as.name}:* ${text}`, ...(threadTs ? { threadTs } : {}) });
         if (!res.ok) log('warn', 'slack', `A trigger could not post to ${channel}: ${res.error}`);
         return res.ok;
+      },
+      reply: async (workerId, channel, threadTs, text, as, asked) => {
+        const bot = configuredSlackToken('bot');
+        if (!bot || !slack.teamId()) return false;
+        let posted = false;
+        // No `people`: what set it off can be anyone's words, so it tags no one.
+        await deliverText(
+          {
+            post: async (c, said, ts) => {
+              let res = await postMessage(bot, { channel: c, text: said, threadTs: ts, username: postedName(as.name, as.tagline), ...(as.iconUrl ? { iconUrl: as.iconUrl } : {}) });
+              if (!res.ok && isMissingScope(res.error)) res = await postMessage(bot, { channel: c, text: `*${as.name}:* ${said}`, threadTs: ts });
+              if (!res.ok) log('warn', 'slack', `A trigger could not post to ${c}: ${res.error}`);
+              posted ||= res.ok;
+            },
+            upload: async (c, ts, filename, bytes) => {
+              const res = await uploadFile(bot, { channel: c, threadTs: ts, filename, bytes, as });
+              if (!res.ok) log('warn', 'slack', `A trigger could not attach ${filename}: ${res.error}`);
+              return res.ok;
+            },
+            readFile: () => null,
+            workerFile: ownFile,
+            showUrls: true,
+            attachNamed: true,
+          },
+          channel,
+          threadTs,
+          as.name,
+          text,
+          `${slug(as.name)}-answer.md`,
+          workerId,
+          as,
+          false,
+          asked,
+        );
+        return posted;
       },
       postTs: async (channel, text, threadTs, as, blocks) => {
         const bot = configuredSlackToken('bot');
@@ -1020,19 +1076,7 @@ export function createOrgControl(
         return null;
       }
     },
-    // Only inside the worker's own files, with links resolved first: a reply
-    // naming `/etc/passwd`, or a link it planted pointing out, sends nothing.
-    workerFile: (workerId, file, maxBytes) => {
-      try {
-        const root = fs.realpathSync(workerFilesDir(workerId));
-        const real = fs.realpathSync(file);
-        if (!real.startsWith(root + path.sep)) return null;
-        const st = fs.statSync(real);
-        return st.isFile() && st.size <= maxBytes ? fs.readFileSync(real) : null;
-      } catch {
-        return null;
-      }
-    },
+    workerFile: ownFile,
     workerFolder: (workerId, folder) => {
       try {
         const root = fs.realpathSync(workerFilesDir(workerId));

@@ -291,9 +291,15 @@ export class BranchLander {
     let onto: string | undefined;
     if (continues) {
       const theirs = `refs/remotes/origin/${continues}`;
-      await git(['fetch', '--quiet', 'origin', `+refs/heads/${continues}:${theirs}`]);
+      const fetched = await git(['fetch', '--quiet', 'origin', `+refs/heads/${continues}:${theirs}`]);
+      // Deleted on origin: this clone's copy of it stays behind, and pushing
+      // to it would bring the branch back, with a pull request of its own.
+      const gone = !fetched.ok && goneFromOrigin(fetched.error);
+      if (gone && baseline && (await git(['merge-base', '--is-ancestor', baseline, theirs])).ok && !(await git(['merge-base', '--is-ancestor', baseline, `origin/${base}`])).ok) {
+        return { repo: place.name, skipped: `${continues} was deleted while this run worked, so nothing was pushed (and no second pull request opened)` };
+      }
       const has = await git(['rev-parse', '--verify', '--quiet', `${theirs}^{commit}`]);
-      if (has.ok) {
+      if (has.ok && !gone) {
         onto = continues;
         const on = await git(['merge-base', '--is-ancestor', theirs, 'HEAD']);
         if (!on.ok) {
@@ -385,6 +391,10 @@ export class BranchLander {
 }
 
 type Git = (args: string[]) => Promise<{ ok: true; stdout: string } | { ok: false; error: string }>;
+
+/// A fetch that failed because origin has no such branch, not because it
+/// couldn't be reached.
+export const goneFromOrigin = (error: string): boolean => /couldn't find remote ref/i.test(error);
 
 /// Read back from the host after a push: the branch there is the commit
 /// pushed, or why not. Null when it is, or when the host can't be asked

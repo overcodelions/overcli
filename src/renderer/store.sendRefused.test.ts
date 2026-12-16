@@ -98,4 +98,15 @@ describe('send, refused by the main process', () => {
     await useStore.getState().send('conv-1', 'hello');
     expect(conv().forkPreamble).toBeUndefined();
   });
+
+  it('shows the switched-to model once the next turn starts, and the old one if it is refused', async () => {
+    useRunnersStore.getState().patchRunner('conv-1', { currentModel: 'gpt-6.2-astra' });
+    await useStore.getState().setBackendModel('conv-1', 'codex', 'gpt-6-luna');
+    sendResult = () => ({ ok: false, error: 'nope' });
+    await useStore.getState().send('conv-1', 'hello');
+    expect(runner().currentModel).toBe('gpt-6.2-astra');
+    sendResult = () => ({ ok: true });
+    await useStore.getState().send('conv-1', 'hello');
+    expect(runner().currentModel).toBe('gpt-6-luna');
+  });
 });

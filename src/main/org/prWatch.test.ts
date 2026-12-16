@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { ConnectedRepo } from './repos';
-import { ASK_FRESH_MS, asksWorker, changesIn, htmlMentions, mayAsk, FORGET_GONE_MS, gitConflicted, markTold, MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, nextLink, OWN_MARK, prHostFor, prKeepers, PrWatcher, QUIET_MS, wakeText, wantsOf, type BuildState, type GitRun, type OpenPr, type PrComment, type PrHost, type PrWatchState } from './prWatch';
+import { ASK_FRESH_MS, asksWorker, changesIn, htmlMentions, mayAsk, FORGET_GONE_MS, gitConflicted, lastPersonAt, markTold, MAX_COMMENT_ROUNDS, MAX_WAKES_PER_DAY, nextLink, OWN_MARK, prHostFor, prKeepers, PrWatcher, QUIET_MS, wakeText, wantsOf, type BuildState, type GitRun, type OpenPr, type PrComment, type PrHost, type PrWatchState } from './prWatch';
 
 const REPO = { name: 'acme-web', url: 'https://bitbucket.org/acme/acme-web.git', host: 'bitbucket', defaultBranch: 'main', path: '/data/repos/acme-web' } as ConnectedRepo;
 const pr = (over: Partial<OpenPr> = {}): OpenPr => ({ id: '42', url: 'https://bitbucket.org/acme/acme-web/pull-requests/42', title: 'Sort by date', branch: 'feature/ACME-9-sort', head: 'abc123', updatedAt: 't1', draft: false, author: ['Dana Reviewer', 'dana'], ...over });
@@ -906,5 +906,108 @@ describe('comments that ask a worker by name', () => {
     await x.w.poll();
     expect(reads).toBe(2);
     expect(x.woken.map(([id]) => id)).toEqual(['luigi']);
+  });
+});
+
+describe('conflicts on quiet pull requests', () => {
+  const DAY = 24 * 60 * MIN;
+  const START = Date.parse('2026-12-01T00:00:00Z');
+  const iso = (t: number) => new Date(t).toISOString();
+
+  function quiet(over: { scheduled?: boolean; pushed?: number; build?: BuildState; noCommits?: boolean } = {}) {
+    const f = fakeHost({ prs: [pr({ createdAt: iso(START - 20 * DAY) })], conflicted: true, build: over.build });
+    let commitCalls = 0;
+    if (!over.noCommits) f.host.commits = async () => (commitCalls++, [{ at: iso(over.pushed ?? START - 9 * DAY), by: ['Dana Reviewer'] }, { at: iso(START), by: ['overcli workers'] }]);
+    let state: PrWatchState = { repos: {} };
+    let t = START;
+    let lastShiftAt: number | undefined;
+    const woken: string[] = [];
+    const w = new PrWatcher({
+      store: { load: () => state, save: (v) => (state = v) },
+      watchers: () => [{ workerId: 'mario', repos: [REPO], quietDays: 5, scheduled: over.scheduled ?? true, ...(lastShiftAt ? { lastShiftAt } : {}) }],
+      host: () => f.host,
+      ownPush: notOurs,
+      wake: async (_id, text) => woken.push(text),
+      log: () => {},
+      now: () => t,
+    });
+    return { f, woken, poll: (ms = 0) => ((t += ms), w.poll()), shift: () => (lastShiftAt = t), commitCalls: () => commitCalls, pending: () => state.repos['acme-web'].prs['42'].pending };
+  }
+
+  it('waits for the next scheduled shift, then hands it over once and says it was held', async () => {
+    const h = quiet();
+    await h.poll();
+    await h.poll(QUIET_MS);
+    await h.poll(DAY);
+    expect(h.woken).toEqual([]);
+    expect(h.pending()).toMatchObject({ conflict: true });
+    // How quiet it is was asked once, not at every check.
+    expect(h.commitCalls()).toBe(1);
+    h.shift();
+    await h.poll(MIN);
+    expect(h.woken).toHaveLength(1);
+    expect(h.woken[0]).toContain('conflicts with main (conflict held for your shift)');
+    expect(h.woken[0]).toContain('This is its turn');
+    await h.poll(DAY);
+    expect(h.woken).toHaveLength(1);
+  });
+
+  it('wakes it at once when a person worked on it lately, or the host can\u2019t say', async () => {
+    for (const h of [quiet({ pushed: START - DAY }), quiet({ noCommits: true })]) {
+      await h.poll();
+      await h.poll(QUIET_MS);
+      expect(h.woken).toHaveLength(1);
+      expect(h.woken[0]).not.toContain('held for your shift');
+    }
+  });
+
+  it('still wakes it for a broken build, and keeps the conflict for the shift', async () => {
+    const h = quiet({ build: 'failed' });
+    await h.poll();
+    await h.poll(QUIET_MS);
+    expect(h.woken).toHaveLength(1);
+    expect(h.woken[0]).toContain('its build failed');
+    expect(h.woken[0]).not.toContain('conflicts with');
+    expect(h.pending()).toMatchObject({ conflict: true });
+    h.shift();
+    await h.poll(MIN);
+    expect(h.woken[1]).toContain('conflicts with main');
+  });
+
+  it('waits a day for a worker with no schedule', async () => {
+    const h = quiet({ scheduled: false });
+    await h.poll();
+    await h.poll(QUIET_MS);
+    expect(h.woken).toEqual([]);
+    await h.poll(DAY);
+    expect(h.woken).toHaveLength(1);
+  });
+
+  it('counts people, not workers, bots or AI reviewers', async () => {
+    const f = fakeHost({ prs: [] });
+    const said = (over: Partial<PrComment>): PrComment => ({ id: '1', at: iso(START), body: 'Looks off', by: ['Dana Reviewer'], ...over });
+    const at = (comments: PrComment[]) => lastPersonAt({ ...f.host, commits: async () => [{ at: iso(START), by: ['overcli workers'] }], comments: async () => comments }, pr({ createdAt: iso(START - 9 * DAY) }));
+    expect(await at([said({ bot: true }), said({ by: ['acme-bot'] }), said({ by: ['Claude-Code-Review'] }), said({ body: 'HIGH: a bug\n\n— Pip via overgo' })])).toBe(START - 9 * DAY);
+    expect(await at([said({})])).toBe(START);
+  });
+
+  it('reads when it was opened and its commits from each host', async () => {
+    const fetchImpl = (async (url: string) => {
+      const body = url.includes('/commits')
+        ? url.includes('bitbucket')
+          ? { values: [{ date: 't3', author: { raw: 'Dana <d@acme.example>', user: { type: 'user', display_name: 'Dana' } } }, { date: 't2', author: { raw: 'x', user: { type: 'app_user', display_name: 'CI' } } }] }
+          : [{ commit: { author: { name: 'Dana' }, committer: { date: 't3' } }, author: { login: 'dana', type: 'User' } }, { commit: { committer: { date: 't2' } }, author: { login: 'ci', type: 'Bot' } }]
+        : url.includes('bitbucket')
+          ? { values: [{ id: 1, title: 'A', updated_on: 't2', created_on: 't1' }] }
+          : [{ number: 1, title: 'A', html_url: 'u', updated_at: 't2', created_at: 't1' }];
+      return new Response(JSON.stringify(body));
+    }) as typeof fetch;
+    const gh = { ...REPO, url: 'https://github.com/acme/acme-web.git', host: 'github' } as ConnectedRepo;
+    for (const repo of [REPO, gh]) {
+      const host = prHostFor(repo, { env: () => 'tok', fetchImpl })!;
+      expect((await host.open())![0].createdAt).toBe('t1');
+      const commits = (await host.commits!(pr()))!;
+      expect(commits.map((c) => [c.at, c.bot])).toEqual([['t3', undefined], ['t2', true]]);
+    }
   });
 });

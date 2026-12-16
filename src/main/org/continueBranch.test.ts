@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FlowRun } from '../../shared/flows/schema';
 import type { CiWatch } from './ciWatch';
-import { continueBranchFor, isSharedLine, type ContinueBranchDeps } from './continueBranch';
+import { branchOpen, continueBranchFor, isSharedLine, type ContinueBranchDeps } from './continueBranch';
 import { LANDED_ARTIFACT } from './landBranches';
 import type { ConnectedRepo } from './repos';
 
@@ -54,33 +54,33 @@ describe('continueBranchFor on the team’s open pull requests', () => {
   it('continues a branch the server\u2019s record says its runs pushed, once the runs are pruned', async () => {
     const d = deps({ openBranches: { 'acme-web': ['agent/ACME-9-sort'] }, pushedByWorker: (id, r, b) => id === 'w1' && r.name === 'acme-web' && b === 'agent/ACME-9-sort' });
     expect(await continueBranchFor(marker('agent/ACME-9-sort'), d)).toBe('agent/ACME-9-sort');
-    expect(await continueBranchFor({ ...marker('agent/ACME-9-sort'), workerId: 'w2' }, d)).toBeNull();
+    expect(await continueBranchFor({ ...marker('agent/ACME-9-sort'), workerId: 'w2' }, d)).toEqual({ refused: expect.any(String) });
   });
 
   it('refuses it for a worker that only adds to its own', async () => {
     const d = deps({ openBranches: { 'acme-web': ['feature/ACME-9-sort'] }, mayContinueOpenPrs: () => false, hasOpenPr: async () => true });
-    expect(await continueBranchFor(marker('feature/ACME-9-sort'), d)).toBeNull();
+    expect(await continueBranchFor(marker('feature/ACME-9-sort'), d)).toEqual({ refused: expect.any(String) });
   });
 
   it('refuses a branch with no open pull request, even one still on origin', async () => {
     const d = deps({ openBranches: { 'acme-web': ['release/2026-11'] }, mayContinueOpenPrs: () => true, hasOpenPr: async () => false });
-    expect(await continueBranchFor(marker('release/2026-11'), d)).toBeNull();
+    expect(await continueBranchFor(marker('release/2026-11'), d)).toEqual({ refused: expect.any(String) });
   });
 
   it('never pushes onto a shared line, even one with a pull request open', async () => {
     for (const b of ['develop', 'main', 'master', 'release/2026-11', 'hotfix/1.2.1', 'support/1.x']) {
       const d = deps({ openBranches: { 'acme-web': [b] }, mayContinueOpenPrs: () => true, hasOpenPr: async () => true });
-      expect(await continueBranchFor(marker(b), d), b).toBeNull();
+      expect(await continueBranchFor(marker(b), d), b).toEqual({ refused: expect.any(String) });
     }
     // Not even one this worker's runs pushed there itself.
     const own = deps({ openBranches: { 'acme-web': ['develop'] }, fixAskedOn: () => true });
-    expect(await continueBranchFor(marker('develop'), own)).toBeNull();
+    expect(await continueBranchFor(marker('develop'), own)).toEqual({ refused: expect.any(String) });
   });
 
   it('refuses release lines named with a dash, dot or underscore, but not a feature that starts with the word', async () => {
     for (const b of ['release-1.4', 'release_2026.11', 'hotfix-1.2.1', 'support.3', 'release-v2', 'next']) {
       const d = deps({ openBranches: { 'acme-web': [b] }, mayContinueOpenPrs: () => true, hasOpenPr: async () => true });
-      expect(await continueBranchFor(marker(b), d), b).toBeNull();
+      expect(await continueBranchFor(marker(b), d), b).toEqual({ refused: expect.any(String) });
     }
     const feature = deps({ openBranches: { 'acme-web': ['release-notes-tidy'] }, mayContinueOpenPrs: () => true, hasOpenPr: async () => true });
     expect(await continueBranchFor(marker('release-notes-tidy'), feature)).toBe('release-notes-tidy');
@@ -101,7 +101,7 @@ describe('continueBranchFor on the team’s open pull requests', () => {
     vi.stubEnv('OVERCLI_PROTECTED_BRANCHES', 'stable');
     try {
       const d = deps({ openBranches: { 'acme-web': ['stable'] }, mayContinueOpenPrs: () => true, hasOpenPr: async () => true });
-      expect(await continueBranchFor(marker('stable'), d)).toBeNull();
+      expect(await continueBranchFor(marker('stable'), d)).toEqual({ refused: expect.any(String) });
     } finally {
       vi.unstubAllEnvs();
     }
@@ -162,7 +162,7 @@ describe('continueBranchFor in a workspace', () => {
   it('a CI fix with the marker continues its branch only when the watcher asked for it', async () => {
     const prompt = 'Fix CI [continue-branch: feature/ACME-5-x]';
     const open = { 'acme-web': ['feature/ACME-5-x'] };
-    expect(await continueBranchFor(ask('Fix CI', prompt), deps({ openBranches: open }))).toBeNull();
+    expect(await continueBranchFor(ask('Fix CI', prompt), deps({ openBranches: open }))).toEqual({ refused: expect.any(String) });
     expect(await continueBranchFor(ask('Fix CI', prompt), deps({ openBranches: open, fixAskedOn: () => true }))).toBe('feature/ACME-5-x');
   });
 
@@ -184,10 +184,10 @@ describe('continueBranchFor in a workspace', () => {
     expect(await continueBranchFor(ask('Add the cast fix', 'Fix it [continue-branch: feature/ACME-123-first]'), d)).toBe('feature/ACME-123-first');
   });
 
-  it("a marker for a branch this worker didn't push is ignored", async () => {
+  it("a marker for a branch this worker didn't push is refused", async () => {
     const theirs = wsRun({ workerId: 'w2', landed: '- Opened a pull request for acme-api: https://x/9 (branch feature/ACME-9-theirs)' });
     const d = deps({ runs: () => [theirs], openBranches: { 'acme-api': ['feature/ACME-9-theirs'] } });
-    expect(await continueBranchFor(ask('Add the cast fix', '[continue-branch: feature/ACME-9-theirs]'), d)).toBeNull();
+    expect(await continueBranchFor(ask('Add the cast fix', '[continue-branch: feature/ACME-9-theirs]'), d)).toEqual({ refused: expect.any(String) });
   });
 });
 
@@ -208,5 +208,57 @@ describe('continueBranchFor in a repo', () => {
   it("doesn't take a workspace run's branch for a repo run", async () => {
     const d = deps({ runs: () => [wsRun({ landed: LANDED, sourceProjectPath: API.path })], openBranches: { 'acme-api': ['feature/ACME-123-keep-audit-records-ab12cd'] } });
     expect(await continueBranchFor({ projectPath: API.path, workerId: 'w1', title: 'ACME-123: Follow up', prompt: '' }, d)).toBeNull();
+  });
+});
+
+describe('a marker whose branch can\u2019t be used', () => {
+  const older = wsRun({ id: 'older', createdAt: 5, landed: '- Opened a pull request for acme-api: https://git.acme.test/acme-api/pull-requests/10 (branch feature/ACME-123-old)' });
+  const open = { 'acme-api': ['feature/ACME-123-old', 'feature/ACME-123-right'] };
+  const refused = (why: string) => ({ refused: expect.stringContaining(why) });
+
+  it('never falls back to the ticket\u2019s older branch when the marker can\u2019t be used', async () => {
+    const d = deps({ runs: () => [older], openBranches: open });
+    expect(await continueBranchFor(ask('ACME-123: Fix', '[continue-branch: feature/ACME-123-right]'), d)).toEqual(refused('no record of this worker pushing feature/ACME-123-right'));
+  });
+
+  it('refuses its own branch once it is merged, gone or unreadable', async () => {
+    const d = deps({ runs: () => [older], openBranches: {} });
+    expect(await continueBranchFor(ask('ACME-123: Fix', '[continue-branch: feature/ACME-123-old]'), d)).toEqual(refused('merged or gone'));
+  });
+});
+
+describe('whether a branch is still open', () => {
+  const REPO = { path: '/r', defaultBranch: 'main' };
+  const git = (fetchError?: string) => {
+    const ran: string[][] = [];
+    const run = async (args: string[]): Promise<{ ok: true; stdout: string } | { ok: false; error: string }> => {
+      ran.push(args);
+      if (args[0] === 'fetch' && fetchError) return { ok: false, error: fetchError };
+      return args[0] === 'merge-base' ? { ok: false, error: '' } : { ok: true, stdout: 'abc' };
+    };
+    return { ran, run };
+  };
+
+  it('goes by origin, not the copy a deleted branch leaves behind', async () => {
+    const g = git("fatal: couldn't find remote ref refs/heads/feature/x");
+    expect(await branchOpen(g.run, REPO, 'feature/x')).toBe(false);
+    expect(g.ran).toContainEqual(['update-ref', '-d', 'refs/remotes/origin/feature/x']);
+    expect(await branchOpen(git().run, REPO, 'feature/x')).toBe(true);
+  });
+
+  it('is an error, not a no, when origin can\u2019t be reached', async () => {
+    await expect(branchOpen(git('fatal: unable to access: timed out').run, REPO, 'feature/x')).rejects.toThrow("couldn't be fetched");
+  });
+
+  it('one repo that can\u2019t be reached doesn\u2019t matter when another has the branch', async () => {
+    const over = { pushedByWorker: () => true };
+    const prompt = '[continue-branch: feature/ACME-1-x]';
+    const down = async (): Promise<boolean> => { throw new Error('down'); };
+    expect(await continueBranchFor(ask('ACME-1: Fix', prompt), deps({ ...over, open: async (r) => (r.name === 'acme-api' ? true : down()) }))).toBe('feature/ACME-1-x');
+    await expect(continueBranchFor(ask('ACME-1: Fix', prompt), deps({ ...over, open: down }))).rejects.toThrow('down');
+  });
+
+  it('refuses two markers rather than taking the first', async () => {
+    expect(await continueBranchFor(ask('ACME-1: Fix', '[continue-branch: feature/a] [continue-branch: feature/b]'), deps({ pushedByWorker: () => true, open: async () => true }))).toEqual({ refused: expect.stringContaining('feature/a, feature/b') });
   });
 });

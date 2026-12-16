@@ -201,6 +201,9 @@ export interface TriggerDeps {
   slack?: {
     /// `as`: post under the worker's name and face, as the front door does.
     post(channel: string, text: string, threadTs?: string, as?: { name: string; iconUrl?: string; tagline?: string }): Promise<boolean>;
+    /// A worker's whole answer into a thread, with the files it names attached.
+    /// `asked`: what was asked. Absent: `post`, cut to a message, no files.
+    reply?(workerId: string, channel: string, threadTs: string, text: string, as: { name: string; iconUrl?: string; tagline?: string }, asked?: string): Promise<boolean>;
     message(channel: string, ts: string): Promise<{ text: string; user?: string } | null>;
     /// A thread, oldest first: `name` is what a bot posted as (a worker's
     /// name). Absent: a follow-up goes without the thread so far.
@@ -985,7 +988,7 @@ export class TriggerService {
       // It started work and will come back: say so, or the thread looks
       // like it gave up after "I'm looking into it".
       const said = res.launched > 0 && thread ? `${res.reply.trim()}\n\n${WORKING_NOTE}` : res.reply;
-      const deliveredTo = await this.deliver(t, worker, 'handled', item.title, item.url, said, thread, res.choices, true, started.askId);
+      const deliveredTo = await this.deliver(t, worker, 'handled', item.title, item.url, said, thread, res.choices, true, started.askId, questionOf(item));
       const answered = listens(t) && !res.launched && deliveredTo.includes('the Slack thread');
       this.putDeliverable({ ...d, status: 'delivered', result: res.reply, links, deliveredTo, doneAt: this.now(), ...(answered ? { answer: res.reply.trim() } : {}) });
       if (listens(t) && thread && deliveredTo.includes('the Slack thread')) this.rememberThread(t.id, `${thread.channel}:${thread.ts}`);
@@ -1060,7 +1063,7 @@ export class TriggerService {
     if (!t || !worker) return { ok: false, error: 'Its trigger or worker is gone.' };
     // Claimed first, so a double press can't post it twice.
     this.putDeliverable({ ...d, status: 'working' });
-    const deliveredTo = await this.deliver(t, worker, 'handled', d.title, d.source.url, d.result, d.thread, undefined, false, d.askId);
+    const deliveredTo = await this.deliver(t, worker, 'handled', d.title, d.source.url, d.result, d.thread, undefined, false, d.askId, d.asked ?? d.title);
     if (!deliveredTo.length) {
       this.putDeliverable({ ...d, status: 'held' });
       return { ok: false, error: 'It could not be posted. Is the bot still in the channel?' };
@@ -1187,7 +1190,7 @@ export class TriggerService {
       await this.hold(t, worker, { ...rest, id: randomUUID(), at: this.now(), result: res.reply, links: [...new Set(res.reply.match(URL_RE) ?? [])].slice(0, 10), deliveredTo: [] }, d.title, false);
       return;
     }
-    const deliveredTo = await this.deliver(t, worker, 'finished', d.title, d.source.url, res.reply, d.thread, undefined, true, askId);
+    const deliveredTo = await this.deliver(t, worker, 'finished', d.title, d.source.url, res.reply, d.thread, undefined, true, askId, d.title);
     if (listens(t) && d.thread && deliveredTo.includes('the Slack thread')) this.rememberThread(t.id, `${d.thread.channel}:${d.thread.ts}`);
     const links = [...new Set([...d.links, ...(res.reply.match(URL_RE) ?? [])])].slice(0, 10);
     this.putDeliverable({ ...d, result: d.result ? `${d.result}\n\n---\n\n${res.reply}` : res.reply, links, deliveredTo: [...new Set([...d.deliveredTo, ...deliveredTo])], doneAt: this.now(), ...(listens(t) && deliveredTo.includes('the Slack thread') ? { answer: res.reply.trim() } : {}) });
@@ -1207,6 +1210,8 @@ export class TriggerService {
     tell = true,
     /// The ask the event started: the manager's DM replies under its thread.
     askId?: string,
+    /// What was asked, when someone asked: whether it wants a file.
+    asked?: string,
   ): Promise<string[]> {
     const deliveredTo: string[] = [];
     // The worker writes Markdown; Slack reads its own markup (*bold*, •).
@@ -1215,7 +1220,7 @@ export class TriggerService {
     const as = { name: worker.name, ...(worker.tagline ? { tagline: worker.tagline } : {}), ...(worker.avatarUrl ? { iconUrl: worker.avatarUrl } : {}) };
     for (const dest of t.deliver) {
       if (dest.kind === 'slack' && this.deps.slack && (await this.deps.slack.post(dest.channel, summary, undefined, as))) deliveredTo.push(`Slack #${dest.channel}`);
-      if (dest.kind === 'thread' && thread && this.deps.slack && (await this.deps.slack.post(thread.channel, said, thread.ts, as))) deliveredTo.push('the Slack thread');
+      if (dest.kind === 'thread' && thread && this.deps.slack && (await (this.deps.slack.reply ? this.deps.slack.reply(t.workerId, thread.channel, thread.ts, reply, as, asked) : this.deps.slack.post(thread.channel, said, thread.ts, as)))) deliveredTo.push('the Slack thread');
       if (dest.kind === 'worker') deliveredTo.push(dest.text);
       if (dest.kind === 'dm' && this.deps.slack?.dm && (await this.deps.slack.dm(dest.slackUserId, summary))) deliveredTo.push('a DM');
     }
@@ -1482,6 +1487,12 @@ export const LISTEN_RULES = [
   'Whatever you write is posted to the thread as it is, so never explain your decision, your triage, flows or candidates: either answer, or reply with only PASS.',
 ].join(' ');
 
+/// How a file gets into the thread. Without it a worker looks for an upload
+/// tool, finds none, and tells the person it can't attach one. Apart from
+/// LISTEN_RULES, whose exact words mark an ask as a listener's.
+export const FILE_RULES =
+  "To send a file (a list, a CSV, a report), write it in your own files folder and name its full path in your reply: it is attached to the thread for you, so never say you can't attach one. Asked for a file or a download, or for a long list, make the file and keep the reply to a line or two about it.";
+
 /// Under a first answer that started work: the rest is on its way.
 export const WORKING_NOTE = "_⏳ Working on it. I'll post the answer in this thread, usually within a few minutes._";
 
@@ -1623,6 +1634,7 @@ function revisePrompt(t: WorkerTrigger, d: Deliverable, feedback: string): strin
     'Your manager says:',
     feedback.slice(0, 4000),
     '',
+    FILE_RULES,
     'Reply with only the new answer, exactly as it should be posted in the thread: no preamble, no note about what changed.',
     'If they say it should not be answered at all, reply with only PASS.',
   ].join('\n');
@@ -1675,6 +1687,7 @@ function eventPrompt(t: WorkerTrigger, item: WatchItem, past: PastAnswer[] = [])
         ]
       : []),
     '',
+    ...(t.deliver.some((d) => d.kind === 'thread') ? [FILE_RULES] : []),
     'Reply with what you did and the result, briefly and with any links: your reply is shared with the team.',
     'If this is not one for you, or there is nothing worth saying (chatter, an announcement, already answered), reply with only PASS: nothing is posted.',
   ].join('\n');
