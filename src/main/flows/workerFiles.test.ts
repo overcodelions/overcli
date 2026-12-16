@@ -20,6 +20,7 @@ import {
   deliverableFiles,
   ensureWorkerFilesDir,
   deliverableName,
+  filedCopyOf,
   fileWorkerDeliverable,
   listWorkerFiles,
   readWorkerFile,
@@ -36,6 +37,24 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(userDataDir, { recursive: true, force: true });
+});
+
+describe('filedCopyOf', () => {
+  it('finds the worker\u2019s copy of what a run left at a workspace root, and nothing else', () => {
+    const root = path.join(userDataDir, 'workspaces', 'ws-acme');
+    fs.mkdirSync(root, { recursive: true });
+    const list = path.join(root, 'country-list.md');
+    fs.writeFileSync(list, '# Countries');
+    expect(filedCopyOf(WORKER, list)).toBeNull();
+    fileWorkerDeliverable({ workerId: WORKER, task: 'errand', label: '[Errand] x', title: 'List the countries', at: AT, artifacts: [{ name: 'answer.md', body: 'A' }, { name: 'country-list.md', sourcePath: list }] });
+    const copy = filedCopyOf(WORKER, list);
+    expect(copy?.startsWith(workerFilesDir(WORKER) + path.sep)).toBe(true);
+    expect(fs.readFileSync(copy!, 'utf-8')).toBe('# Countries');
+    // Another worker has no copy, and a path elsewhere is never matched by name.
+    expect(filedCopyOf('worker-2', list)).toBeNull();
+    expect(filedCopyOf(WORKER, '/etc/country-list.md')).toBeNull();
+    expect(filedCopyOf(WORKER, path.join(userDataDir, 'worker-files', 'worker-2', 'country-list.md'))).toBeNull();
+  });
 });
 
 describe('deliverableName', () => {

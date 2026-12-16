@@ -65,6 +65,13 @@ export interface DeliverIo {
   workerFolder?(workerId: string, path: string): string[] | null;
   /// People a reply may tag by writing "@Their Name". Absent: names stay text.
   people?(): readonly Taggable[];
+  /// Show each link's address beside its words: for an answer written from
+  /// text anyone could have posted.
+  showUrls?: boolean;
+  /// Attach a document the reply talks about, asked for or not: where there is
+  /// no button to open it, a name alone is something nobody can read. A line
+  /// that only points at a write-up is still left out.
+  attachNamed?: boolean;
 }
 
 /// Someone a worker's reply can tag: a person the org knows by Slack id.
@@ -301,7 +308,7 @@ export async function deliverText(io: DeliverIo, channel: string, threadTs: stri
   const written = found.filter((f) => WRITTEN.test(f.name));
   const held = hold ? written : [];
   // Named, not sent: the documents nobody asked for.
-  const kept = asked && ASKED_FOR_DOCUMENT.test(asked) ? [] : written;
+  const kept = asked && ASKED_FOR_DOCUMENT.test(asked) ? [] : io.attachNamed ? written.filter((f) => text.split('\n').every((line) => !line.includes(f.path) || onlyPoints(line, [f.path]))) : written;
   const files = found.filter((f) => !kept.includes(f));
   let body = text.trim() || 'Done.';
   // A folder is a package, not a write-up of the answer: it goes up whole,
@@ -329,8 +336,7 @@ export async function deliverText(io: DeliverIo, channel: string, threadTs: stri
   // …md") is left out, as if the reply hadn't named it; one that says more
   // keeps the document's name. A reply that is nothing but the pointer keeps it.
   if (kept.length) {
-    const pointsOnly = (line: string) => kept.some((f) => line.includes(f.path) && line.split(f.path).join('').replace(/[^\p{L}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean).length <= 4);
-    const without = body.split('\n').filter((line) => !pointsOnly(line)).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+    const without = body.split('\n').filter((line) => !onlyPoints(line, kept.map((f) => f.path))).join('\n').replace(/\n{3,}/g, '\n\n').trim();
     if (without) body = without;
   }
   for (const f of kept) body = body.split(f.path).join(f.name);
@@ -339,7 +345,7 @@ export async function deliverText(io: DeliverIo, channel: string, threadTs: stri
   body = withoutPaths(body);
   const lead = as ? '' : `*${workerName}:* `;
   const people = io.people?.() ?? [];
-  const mark = (s: string) => tagPeople(slackMarkup(s), people);
+  const mark = (s: string) => tagPeople(slackMarkup(s, { showUrls: io.showUrls }), people);
   if (body.length <= SLACK_LONG_REPLY) await io.post(channel, `${lead}${mark(body)}`, threadTs, as);
   else if (files.length) await io.post(channel, `${lead}${mark(clip(body, SLACK_LONG_REPLY))}\n\n_More in ${files.map((f) => f.name).join(', ')}._`, threadTs, as);
   else {
@@ -349,6 +355,11 @@ export async function deliverText(io: DeliverIo, channel: string, threadTs: stri
   for (const f of files) await io.upload(channel, threadTs, f.name, f.bytes, as);
   if (leftOut > 0) await io.post(channel, `_${leftOut === 1 ? '1 more file' : `${leftOut} more files`} on ${workerName}'s Files tab._`, threadTs, as);
   return held.map((f) => ({ path: f.path, name: f.name }));
+}
+
+/// Whether a line says nothing but where one of these files is ("Full write-up: …md").
+function onlyPoints(line: string, paths: string[]): boolean {
+  return paths.some((p) => line.includes(p) && line.split(p).join('').replace(/[^\p{L}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean).length <= 4);
 }
 
 /// A question that asks for the document itself: the write-up, the file, the

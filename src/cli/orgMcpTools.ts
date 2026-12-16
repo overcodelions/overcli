@@ -453,6 +453,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         'continueOpenPrs (it looks after the team\'s open pull requests), prAuthors (whose pull requests; [] for everyone\'s), ' +
         'prCommentAuthors (whose review comments it answers; [] for none), skipCheckpoints (runs skip its flows\' checkpoints). ' +
         'keepOwnPrsMergeable: its own pull requests are watched and it fixes their conflicts and broken builds (off unless turned on). ' +
+        'prQuietDays: a conflict on a pull request no person has pushed to or commented on for this many days waits for its next scheduled shift; broken builds, comments and direct asks do not wait (null: never wait). ' +
         'canDelegate: it may hand work to colleagues (shown in the Slack thread it was asked in). delegatesTo: exactly which colleagues, by name; null or [] for anyone working in the same place. ' +
         'Adding a colleague someone else manages needs their manager or an admin, since it spends that colleague\'s budget. ' +
         'People are named by Slack member id: look them up with find_people first. Confirm the change with the person.',
@@ -477,6 +478,7 @@ export function registerOrgTools(server: McpServer, org: OrgService, caller: Org
         keepOwnPrsMergeable: z.boolean().optional(),
         prAuthors: z.array(z.string()).optional(),
         prCommentAuthors: z.array(z.string()).optional(),
+        prQuietDays: z.number().int().min(1).max(90).nullable().optional(),
         skipCheckpoints: z.boolean().optional(),
         canDelegate: z.boolean().optional(),
         delegatesTo: z.array(z.string()).nullable().optional(),

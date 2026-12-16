@@ -130,6 +130,10 @@ export interface WorkerCaps {
   prAuthors?: string[];
   /// Review comments too, on pull requests by these people. Empty or absent: none.
   prCommentAuthors?: string[];
+  /// A conflict on a pull request no person has pushed to or commented on for
+  /// this many days waits for its next scheduled shift, instead of waking it.
+  /// Absent: every conflict wakes it. Its manager's call.
+  prQuietDays?: number;
 }
 
 export interface Worker {

@@ -78,7 +78,7 @@ import { loadOrgPolicy, orgDir, fileHandbook, jsonOrgStore } from '../main/org/o
 import { CiWatcher, continueBranchOf, keeperOf, readFailure, type CiWatch } from '../main/org/ciWatch';
 import { buildStatus, runReach } from '../main/org/buildStatus';
 import { editPullRequest } from '../main/org/prEdit';
-import { continueBranchFor } from '../main/org/continueBranch';
+import { branchOpen, continueBranchFor } from '../main/org/continueBranch';
 import { findOpenPullRequest, openGatedPullRequest, raiseIfNowHighRisk, raiseOnce, serial } from '../main/org/prOpen';
 import { PrGate, coverageTooLow, type PrOwners } from '../main/org/prGate';
 import { gitHostOf, prTargetOf, prTargetsOf, repliesCallAllowed, repliesFlowId, repliesFlowYaml, repliesPrompt } from '../main/org/prReplies';
@@ -876,13 +876,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
       // Still there on origin, and not merged yet: worth building on.
       mayContinueOpenPrs: (workerId) => workerEngine.get(workerId)?.caps.continueOpenPrs === true,
       hasOpenPr: async (repo, branch) => !!(await findOpenPullRequest(repo, branch, { env: (n) => process.env[n] })),
-      open: async (repo, branch) => {
-        await serverGit(['fetch', '--quiet', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], repo.path);
-        const there = await serverGit(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}^{commit}`], repo.path);
-        if (!there.ok) return false;
-        const merged = await serverGit(['merge-base', '--is-ancestor', `refs/remotes/origin/${branch}`, `refs/remotes/origin/${repo.defaultBranch}`], repo.path);
-        return !merged.ok;
-      },
+      open: (repo, branch) => branchOpen(serverGit, repo, branch),
     });
   };
   // A run on an open pull request's branch is told why its build failed,
@@ -991,7 +985,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
           // not every repo of its workspace, each polled every few minutes.
           const repos = w.caps.continueOpenPrs ? reposAt(w.projectPath) : reposAt(w.projectPath).filter((r) => ownBranches[r.name]?.length);
           if (!repos.length) return [];
-          return [{ workerId: w.id, name: w.name, repos, authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift, ownBranches, ...(w.caps.continueOpenPrs ? {} : { onlyOwn: true }) }];
+          return [{ workerId: w.id, name: w.name, repos, authors: w.caps.prAuthors, commentAuthors: w.caps.prCommentAuthors, perWake: w.caps.maxItemsPerShift, ownBranches, ...(w.caps.prQuietDays ? { quietDays: w.caps.prQuietDays } : {}), scheduled: w.cadence !== null, ...(w.lastShiftAt ? { lastShiftAt: w.lastShiftAt } : {}), ...(w.caps.continueOpenPrs ? {} : { onlyOwn: true }) }];
         }),
     // What merged or closed stops being anyone's branch to keep.
     listed: (repo, open) => prGate.sawOpen(repo, open),

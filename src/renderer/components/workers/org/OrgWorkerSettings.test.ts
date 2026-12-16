@@ -10,7 +10,7 @@ const base: Form = {
   name: 'Ada', tagline: 'Explains the acme code', slackTag: '', avatarUrl: '', job: 'Explain the acme code.', manager: 'U0ACMEPAT', reportsTo: '',
   ask: 'org', audience: {}, start: 'manager', startAudience: {}, approve: 'manager', approvers: {}, trust: 'trusted',
   when: 'asked', time: '09:00', every: '60', budget: '50', role: '', tools: ['jira'], scopes: { jira: 'full' }, writesCode: 'flows', flow: '',
-  answersAtOnce: '1', homeChannels: [], desktopHandOff: false, continueOpenPrs: false, keepOwnPrsMergeable: true, prAuthors: '', prCommentAuthors: '', skipCheckpoints: false, alwaysAllow: ['explore/post'],
+  answersAtOnce: '1', homeChannels: [], desktopHandOff: false, continueOpenPrs: false, keepOwnPrsMergeable: true, prAuthors: '', prCommentAuthors: '', prQuietDays: '', skipCheckpoints: false, alwaysAllow: ['explore/post'],
   canDelegate: false, delegatesTo: [],
 };
 const edit = (over: Partial<Form>) => patchOf({ ...base, ...over }, base);
@@ -19,6 +19,12 @@ describe('patchOf', () => {
   it('sends a changed Slack tag, trimmed, and an emptied one as empty', () => {
     expect(edit({ slackTag: ' Code explainer ' }).patch).toEqual({ slackTag: 'Code explainer' });
     expect(patchOf(base, { ...base, slackTag: 'Old' }).patch).toEqual({ slackTag: '' });
+  });
+
+  it('sends the days before a quiet pull request waits, null when emptied, and refuses nonsense', () => {
+    expect(edit({ prQuietDays: ' 5 ' }).patch).toEqual({ prQuietDays: 5 });
+    expect(patchOf(base, { ...base, prQuietDays: '5' }).patch).toEqual({ prQuietDays: null });
+    expect(edit({ prQuietDays: 'soon' }).error).toContain('1 to 90');
   });
 
   it('sends nothing when nothing changed', () => {

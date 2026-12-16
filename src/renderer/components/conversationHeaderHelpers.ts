@@ -1,4 +1,5 @@
-import type { Backend, BackendHealth, EffortLevel, PermissionMode } from '@shared/types';
+import type { Backend, BackendHealth, Conversation, EffortLevel, PermissionMode } from '@shared/types';
+import { premiumModelsForBackend } from '@shared/modelCatalog';
 
 export function modeLabel(mode: PermissionMode): string {
   switch (mode) {
@@ -103,4 +104,34 @@ export function pickDefaultBackend(
   const enabled = enabledBackends(settings);
   const ready = health ? enabled.find((b) => health[b]?.kind === 'ready') : undefined;
   return ready ?? enabled[0] ?? 'claude';
+}
+
+/// The model a conversation's next turn is sent with: its own pick, then the
+/// configured default, then the catalog's first. The send path uses this too,
+/// so what the footer and header show is what runs. Empty only for Ollama,
+/// whose tag the send resolves from the pulled list.
+export function nextTurnModel(
+  conv: Conversation,
+  backend: Backend,
+  settings: { backendDefaultModels?: Partial<Record<Backend, string>> },
+): string {
+  const own = {
+    claude: conv.claudeModel,
+    codex: conv.codexModel,
+    gemini: conv.geminiModel,
+    copilot: conv.copilotModel,
+    ollama: conv.ollamaModel,
+  }[backend];
+  const picked = own ?? conv.currentModel;
+  if (picked || backend === 'ollama') return picked ?? '';
+  return settings.backendDefaultModels?.[backend] || premiumModelsForBackend(backend)[0] || '';
+}
+
+/// Whether a CLI-reported id names the picked model. CLIs decorate it:
+/// `claude-opus-5-5[1m]`, a date stamp, a Bedrock region and version.
+/// `claude-opus-5` is still not `claude-opus-5-5`.
+export function isSameModel(reported: string, picked: string): boolean {
+  const at = reported.indexOf(picked);
+  if (at < 0) return false;
+  return /^($|\[|:|@|-\d{6,}|-v\d)/.test(reported.slice(at + picked.length));
 }

@@ -221,7 +221,8 @@ function producerSystemPrompt(): string {
     '  - "prompt" is the ONLY thing the launched flow will see — make it stand on its own.',
     '  - To add to a branch you already pushed (so its open pull request gets the commits rather than a',
     '    second one opening), put [continue-branch: <exact branch name>] in that "prompt". Naming the branch',
-    '    or pull request any other way does not move the push: it goes to a new branch.',
+    '    or pull request any other way does not move the push: it goes to a new branch. Mark one branch per',
+    '    prompt. The run is not started if you may not push to that branch, or it is merged or gone.',
     '  - Prefer 3–8 candidates. If nothing qualifies, emit an empty array: <candidates>[]</candidates>.',
     '  - Do not write anything after the closing </candidates> tag.',
   ].join('\n');
@@ -280,7 +281,8 @@ const WRITES_FILES = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 export class OrchestratorImpl {
   /// A worker's run that follows up a change already pushed starts on that
   /// change's branch (the server's, see engines). Null: the usual base.
-  continueBranch?: (args: { projectPath: string; workerId: string; title: string; prompt: string }) => Promise<string | null>;
+  /// `refused`: its ask names a branch it can't push to, and why.
+  continueBranch?: (args: { projectPath: string; workerId: string; title: string; prompt: string }) => Promise<string | null | { refused: string }>;
   /// Why that branch's latest build failed, read by the server (failing tests,
   /// the end of the step's log), or '' when it didn't fail or can't be read.
   /// A worker's own tool may not read build logs at all.
@@ -1040,10 +1042,17 @@ export class OrchestratorImpl {
         // A team piece forks off its task branch; name it after that branch
         // rather than whatever ticket key the member's prompt happens to quote.
         const adoptWorktrees = runIn === 'cwd' ? undefined : o.adoptWorktrees;
-        const continued =
+        const picked =
           runIn === 'worktree' && !baseBranch && !adoptWorktrees && worker && !worker.team && this.continueBranch
-            ? await this.continueBranch({ projectPath: o.projectPath, workerId: worker.workerId, title: next.candidate.title, prompt: next.candidate.prompt }).catch(() => null)
+            ? await this.continueBranch({ projectPath: o.projectPath, workerId: worker.workerId, title: next.candidate.title, prompt: next.candidate.prompt }).catch((err: unknown) => ({
+                refused: `Not started: couldn't work out which branch its work goes on (${err instanceof Error ? err.message : String(err)}).`,
+              }))
             : null;
+        // Started anyway, its work would be pushed somewhere the ask didn't
+        // say. A run that pushes no code (an answer, a ticket, a reply) goes ahead.
+        const pushes = !worker?.onlyReads && !/^org-(?:ticket|pr-replies)-/.test(next.flowId);
+        if (picked && typeof picked === 'object' && pushes) throw new Error(picked.refused);
+        const continued = typeof picked === 'string' ? picked : null;
         if (continued) baseBranch = continued;
         // The repos the continued pull request is in, from the batch's own record
         // (the replies' targets, the CI watch's links), never from prose.

@@ -4,6 +4,18 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Switch models from under the message box.** Click the model name there and pick another; your next message runs on it. A turn already going finishes on the model it started with.
+- **More places for the status pill.** It also snaps halfway between the middle and each corner, along the top and bottom of the screen, and goes to the spot nearest where you drop it.
+- **Leave conflicts on quiet pull requests for the scheduled run (org server).** Set how many days without a push or comment from a person, and a conflict there waits for the worker's next scheduled run instead of waking it. Broken builds, review comments and anything asked directly don't wait.
+
+### Fixed
+- **Workers that listen in a channel can send files (org server).** Their answers in a thread attach the files they name, including ones a run left in the workspace, and are no longer cut off at 2,800 characters.
+- **Claude's overall weekly limit is back on the Usage page.** Newer Claude Code versions word that line differently, so only the Fable limit was showing.
+- **The model shown for a chat is the one it runs on.** Codex, Gemini and local chats kept showing the old model, or none, after a switch.
+- **A worker told to add to a branch pushes there or not at all (org server).** A run marked `[continue-branch: …]` for a branch its worker can't push to now stops and says why, instead of going to an older branch for the same ticket or opening a second pull request. Marking two branches in one request is refused too.
+- **A deleted branch no longer counts as open (org server).** Follow-up work could be started on, and pushed back to, a branch already deleted on the host.
+
 ## [0.30.0] - 2026-12-15
 
 ### Added

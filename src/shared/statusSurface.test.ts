@@ -13,7 +13,6 @@ import {
   menuBarTitle,
   openAction,
   orgDecision,
-  pillHomeFromRect,
   pillHomeRect,
   pillSizedRect,
   requestKey,
@@ -263,7 +262,33 @@ describe('pill geometry', () => {
     expect(dot.x + dot.width / 2).toBe(topMid.x + topMid.width / 2);
     const open = pillSizedRect(topMid, { width: PILL_OPEN_WIDTH, height: 300 }, area);
     expect(open.x + open.width / 2).toBe(topMid.x + topMid.width / 2);
-    expect(pillHomeFromRect(dot, area)).toEqual(topMid);
+    expect(snapHome(dot, area)).toEqual(topMid);
+  });
+
+  it('snaps halfway between the middle and a corner, and stays put there as it changes size', () => {
+    const wide = { x: 0, y: 25, width: 2560, height: 1385 };
+    const dropped = { x: 1970, y: 1340, ...PILL_DOT };
+    const home = snapHome(dropped, wide);
+    expect(home.x + home.width / 2).toBe(1920);
+    expect(home.y + home.height).toBe(1410);
+    for (const size of [PILL_DOT, PILL_STRIP, { width: PILL_OPEN_WIDTH, height: 300 }]) {
+      const r = pillSizedRect(home, size, wide);
+      expect(r.x + r.width / 2).toBe(1920);
+      expect(r.y + r.height).toBe(1410);
+    }
+  });
+
+  it('snaps a dot to the spot the dot is nearest, not its strip', () => {
+    const wide = { x: 0, y: 25, width: 2560, height: 1385 };
+    const home = snapHome({ x: 2250, y: 1340, ...PILL_DOT }, wide);
+    expect(home.x + home.width).toBe(2560);
+  });
+
+  it('keeps to corners and the middle on a narrow screen', () => {
+    const narrow = { x: 0, y: 0, width: 800, height: 1200 };
+    const home = snapHome({ x: 0, y: 0, ...PILL_DOT }, narrow);
+    expect(home.x).toBe(SNAP_MARGIN);
+    expect(pillSizedRect(home, PILL_DOT, narrow).x).toBe(SNAP_MARGIN);
   });
 
   it('round-trips any size back to its home', () => {
@@ -273,13 +298,15 @@ describe('pill geometry', () => {
     for (const home of [
       { x: middle, y: 25 + SNAP_MARGIN, ...PILL_STRIP },
       { x: middle, y: bottom, ...PILL_STRIP },
+      { x: 360 - PILL_STRIP.width / 2, y: bottom, ...PILL_STRIP },
+      { x: 1080 - PILL_STRIP.width / 2, y: 25 + SNAP_MARGIN, ...PILL_STRIP },
       { x: SNAP_MARGIN, y: 25 + SNAP_MARGIN, ...PILL_STRIP },
       { x: right, y: 25 + SNAP_MARGIN, ...PILL_STRIP },
       { x: SNAP_MARGIN, y: bottom, ...PILL_STRIP },
       { x: right, y: bottom, ...PILL_STRIP },
     ]) {
       for (const size of [PILL_DOT, PILL_STRIP, { width: PILL_OPEN_WIDTH, height: 300 }]) {
-        expect(pillHomeFromRect(pillSizedRect(home, size, area), area)).toEqual(home);
+        expect(snapHome(pillSizedRect(home, size, area), area)).toEqual(home);
       }
     }
   });

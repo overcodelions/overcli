@@ -2606,6 +2606,27 @@ function viewWorker() {
         h('span', { class: 'faint', style: 'font-size:12.5px', text: hint }));
     };
 
+    // Days without a person before a conflict waits for its scheduled run.
+    // Its manager's to set, as keeping its own pull requests is.
+    var prQuiet = function (w) {
+      var may = w.youManage || state.me.admin;
+      var input = h('input', { type: 'number', min: '1', max: '90', step: '1', value: w.prQuietDays ? String(w.prQuietDays) : '', placeholder: 'Never', 'aria-label': 'Days before conflicts wait for its scheduled run', style: 'width:110px' });
+      var out = h('span', { 'aria-live': 'polite', style: 'font-size:12.5px' });
+      var save = function (e) {
+        var restore = busy(e.target, 'Saving…');
+        var days = input.value.trim() ? Number(input.value) : null;
+        api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { prQuietDays: days } }).then(function (x) {
+          restore(); out.textContent = '';
+          if (x.ok !== false) { if (days) w.prQuietDays = days; else delete w.prQuietDays; }
+          out.appendChild(msg(x, 'Saved. The next check uses it.'));
+        });
+      };
+      input.disabled = !may;
+      return h('div', { class: 'stack', style: 'gap:4px;margin-top:10px' }, h('b', { style: 'font-size:13px', text: 'Leave conflicts for its scheduled run after this many days' }),
+        h('div', { class: 'inline-form', style: 'max-width:440px' }, input, may ? h('button', { class: 'btn small', text: 'Save', onclick: save }) : null), out,
+        h('span', { class: 'faint', style: 'font-size:12.5px', text: 'Days since a person last pushed or commented. Broken builds, review comments and anything asked directly don’t wait. Empty: every conflict wakes it.' }));
+    };
+
     // Access: what it may use and how much it does without asking.
     var accessView = function () {
       var section = function (title, sub, body) {
@@ -2627,7 +2648,7 @@ function viewWorker() {
         own.disabled = true;
         api('POST', '/api/workers/' + encodeURIComponent(w.id) + '/update', { patch: { keepOwnPrsMergeable: own.checked } }).then(function (x) {
           own.disabled = false; ownOut.textContent = '';
-          if (x.ok === false) { own.checked = !own.checked; ownOut.appendChild(msg(x)); } else { if (own.checked) w.keepOwnPrsMergeable = true; else delete w.keepOwnPrsMergeable; ownOut.appendChild(msg(x, 'Saved. The next check uses it.')); }
+          if (x.ok === false) { own.checked = !own.checked; ownOut.appendChild(msg(x)); } else { if (own.checked) w.keepOwnPrsMergeable = true; else delete w.keepOwnPrsMergeable; ownOut.appendChild(msg(x, 'Saved. The next check uses it.')); drawPrLists(); }
         });
       };
       var prs = state.me.admin ? h('input', { type: 'checkbox', checked: !!w.continueOpenPrs }) : null;
@@ -2644,6 +2665,7 @@ function viewWorker() {
       var prLists = h('div', { class: 'stack', style: 'gap:0' });
       var drawPrLists = function () {
         prLists.textContent = '';
+        if (w.continueOpenPrs || w.keepOwnPrsMergeable) prLists.appendChild(prQuiet(w));
         if (!w.continueOpenPrs) return;
         prLists.appendChild(prPeople(w, 'prAuthors', 'Only pull requests by', 'Everyone’s', 'Whose pull requests it fixes broken builds and conflicts on, as Bitbucket or GitHub names them, comma separated. Empty: everyone’s.'));
         prLists.appendChild(prPeople(w, 'prCommentAuthors', 'Also fix review comments on pull requests by', 'Nobody’s', 'Whose pull requests it also fixes valid, quick review comments on, AI reviewers’ included. Empty: none; it leaves review comments to people.'));

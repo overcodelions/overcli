@@ -42,6 +42,7 @@ import {
   enabledBackends,
   isBackendEnabled,
   modeLabel,
+  nextTurnModel,
   permissionNote,
   permissionTone,
 } from './conversationHeaderHelpers';
@@ -178,15 +179,10 @@ export function ConversationHeader({ conversationId }: { conversationId: UUID })
   const backend: Backend = conv.primaryBackend ?? fallbackBackend;
   const activePermissionMode = conv.permissionMode ?? 'default';
   const pendingPermissionMode = conv.pendingPermissionMode;
-  const configuredModel =
-    backend === 'codex'
-      ? conv.codexModel ?? conv.currentModel
-      : backend === 'gemini'
-      ? conv.geminiModel ?? conv.currentModel
-      : backend === 'copilot'
-      ? conv.copilotModel ?? conv.currentModel
-      : conv.claudeModel ?? conv.currentModel;
-  const sessionModel = runnerModel || configuredModel || settings.backendDefaultModels[backend] || '';
+  const configuredModel = nextTurnModel(conv, backend, settings);
+  // A turn in flight keeps the model it started with; otherwise show the one
+  // the next message will use, so a switch shows straight away.
+  const sessionModel = (runnerIsRunning && runnerModel) || configuredModel || runnerModel;
   const responseMode: ResponseMode =
     conv.responseMode ??
     (conv.turbo

@@ -8,8 +8,9 @@
 //
 // The pill is a non-activating panel on macOS, so clicking it never pulls
 // focus from whatever you are typing in, and it stays up over full-screen
-// apps and across Spaces. Dragged from anywhere on it and dropped anywhere, it snaps to the nearest corner
-// or edge middle; its place is remembered per set of attached screens.
+// apps and across Spaces. Dragged from anywhere on it and dropped
+// anywhere, it snaps to the nearest corner or spot along the top or bottom
+// edge; its place is remembered per set of attached screens.
 //
 // While the pill is up and a request it can answer is on show, ⌥⌘A allows
 // and ⌥⌘D denies it from any app. The keys are only held while there is
@@ -41,7 +42,6 @@ import {
   openAction,
   orgDecision,
   pillAnchors,
-  pillHomeFromRect,
   pillHomeRect,
   pillSizedRect,
   sanitizeStatusPrefs,
@@ -540,15 +540,15 @@ export class StatusSurface {
     this.snapAndSave();
   }
 
-  /// A person dropped the pill: snap it to the nearest corner or edge middle
-  /// of that screen and remember it for this set of screens.
+  /// A person dropped the pill: snap it to the nearest corner or spot along
+  /// an edge of that screen and remember it for this set of screens.
   private snapAndSave(): void {
     const win = this.pill;
     if (!win || win.isDestroyed()) return;
     const bounds = win.getBounds();
     const display = screen.getDisplayMatching(bounds);
     const area = display.workArea;
-    this.home = snapHome(pillHomeFromRect(bounds, area), area);
+    this.home = snapHome(bounds, area);
     this.place(pillSizedRect(this.home, this.size, area));
     const setKey = displaySetKey(screen.getAllDisplays().map((d) => d.id));
     this.prefs.pillHomes = {

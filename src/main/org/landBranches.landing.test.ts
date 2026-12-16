@@ -235,3 +235,21 @@ describe('describe', () => {
     expect(text).toContain('1 other repo had no changes.');
   });
 });
+
+describe('a branch deleted on the host while its run worked', () => {
+  it('is not brought back', async () => {
+    const { root, app, lander, worktree, runAt } = setUp();
+    gitSync(['checkout', '-q', '-b', BRANCH, 'trunk'], app);
+    fs.writeFileSync(path.join(app, 'a.txt'), 'a\n');
+    gitSync(['add', '-A'], app);
+    gitSync(['commit', '-qm', 'a'], app);
+    gitSync(['push', '-q', 'origin', BRANCH], app);
+    const wt = worktree(`origin/${BRANCH}`);
+    const run = runAt(wt, { continues: BRANCH });
+    gitSync(['branch', '-D', BRANCH], path.join(root, 'app.git'));
+    fs.writeFileSync(path.join(wt, 'fix.txt'), 'fix\n');
+    const landed = await lander.land(run);
+    expect(landed[0].skipped).toContain('was deleted while this run worked');
+    expect(gitSync(['branch', '--format=%(refname:short)'], path.join(root, 'app.git')).trim()).toBe('trunk');
+  });
+});
