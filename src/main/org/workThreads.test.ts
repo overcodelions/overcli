@@ -61,9 +61,9 @@ describe('work threads', () => {
 
   it('never gives a question the work a later reply in its Slack thread started', () => {
     const first = ask({ id: 'a1', text: 'who is our biggest competitor', via: 'slack', at: 1_000, doneAt: 1_500 });
-    const second = ask({ id: 'a2', text: 'Add Introw to the weekly check too', via: 'slack', at: 2_000, doneAt: 2_600, orchestrationId: 'b2' });
+    const second = ask({ id: 'a2', text: 'Add Globex to the weekly check too', via: 'slack', at: 2_000, doneAt: 2_600, orchestrationId: 'b2' });
     const own = batch('b1', 1_100, [], 'errand', 'who is our biggest competitor\n\nYour reply is posted back in that Slack thread for you.');
-    const later = batch('b2', 2_100, [{ id: 'c1', status: 'running', runId: 'r1' }], 'errand', 'Add Introw to the weekly check too\n\nThe Slack thread this came from, oldest first:\n<@U1>: who is our biggest competitor');
+    const later = batch('b2', 2_100, [{ id: 'c1', status: 'running', runId: 'r1' }], 'errand', 'Add Globex to the weekly check too\n\nThe Slack thread this came from, oldest first:\n<@U1>: who is our biggest competitor');
     const threads = buildThreads(input({ asks: [first, second], batches: [own, later], runs: [run('r1', { kind: 'running', currentStepId: 's1' } as FlowRun['state'], 2_200)] }));
     expect(threads.map((t) => t.id).sort()).toEqual(['ask:a1', 'ask:a2']);
     expect(threads.find((t) => t.id === 'ask:a1')!.runs).toEqual([]);
@@ -113,9 +113,9 @@ describe('work threads', () => {
   });
 
   it('finds the errand of a turn overcli asked for itself by its prompt, so it hangs on its question', () => {
-    const asked = ask({ id: 'a1', text: 'Add Introw to the weekly check too', at: 1_000, doneAt: 1_500 });
-    const finishing = ask({ id: 'a2', text: 'Finishing up now that "Introw baseline" is done', prompt: 'The work you handed off for Pat\'s request has finished: Introw baseline.', replyTo: 'ask:a1', at: 5_000, doneAt: 5_400 });
-    const own = batch('b2', 5_100, [], 'errand', 'The work you handed off for Pat\'s request has finished: Introw baseline.');
+    const asked = ask({ id: 'a1', text: 'Add Globex to the weekly check too', at: 1_000, doneAt: 1_500 });
+    const finishing = ask({ id: 'a2', text: 'Finishing up now that "Globex baseline" is done', prompt: 'The work you handed off for Pat\'s request has finished: Globex baseline.', replyTo: 'ask:a1', at: 5_000, doneAt: 5_400 });
+    const own = batch('b2', 5_100, [], 'errand', 'The work you handed off for Pat\'s request has finished: Globex baseline.');
     const threads = buildThreads(input({ asks: [asked, finishing], batches: [own] }));
     expect(threads.map((t) => t.id)).toEqual(['ask:a1']);
     expect(threads[0].followUps?.map((f) => f.id)).toEqual(['ask:a2']);
@@ -128,7 +128,7 @@ describe('work threads', () => {
 
   it('titles work no question covers by what was asked, not the directions sent with it', () => {
     expect(askedWords('who is our biggest competitor\n\nYour reply is posted back in that Slack thread for you, so answer here.')).toBe('who is our biggest competitor');
-    expect(askedWords('More from Pat on the same request:\nand Introw\n\nThe Slack thread this came from, oldest first:\n<@U1>: hi')).toBe('and Introw');
+    expect(askedWords('More from Pat on the same request:\nand Globex\n\nThe Slack thread this came from, oldest first:\n<@U1>: hi')).toBe('and Globex');
   });
 
   it('joins a question to what it proposed, and asks for the OK in plain words', () => {
@@ -322,17 +322,17 @@ describe('replies in a thread', () => {
     const t = buildThreads(
       input({
         asks: [
-          ask({ id: 'a1', at: 1_000, doneAt: 2_000, reply: 'Introw is a co-selling tool. Want me to track it?\n<replies><reply>Yes, track Introw</reply><reply>No thanks</reply></replies>' }),
-          ask({ id: 'a2', at: 5_000, text: 'Yes, track Introw', status: 'working', replyTo: 'ask:a1', reply: undefined }),
+          ask({ id: 'a1', at: 1_000, doneAt: 2_000, reply: 'Globex is a co-selling tool. Want me to track it?\n<replies><reply>Yes, track Globex</reply><reply>No thanks</reply></replies>' }),
+          ask({ id: 'a2', at: 5_000, text: 'Yes, track Globex', status: 'working', replyTo: 'ask:a1', reply: undefined }),
         ],
         journal: [shift({ at: 3_000, note: 'Nothing worth proposing this shift.' })],
       }),
     );
     expect(t.map((x) => x.id)).toEqual(['ask:a1', 'shift:shift-w-1']);
     const [thread] = t;
-    expect(thread).toMatchObject({ stage: 'deciding', selfStage: 'answered', lastAt: 5_000, choices: ['Yes, track Introw', 'No thanks'] });
-    expect(thread.reply?.text).toBe('Introw is a co-selling tool. Want me to track it?');
-    expect(thread.followUps?.map((f) => [f.id, f.prompt, f.stage])).toEqual([['ask:a2', 'Yes, track Introw', 'deciding']]);
+    expect(thread).toMatchObject({ stage: 'deciding', selfStage: 'answered', lastAt: 5_000, choices: ['Yes, track Globex', 'No thanks'] });
+    expect(thread.reply?.text).toBe('Globex is a co-selling tool. Want me to track it?');
+    expect(thread.followUps?.map((f) => [f.id, f.prompt, f.stage])).toEqual([['ask:a2', 'Yes, track Globex', 'deciding']]);
     expect(nowLine(t, 'Marta')).toMatchObject({ threadId: 'ask:a2' });
   });
 

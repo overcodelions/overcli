@@ -511,7 +511,7 @@ describe('a worker’s journal', () => {
   it('shows its notes apart from what it did, and lets its manager add and remove them', () => {
     const journal: Array<{ id: string; workerId: string; kind: string; at: number; title: string; note?: string }> = [
       { id: 'e1', workerId: 'open', kind: 'shift', at: 1, title: '', note: 'Looked, found nothing.' },
-      { id: 'n1', workerId: 'open', kind: 'note', at: 2, title: '', note: 'Each weekly check also covers Introw.' },
+      { id: 'n1', workerId: 'open', kind: 'note', at: 2, title: '', note: 'Each weekly check also covers Globex.' },
     ];
     const h = harness({ roster: [worker('open', { manager: { name: 'Pat', slackUserId: PAT }, visibility: 'org' })] });
     const deps = (h.svc as unknown as { deps: ConstructorParameters<typeof OrgService>[0] }).deps;
@@ -526,7 +526,7 @@ describe('a worker’s journal', () => {
     });
     const page = svc.workerJournal(sam, 'open');
     if (!page.ok) throw new Error(page.error);
-    expect(page.notes.map((n) => n.note)).toEqual(['Each weekly check also covers Introw.']);
+    expect(page.notes.map((n) => n.note)).toEqual(['Each weekly check also covers Globex.']);
     expect(page.entries.map((e) => e.kind)).toEqual(['shift']);
     expect(page.canChange).toBe(false);
     expect(svc.addWorkerNote(sam, 'open', 'stop').ok).toBe(false);

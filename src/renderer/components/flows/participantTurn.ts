@@ -11,6 +11,7 @@
 // that reflects the conversation.
 
 import { useFlowsStore } from '../../flowsStore';
+import { useRunnersStore } from '../../runnersStore';
 import { sendToRunner } from '../../runnerSend';
 import { attachMentionedServiceLogs } from '../../serviceLogContext';
 import type { FlowRun } from '@shared/flows/schema';
@@ -44,6 +45,7 @@ export async function sendParticipantTurn(args: {
     views: (ids) => window.overcli.invoke('services:viewAll', ids),
     log: (workspaceId, serviceId) => window.overcli.invoke('services:log', { workspaceId, serviceId }),
   }).catch(() => prompt);
+  useRunnersStore.getState().patchRunner(conversationId, { userSentAt: Date.now() });
   const refused = await sendToRunner({
     conversationId,
     prompt: outgoing,

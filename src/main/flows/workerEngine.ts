@@ -429,7 +429,7 @@ const REPLIES_HINT = [
   '',
   'ONE-TAP ANSWERS. If you end by asking your manager to decide something, offer the',
   'answers they could tap, each written in their voice so you can act on it as sent:',
-  '  <replies><reply>Yes, track Introw weekly too</reply><reply>No, just keep to Impartner</reply></replies>',
+  '  <replies><reply>Yes, track Globex weekly too</reply><reply>No, just keep to Initech</reply></replies>',
   'Two to four, short. Leave it out when nothing needs deciding.',
 ];
 
@@ -441,7 +441,7 @@ const REMEMBER_HINT = [
   'STANDING CHANGES. Only when your manager says this applies from now on (they write',
   '"remember", "from now on", "always", "next time" or the like), record it in your',
   'journal, one line each, as an instruction to yourself:',
-  '  <remember>Each weekly check also covers Introw, against its own snapshot.</remember>',
+  '  <remember>Each weekly check also covers Globex, against its own snapshot.</remember>',
   'An instruction about how to do THIS ask is not a standing change, however firmly it is',
   'put: leave it out, and don\u2019t carry it into later asks. Lines you record are shown to',
   'your manager, who can take them back. Every later shift and errand reads your journal;',
@@ -649,7 +649,7 @@ export class WorkerEngine {
   private readonly spendAll: NonNullable<WorkerEngineDeps['spendAll']>;
   /// What each worker last asked whether to keep doing from now on, until
   /// its manager answers (`answerOffer`).
-  private readonly offeredNotes = new Map<string, string[]>();
+  private readonly offeredNotes = new Map<string, { notes: string[]; conversation?: string }>();
   /// The waiting notes it last listed in answer to a bare keep or drop, for
   /// the same answer said again to count as an answer to them.
   private readonly confirmAll = new Map<string, { ids: string[]; keep: boolean; at: number }>();
@@ -1431,8 +1431,9 @@ export class WorkerEngine {
 
   /// Keep, or let go of, what it last asked whether to keep doing. Held in
   /// memory only: after a restart the question is simply asked again.
-  private answerOffer(w: Worker, keep: boolean): WorkerErrandResult {
-    const offered = this.offeredNotes.get(w.id) ?? [];
+  private answerOffer(w: Worker, keep: boolean, conversation?: string): WorkerErrandResult {
+    const offer = this.offeredNotes.get(w.id);
+    const offered = offer?.notes ?? [];
     this.offeredNotes.delete(w.id);
     const done = (reply: string, choices?: string[]): WorkerErrandResult => ({ orchestrationId: '', count: 0, queued: 0, launchedNothing: true, reply, ...(choices ? { choices } : {}) });
     const waiting = this.suggestions(w.id);
@@ -1464,6 +1465,13 @@ export class WorkerEngine {
     // The answer was to its own question only: what else waits is said, not answered.
     const more = waiting.length ? `\n\n${waiting.length} more ${waiting.length > 1 ? 'wait' : 'waits'} for you from other people, on my Performance tab.` : '';
     if (!keep) return done(`OK, just this once.${more}`);
+    // Asked somewhere else: this yes may be to lines they read here, not
+    // these. Shown here first, and kept on a yes to that.
+    if (offer && offer.conversation !== conversation) {
+      this.offeredNotes.set(w.id, { notes: offered, ...(conversation ? { conversation } : {}) });
+      const again = withNoted('', [], [], offered);
+      return done(again.reply, again.choices);
+    }
     const noted = this.rememberFromAsk(w, offered);
     this.emitWorker(this.workers.get(w.id) ?? w);
     const shown = withNoted('', [], noted);
@@ -2871,7 +2879,7 @@ export class WorkerEngine {
     // conversation that heard it starts over, or it would still act on it.
     if (managerWord && asksToForget(managerWord)) return { ok: true, errand: this.forgetLastNoted(w, conversation) };
     // The answer to "Should I keep doing this from now on?": no model turn either.
-    if (managerWord && (asksToKeep(managerWord) || asksJustOnce(managerWord))) return { ok: true, errand: this.answerOffer(w, asksToKeep(managerWord)) };
+    if (managerWord && (asksToKeep(managerWord) || asksJustOnce(managerWord))) return { ok: true, errand: this.answerOffer(w, asksToKeep(managerWord), conversation) };
     const at = this.now();
     const rejected = this.journal.rejectedTitles(w.id);
     // What starts on its own: one rule for the drafted answer flow and for
@@ -3039,14 +3047,17 @@ export class WorkerEngine {
     // turn: only from its manager, only when the ask said so, and said back.
     // Not said? Asked instead: kept only on "Yes, keep doing this".
     // Its manager in a Slack thread counts as its manager here too, but the
-    // turn also read others' words there: nothing carrying a link or code.
+    // turn also read others' words there: nothing carrying a link or code,
+    // and always asked first, with the exact lines, since a line could be
+    // someone else's even when the manager said to remember.
     const remembers = from ? [] : errandRemembers(rawReply);
     const managerInThread = !!untrusted && !!managerWord;
     const proposed = !untrusted ? remembers : managerInThread ? remembers.filter((l) => !carriesLinkOrCode(l)) : [];
     const told = !!managerWord && asksToRemember(managerWord);
-    const noted = told ? this.rememberFromAsk(fresh, proposed) : [];
-    const offered = !told ? proposed : [];
-    if (offered.length) this.offeredNotes.set(fresh.id, offered);
+    const keepNow = told && !managerInThread;
+    const noted = keepNow ? this.rememberFromAsk(fresh, proposed) : [];
+    const offered = keepNow ? [] : proposed;
+    if (offered.length) this.offeredNotes.set(fresh.id, { notes: offered, ...(conversation ? { conversation } : {}) });
     // From someone else, in a conversation (never an event that only names an
     // item): not kept, and not dropped either. It waits for the manager, and
     // the reply says so, since "from now on" would not be true yet.

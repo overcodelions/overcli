@@ -24,6 +24,17 @@ import { useConversation, useTranscriptLevel } from '../hooks';
 import { openTurnActivity, TurnActivity, turnActivityByResult, type MessageActivity } from './TurnActivity';
 import type { TranscriptLevel } from '@shared/transcriptLevel';
 import { WorkerAskCard } from './WorkerAskCard';
+import { dragMovesUp, fromBottom, onlyGrew, wheelMovesUp } from './chatFollow';
+
+/// The boxes between `target` and the transcript that scroll by themselves.
+function scrollBoxesWithin(target: EventTarget | null, transcript: HTMLElement): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  let el = target instanceof Element ? target : null;
+  for (; el && el !== transcript; el = el.parentElement) {
+    if (el instanceof HTMLElement && el.scrollHeight > el.clientHeight && /auto|scroll/.test(getComputedStyle(el).overflowY)) out.push(el);
+  }
+  return out;
+}
 
 export function ChatView({
   conversationId,
@@ -200,6 +211,12 @@ export function ChatView({
     // signal means content grew past the viewport — not a user scroll.
     // Ignore so the rAF effect can catch up.
     if (Date.now() - lastTailChangeAtRef.current < 250) return;
+    // A tall message can finish laying out later than that. Nobody touched
+    // the transcript, so catch up instead of quietly stopping.
+    if (followingRef.current && onlyGrew(Date.now() - touchedAtRef.current)) {
+      virtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'auto' });
+      return;
+    }
     followingRef.current = false;
   };
 
@@ -211,40 +228,54 @@ export function ChatView({
   // a drag on the scrollbar stops following at once; getting back to the
   // real bottom (not virtuoso's generous threshold) starts it again.
   const userScrolledUpRef = useRef(false);
+  /// When the reader last pressed, typed, touched or scrolled in here.
+  const touchedAtRef = useRef(0);
   const [scroller, setScroller] = useState<HTMLElement | null>(null);
   useEffect(() => {
     if (!scroller) return;
-    let userGestureAt = 0;
+    // The last press on the scrollbar, touch, or move up by wheel or key. A
+    // smooth scroll up starts within the bottom's slack, which resumes
+    // following; this stops it again once it leaves.
+    let handAt = 0;
+    let lastTop = scroller.scrollTop;
     const stopFollowing = () => {
       userScrolledUpRef.current = true;
       followingRef.current = false;
       setAwayFromBottom(true);
     };
     const onWheel = (e: WheelEvent) => {
-      userGestureAt = Date.now();
-      if (e.deltaY < 0) stopFollowing();
+      touchedAtRef.current = Date.now();
+      if (e.deltaY < 0 && wheelMovesUp(e, scroller, scrollBoxesWithin(e.target, scroller))) {
+        handAt = Date.now();
+        stopFollowing();
+      }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') stopFollowing();
-      userGestureAt = Date.now();
+      touchedAtRef.current = Date.now();
+      // Moving the cursor in an answer box isn't moving the transcript.
+      if (e.target instanceof HTMLElement && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if ((e.key === 'PageUp' || e.key === 'ArrowUp' || e.key === 'Home') && scroller.scrollTop > 0) {
+        handAt = Date.now();
+        stopFollowing();
+      }
     };
     // A press on the scroller itself (not its content) is the scrollbar.
     const onPointerDown = (e: PointerEvent) => {
-      if (e.target === scroller) userGestureAt = Date.now();
+      touchedAtRef.current = Date.now();
+      if (e.target === scroller) handAt = Date.now();
     };
     const onTouch = () => {
-      userGestureAt = Date.now();
+      touchedAtRef.current = handAt = Date.now();
     };
     const onScroll = () => {
-      const fromBottom = scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight;
-      if (fromBottom < 24) {
+      const before = lastTop;
+      lastTop = scroller.scrollTop;
+      if (fromBottom(scroller) < 24) {
         userScrolledUpRef.current = false;
         followingRef.current = true;
         setAwayFromBottom(false);
         setNewBelow(false);
-      } else if (Date.now() - userGestureAt < 200) {
-        // Moved away from the bottom by the user's hand (scrollbar drag,
-        // touch, a key) rather than by content growing.
+      } else if (dragMovesUp({ before, now: lastTop, sinceHand: Date.now() - handAt })) {
         stopFollowing();
       }
     };
@@ -275,6 +306,18 @@ export function ChatView({
     setNewBelow(false);
     virtuosoRef.current?.scrollToIndex({ index: 'LAST', align: 'end', behavior: 'auto' });
   };
+  // Sending a message brings you to it, wherever you had scrolled to. Only a
+  // new one: switching to a chat you wrote in earlier is handled above.
+  const sentAt = runner?.userSentAt;
+  const sentRef = useRef({ conversationId, sentAt });
+  useEffect(() => {
+    const was = sentRef.current;
+    sentRef.current = { conversationId, sentAt };
+    if (was.conversationId !== conversationId || was.sentAt === sentAt || !sentAt) return;
+    const id = requestAnimationFrame(jumpToLatest);
+    return () => cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [conversationId, sentAt]);
 
   // Empty / loading states render outside virtuoso — virtuoso with zero
   // items renders nothing, and the intro card uses min-h-full layout that
