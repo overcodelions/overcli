@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-15
+
 ### Added
 - **GPT-6.3 Astra is the codex frontier pick,** with GPT-6.2 Astra and GPT-6 Astra as fallbacks for a CLI or account that predates it. Flows pinned to an older Astra are offered the upgrade.
 - **Pin chats and flow runs to Working on.** Use the pin on a row there, or right-click a chat anywhere and pick **Pin to Working on**. Pinned rows stay at the top until you unpin them, on top of the recent ones.
@@ -17,6 +19,7 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 - **Enter sends your own answer when the assistant is asking.** Shift+Enter adds a new line. With several questions, Enter moves to the next one and sends from the last.
 - **Settings save automatically.** (#1572)
 - **The console loads faster (org server).** Its files are sent compressed (brotli or gzip) and cached by ETag. (#1598)
+- **Security updates.** The updater's version parser and the packaging tools move to patched releases. (#1609, #1610)
 
 ### Fixed
 - **A message that can't be sent says why.** Chats and flow steps show the reason instead of sitting there with no reply, and a flow step's message goes back in the box. Refused sends are logged too.
@@ -1866,7 +1869,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.29.1...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.30.0...HEAD
+[0.30.0]: https://github.com/overcodelions/overcli/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/overcodelions/overcli/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/overcodelions/overcli/compare/v0.28.10...v0.29.0
 [0.28.10]: https://github.com/overcodelions/overcli/compare/v0.28.9...v0.28.10
