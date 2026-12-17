@@ -4,7 +4,7 @@ import { TriggerService, cooldownKey, eventItem, firedAt, namesWorker, offCooldo
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 
-function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail?: string; owner?: boolean; quietMs?: number; quickQuietMs?: number; launched?: number; reviewer?: boolean; live?: boolean; files?: boolean } = {}) {
+function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail?: string; owner?: boolean; quietMs?: number; quickQuietMs?: number; launched?: number; reviewer?: boolean; live?: boolean; files?: boolean; thread?: Array<{ ts?: string; user?: string; name?: string; text: string }>; reactFails?: boolean } = {}) {
   const cards: string[] = [];
   let progress: unknown = null;
   let triggers: WorkerTrigger[] = [];
@@ -23,6 +23,7 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
   let toolResult: unknown = opts.items ?? { issues: [{ key: 'ACME-1', fields: { summary: 'Export fails' } }] };
   let now = new Date(2026, 9, 20, 12).getTime();
   const replies: Array<{ workerId: string; where: string; text: string; asked?: string }> = [];
+  const reactions: string[] = [];
   const svc = new TriggerService({
     ...(opts.quietMs ? { quietMs: opts.quietMs } : {}),
     ...(opts.quickQuietMs ? { quickQuietMs: opts.quickQuietMs } : {}),
@@ -60,7 +61,12 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
           }
         : {}),
       message: async () => ({ text: 'The export button does nothing', user: 'U0ACMEPAT' }),
-      thread: async () => [
+      react: async (channel, ts, name) => {
+        if (opts.reactFails) return false;
+        reactions.push(`${channel}@${ts}:${name}`);
+        return true;
+      },
+      thread: async () => opts.thread ?? [
         { user: 'U1', text: 'how often does collateral get indexed?' },
         { name: 'Triage', text: 'Every 15 minutes, from the indexer schedule.' },
         { user: 'U1', text: 'and for partner uploads too?' },
@@ -116,6 +122,7 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
     posts,
     fullPosts,
     replies,
+    reactions,
     postedAs,
     calls,
     reviews,
@@ -595,6 +602,34 @@ describe('slack triggers', () => {
       await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U1', ts: '6.3', thread_ts: '6.1', text: 'and for partner uploads too?' });
       await tick();
       expect(h.asked).toHaveLength(2);
+    });
+
+    it('gives a thumbs-up to thanks for its answer, without a model run', async () => {
+      const question = { ts: '6.1', user: 'U1', text: 'how often does collateral get indexed?' };
+      const answer = { ts: '6.2', name: 'Triage', text: 'Every 15 minutes.' };
+      const person = { ts: '6.25', user: 'U2', text: 'I just kicked off a run for you' };
+      const say = async (text: string, before: Array<{ ts: string; user?: string; name?: string; text: string }>, over: { reactFails?: boolean; rehearse?: boolean } = {}) => {
+        const h = harness({ reply: 'Every 15 minutes.', thread: [...before, { ts: '6.3', user: 'U1', text }], reactFails: over.reactFails });
+        const made = h.svc.create(listen());
+        if (!made.ok) throw new Error(made.error);
+        await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U1', ts: '6.1', text: question.text });
+        await tick();
+        if (over.rehearse) h.svc.update(made.trigger.id, { rehearse: true });
+        await h.svc.slackEvent({ type: 'message', channel: 'C0ACMESUP', user: 'U1', ts: '6.3', thread_ts: '6.1', text });
+        await tick();
+        return { reactions: h.reactions, runs: h.asked.length - 1 };
+      };
+      const thumbed = { reactions: ['C0ACMESUP@6.3:+1'], runs: 0 };
+      const asked = { reactions: [], runs: 1 };
+      for (const text of ['thanks!', 'Perfect, thank you', 'Thanks Triage!', 'thank you, @triage']) expect(await say(text, [question, answer]), text).toEqual(thumbed);
+      // A file it sent has no name on it, only the bot's id.
+      expect(await say('thanks!', [question, answer, { ts: '6.22', user: 'U0ACMEBOT', text: '' }])).toEqual(thumbed);
+      // More than thanks is still a follow-up.
+      expect(await say('thanks, and for partner uploads?', [question, answer])).toEqual(asked);
+      // Thanks for a person who helped after it, test mode, or an app that can't react.
+      expect(await say('thanks!', [question, answer, person])).toEqual(asked);
+      expect(await say('thanks!', [question, answer], { rehearse: true })).toEqual(asked);
+      expect(await say('thanks!', [question, answer], { reactFails: true })).toEqual(asked);
     });
 
     it('hears a follow-up in a thread it answered in even when the follow-up lacks its `contains` word', async () => {

@@ -8,6 +8,7 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 - **Switch models from under the message box.** Click the model name there and pick another; your next message runs on it. A turn already going finishes on the model it started with.
 - **More places for the status pill.** It also snaps halfway between the middle and each corner, along the top and bottom of the screen, and goes to the spot nearest where you drop it.
 - **Leave conflicts on quiet pull requests for the scheduled run (org server).** Set how many days without a push or comment from a person, and a conflict there waits for the worker's next scheduled run instead of waking it. Broken builds, review comments and anything asked directly don't wait.
+- **A thumbs-up for thanks in a channel (org server).** Thanks right after a worker's answer in a channel it listens in gets a :+1:, as in a DM, instead of a model run that posts nothing and counts toward its daily limit.
 
 ### Fixed
 - **Workers that listen in a channel can send files (org server).** Their answers in a thread attach the files they name, including ones a run left in the workspace, and are no longer cut off at 2,800 characters.

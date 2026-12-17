@@ -24,7 +24,7 @@ import path from 'node:path';
 import type { McpServerConfig } from '../mcpConfig';
 import { at, inTurn, itemsFrom, NOT_ASKED, SILENT_AFTER, type NotAsked, type ToolCall, type WatchItem } from './mcpDirect';
 import { escapeMrkdwn } from '../slack/slackApi';
-import { clip, slackMarkup } from '../slack/deliver';
+import { clip, postedName, slackMarkup, THANKS_ONLY } from '../slack/deliver';
 
 export type TriggerKind = 'watch' | 'webhook' | 'slack';
 
@@ -207,7 +207,9 @@ export interface TriggerDeps {
     message(channel: string, ts: string): Promise<{ text: string; user?: string } | null>;
     /// A thread, oldest first: `name` is what a bot posted as (a worker's
     /// name). Absent: a follow-up goes without the thread so far.
-    thread?(channel: string, threadTs: string): Promise<Array<{ user?: string; name?: string; text: string }> | null>;
+    thread?(channel: string, threadTs: string): Promise<Array<{ ts?: string; user?: string; name?: string; text: string }> | null>;
+    /// Add an emoji to a message. False: not added (an app without the scope).
+    react?(channel: string, ts: string, name: string): Promise<boolean>;
     /// A DM to one person. Absent: DM destinations are skipped.
     dm?(slackUserId: string, text: string): Promise<boolean>;
     /// Post and give the message's ts, with blocks: the live card a
@@ -808,6 +810,7 @@ export class TriggerService {
         this.deps.log(`A Slack message for ${t.name} could not be logged: ${String(err)}`);
       }
     }
+    if (await this.thanked(t, m)) return;
     const title = m.text.split('\n')[0].slice(0, 140) || 'A Slack message';
     const data: Record<string, unknown> = { channel: m.channel, ts: m.ts, text: m.text, user: m.user, ...(m.threadTs ? { followUp: true, ...((t.threads ?? []).includes(`${m.channel}:${m.threadTs}`) ? {} : { named: true }) } : {}) };
     // The thread is for the worker's prompt: not fetched for a message the
@@ -815,6 +818,28 @@ export class TriggerService {
     // and a retry fetches it then).
     if (m.threadTs && this.firedToday(t.id) < t.maxPerDay) Object.assign(data, await this.threadContext(m.channel, m.threadTs));
     this.fire(t, { id: m.id, title, data }, { channel: m.channel, ts: m.threadTs ?? m.ts });
+  }
+
+  /// "Thanks!" right after its answer: a thumbs-up, as the front door gives,
+  /// not a model run that ends in PASS. Only when the message before it is the
+  /// bot's, so thanks meant for a person who helped aren't taken as its own.
+  /// Never in test mode, where nothing it does shows in the channel.
+  private async thanked(t: WorkerTrigger, m: { channel: string; ts: string; text: string; threadTs?: string }): Promise<boolean> {
+    const worker = this.deps.worker(t.workerId);
+    const slack = this.deps.slack;
+    if (!m.threadTs || !listens(t) || rehearses(t) || !worker?.enabled || !slack?.react || !slack.thread) return false;
+    const name = worker.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const said = m.text.trim().replace(new RegExp(`,?\\s+@?${name}(?=[.!]*$)`, 'i'), '');
+    if (!THANKS_ONLY.test(said)) return false;
+    try {
+      const thread = (await slack.thread(m.channel, m.threadTs)) ?? [];
+      const before = thread[thread.findIndex((x) => x.ts === m.ts) - 1];
+      const bot = slack.botUserId?.();
+      const its = !!before && ((!!bot && before.user === bot) || before.name === postedName(worker.name, worker.tagline));
+      return its && (await slack.react(m.channel, m.ts, '+1'));
+    } catch {
+      return false;
+    }
   }
 
   /// The thread so far, for a follow-up's prompt: the newest few, each cut
