@@ -197,7 +197,10 @@ export interface EngineOptions {
   /// Limits on answers and code runs at once across every worker (pools.ts),
   /// read each time so a change applies without a restart. Absent: no limit
   /// beyond each worker's own.
-  pools?: { answers: () => number | null; code: () => number | null };
+  pools?: { answers: () => number | null; code: () => number | null; light?: () => number | null };
+  /// Keep work that was queued when the process stopped, for `serve` to start
+  /// (`orchestrator.carryOnQueued`). Absent: a restart cancels it.
+  keepQueue?: boolean;
   /// Every event, after the runtime and worker engine have observed it and
   /// after the permission tap has answered anything it needed to.
   onEvent?: (event: MainToRendererEvent) => void;
@@ -294,8 +297,14 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
     {
       unattended: options.policy !== 'auto-approve',
       unattendedAllowedTools: options.policy === 'allow-list' ? options.allowTools : [],
+      ...(options.keepQueue ? { keepQueue: true } : {}),
     },
   );
+  if (options.pools) flowRuntime.codePlaces = orchestrator.codePlaces;
+  if (options.pools?.light) {
+    flowRuntime.lightPlaces = orchestrator.lightPlaces;
+    orchestrator.setLightRunCap(options.pools.light);
+  }
   if (options.pools) orchestrator.setCodeRunCap(options.pools.code);
 
   const answerPool = options.pools ? new Pool(options.pools.answers) : null;
@@ -504,10 +513,12 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   const pools = options.pools ?? {
     answers: () => limitNow(limits.answers, loadOrgPolicy().policy.answersAtOnce),
     code: () => limitNow(limits.code, loadOrgPolicy().policy.codeRunsAtOnce),
+    light: () => limitNow(limits.light, loadOrgPolicy().policy.lightRunsAtOnce),
   };
   const engines = buildEngines({
     ...options,
     pools,
+    keepQueue: true,
     // A worker asked a question reads its own tools while it works out the
     // answer; nobody is there to approve a lookup.
     allowToolReads: true,
@@ -539,7 +550,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     }),
     store: jsonOrgStore<CapacityStore>('capacity.json', () => ({ hours: [] })),
   });
-  log('info', 'org.pools', `answers at once: ${pools.answers() ?? 'no limit'}; code runs at once: ${pools.code() ?? 'no limit'}`);
+  log('info', 'org.pools', `answers at once: ${pools.answers() ?? 'no limit'}; code runs at once: ${pools.code() ?? 'no limit'}; light runs at once: ${pools.light?.() ?? 'no limit'}`);
   // A limit raised on Setup → Work at once lets waiting work in within
   // seconds, rather than when something next finishes.
   const poolPoke = setInterval(() => {
@@ -1072,7 +1083,10 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
   // can't both count the open ones before either opens (prOpen.ts `serial`).
   const prTurn = serial();
   const lander = new BranchLander({
-    test: (command, cwd) => runRepoTests(command, cwd),
+    test: async (command, cwd) => {
+      await flowRuntime.readyCheckout(cwd);
+      return runRepoTests(command, cwd);
+    },
     git: serverGit,
     repos: connectedRepos,
     attach: (runId, name, body) => void flowRuntime.attachArtifact(runId, name, body),
@@ -1231,6 +1245,7 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     // engine that is already dead must not strand the other two.
     dispose: () => {
       clearInterval(poolPoke);
+      orchestrator.stopLaunching();
       capacity.stop();
       try {
         slack.stop();

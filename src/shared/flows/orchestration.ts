@@ -128,6 +128,9 @@ export interface OrchestrationItem {
   /// itself, so it survives a crash between queueing and the fold, and a
   /// journal that predates `approved` being written at all.
   settledByRestart?: boolean;
+  /// When it was last queued. The org server starts what a restart caught in
+  /// the queue, unless it had been there a day (orchestrationsStore.ts).
+  queuedAt?: number;
   startedAt?: number;
   finishedAt?: number;
 }

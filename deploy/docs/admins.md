@@ -262,7 +262,7 @@ Protect the default branch on your git host as well (required reviews, no force 
 
 Each repo's **Setup and checks** let a worker install the repo's dependencies and check its own change before it finishes. Admins only; every change is in the decision log.
 
-- **Setup** (`npm ci`, `./gradlew dependencies`): run by the server in every fresh checkout, before the worker starts. The worker isn't given it to run.
+- **Setup** (`npm ci`, `./gradlew dependencies`): run by the server in a fresh checkout, before the worker changes code there. The worker isn't given it to run. In a workspace it runs only in the repos the work touches: those the request or the run's plan names, and any already changed, before the first step that can edit or run something. When nothing says which, it runs in all of them.
 - **Checks** (`npm run lint-changed`, `npm test`), up to 6: commands the worker may run in its checkout. Each becomes a narrowed grant, `Bash(npm test:*)`, and the build step is told to run them and fix what they report. No other shell command is allowed. In a workspace, each repo's checks run from inside it (`cd api && npm test`).
 - **What they may be:** one plain command each, at most 80 characters, with no quotes, `;`, `&&`, pipes, redirects or `$`. Blank lines and repeats are dropped. `nvm`, `sdk`, `pyenv` and `asdf` are refused: the server already puts the version the repo asks for on `PATH` (see [Toolchains](#setup--toolchains)).
   - **A command that won't fit** (a long `tsc` line, several flags) goes in the repo as a script, and the check runs that: `"typecheck": "tsc -p src/tsconfig.app.json --noEmit --skipLibCheck"` in `package.json`, then `npm run typecheck`. Developers get the same command locally.
@@ -554,16 +554,21 @@ Whether this server is the right size, and how much it may do at once.
 
 Below it, each of the last seven days' busiest moment, against the limits then. Readiness shows the same verdict, and asks for attention when the server needs more or work is waiting. The record is kept a fortnight in `org/capacity.json`.
 
-**The limits.** How many questions and code runs every worker together may have going at once. Each worker's own limits (Slack conversations at once, a shift's items) still apply under these.
+**The limits.** How many questions and runs every worker together may have going at once. Each worker's own limits (Slack conversations at once, a shift's items) still apply under these.
 
 - **Answers at once:** a worker answering someone in Slack, the console or Claude. These mostly wait on the model, so memory limits them. Left blank: two per GB after the first 2 GB, between 4 and 64.
-- **Code runs at once:** runs in a checkout of their own, which build and test. CPUs limit them. Left blank: one per CPU.
+- **Code runs at once:** work in a checkout of its own, which builds and tests. CPUs limit it. Left blank: one per CPU.
+- **Light runs at once:** a worker's runs with no checkout: reviews, research, ticket updates, replies on a pull request. Each is short, but a burst of pull requests starts one apiece. Left blank: one per two CPUs, at least 2.
 
-Work over a limit waits its turn, oldest first; nothing fails. A change applies within seconds, no restart, and is written to the decision log. Where the server's operator set `OVERCLI_ANSWERS_AT_ONCE` or `OVERCLI_CODE_RUNS_AT_ONCE`, that wins, and the page shows the value it set. The [metrics](../README.md#metrics) carry the same numbers for your own dashboards.
+Work over a limit waits its turn, oldest first; nothing fails. For code runs that holds however the work was started: a shift, an ask, a team's piece, a schedule, a run resumed after an approval, one re-run from a step or carried on after a restart, a follow-up to a finished run in its checkout, a CI fix, and **Try checks** on a repo. It waits before anything is checked out. Work already begun goes before new work. A run that stops for a person gives its place up and gets back in line when it goes on; its thread says it is in line.
+
+What is queued survives a restart: the server starts it again in order, after the runs the restart cut short. Anything queued for more than a day is cancelled instead.
+
+A change applies within seconds, no restart, and is written to the decision log. Where the server's operator set `OVERCLI_ANSWERS_AT_ONCE`, `OVERCLI_CODE_RUNS_AT_ONCE` or `OVERCLI_LIGHT_RUNS_AT_ONCE`, that wins, and the page shows the value it set. The [metrics](../README.md#metrics) carry the same numbers for your own dashboards.
 
 ### Run checkouts
 
-A run that changes code works in a checkout of its own, under `~/.overcli/worktrees/<repo>/` (`/data/home/.overcli/worktrees` in the image). Every run in a workspace checks out each of its repos, so the server removes them as it goes. The sweep runs a minute after start and then every 10 minutes.
+A run that changes code works in a checkout of its own, under `~/.overcli/worktrees/<repo>/` (`/data/home/.overcli/worktrees` in the image). A run in a workspace checks out each of its repos, or only the pull request's when it fixes one that is open, so the server removes them as it goes. The sweep runs a minute after start and then every 10 minutes.
 
 - **A finished run's checkout** goes 2 hours after the run ends when it changed nothing, and after 2 days when its changes were pushed. One with work that isn't pushed is kept, however old.
 - **One someone kept working in** after its run ended is kept until it has sat untouched for 2 days. Touched means a file in it changed, or HEAD moved (a commit, a checkout, a reset). A `git status`, or `git gc` rewriting the reflog, doesn't count.

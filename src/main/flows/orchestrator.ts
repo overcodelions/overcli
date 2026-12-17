@@ -59,6 +59,7 @@ import { healthyBackends } from '../health';
 import { capModel, workerModelCeiling } from '../../shared/flows/modelCeiling';
 import { holdsCheckout } from '../../shared/workerMentions';
 import { BUILD_FAILED_HEADING } from './mergeOnConflict';
+import { CodePlaces } from './pools';
 import type { RunnerManager } from '../runner';
 import {
   deleteOrchestration,
@@ -78,6 +79,8 @@ export interface FlowLauncher {
     baseBranch?: string;
     worktreeName?: string;
     adoptWorktrees?: AdoptedWorktrees;
+    /// The place its code run already holds — see FlowRuntimeStartArgs.codePlace.
+    codePlace?: string;
     parentOrchestrationId?: UUID;
     orchestrationItemTitle?: string;
     continues?: string;
@@ -128,7 +131,8 @@ export interface BatchLauncher extends FlowLauncher {
 /// the ask itself. Asks are written to stand alone, and producers like to
 /// say "use the ticket in the branch name" or "do not commit" — obeyed here,
 /// either one strands the work off the branch the batch is reviewed on.
-/// A batch item's key among the code runs (`codeItems`). Ids hold no newline.
+/// The key a batch item's place is held under (`CodePlaces`) until its run
+/// exists, when the run's own id takes over. Ids hold no newline.
 function codeKey(orchestrationId: UUID, candidateId: string): string {
   return `${orchestrationId}\n${candidateId}`;
 }
@@ -304,13 +308,16 @@ export class OrchestratorImpl {
   /// When the worker crew went away, if it is away. Set by the worker engine
   /// once it exists — see `setCrewAwaySince`.
   private crewAwaySince: () => number | undefined = () => undefined;
-  /// The server's limit on code runs at once, across every batch (pools.ts).
-  /// Read each time, so a changed limit applies at once (see `pokeCodeQueue`).
-  /// Null: only each batch's own `maxConcurrent`.
-  private codeRunCap: () => number | null = () => null;
-  /// Items launched as code runs, by `codeKey`, while they may still run:
-  /// counted against `codeRunCap` while `running`, forgotten once over.
-  private codeItems = new Set<string>();
+  /// Places for code runs across the whole server (pools.ts), shared with the
+  /// runtime so a run resumed or started outside a batch waits for one too.
+  /// No limit until `setCodeRunCap`: only each batch's own `maxConcurrent`.
+  readonly codePlaces = new CodePlaces();
+  /// The same for workers' runs with no checkout (`setLightRunCap`).
+  readonly lightPlaces = new CodePlaces();
+  /// Batches whose queue came through a restart and waits for `carryOnQueued`.
+  private restored = new Set<UUID>();
+  /// Shutting down: nothing more launches (see `stopLaunching`).
+  private stopped = false;
 
   constructor(
     private runner: RunnerManager,
@@ -318,8 +325,12 @@ export class OrchestratorImpl {
     private emit: (event: MainToRendererEvent) => void,
     private getProjects: () => Project[],
     private getSettings: () => AppSettings,
-    private launchPolicy: { unattended?: boolean; unattendedAllowedTools?: string[] } = {},
+    /// `keepQueue`: work that was queued when the process stopped stays
+    /// queued, for `carryOnQueued` (the org server). Otherwise it is cancelled.
+    private launchPolicy: { unattended?: boolean; unattendedAllowedTools?: string[]; keepQueue?: boolean } = {},
   ) {
+    this.codePlaces.onRoom = () => this.kickCodeQueue();
+    this.lightPlaces.onRoom = () => this.kickCodeQueue();
     // Omitting the policy must not hand a turn MORE authority than asking for
     // it would. An unnamed caller is unattended.
     this.unattended = this.launchPolicy.unattended ?? true;
@@ -327,8 +338,9 @@ export class OrchestratorImpl {
     // demoted any `running` item to `failed` (its child subprocess died on
     // exit) and any `queued` item to `cancelled` (we do NOT auto-launch new
     // runs on restart — see orchestrationsStore.loadAllOrchestrations), so
-    // what comes back has nothing left to pump.
-    for (const o of loadAllOrchestrations()) {
+    // what comes back has nothing left to pump. Unless `keepQueue`: then the
+    // queue comes back too, and waits for `carryOnQueued`.
+    for (const o of loadAllOrchestrations({ keepQueue: this.launchPolicy.keepQueue === true })) {
       // Residue from earlier builds, which persisted every item-less batch:
       // nothing shows it, nothing can clear it, so boot is the moment to be
       // rid of it. Worker batches are never residue — see
@@ -338,6 +350,7 @@ export class OrchestratorImpl {
         continue;
       }
       this.batches.set(o.id, o);
+      if (!o.pausedAt && o.items.some((i) => i.status === 'queued')) this.restored.add(o.id);
       for (const item of o.items) {
         // Map items whose child run can still finish. Only `paused` runs are
         // resumable — the runtime checkpoints them, so the user can continue
@@ -965,7 +978,7 @@ export class OrchestratorImpl {
   /// repeatedly — it's a no-op once the cap is reached or the queue is empty.
   private async pump(orchestrationId: UUID): Promise<void> {
     const o = this.batches.get(orchestrationId);
-    if (!o) return;
+    if (!o || this.stopped || this.restored.has(orchestrationId)) return;
     // Paused: the queue waits for `resume`. Not a completion check either —
     // queued items keep the batch open, which is the point.
     if (o.pausedAt) return;
@@ -980,25 +993,22 @@ export class OrchestratorImpl {
       await reclaimSharedBranch(o.adoptWorktrees);
     }
     let launchedAny = false;
-    let freedCode = false;
     let freedTree = false;
     // Loop because a slot may free up (a synchronous startRun failure)
     // while we're still filling — re-evaluate until no queued item can go.
-    // eslint-disable-next-line no-constant-condition
-    while (true) {
+    while (!this.stopped) {
       const running = o.items.filter((i) => i.status === 'running').length;
       if (running >= o.maxConcurrent) break;
       // Work that changes an adopted checkout waits its turn there, whichever
       // batch has it (`treeHeld`); `kickTrees` pumps this batch when it frees.
       const next = o.items.find((i) => i.status === 'queued' && !this.treeHeld(o, i));
       if (!next) break;
-      // A code run waits for a place on the server. Checked and taken before
+      // A worker's run waits for a place on the server. Checked and taken before
       // any await, so two pumps can't both take the last one; `kickCodeQueue`
       // pumps this batch again when one frees.
-      const code = this.isCodeRun(o);
-      const cap = this.codeRunCap();
-      if (code && cap !== null && this.codeRunning() >= cap) break;
-      if (code) this.codeItems.add(codeKey(o.id, next.candidate.id));
+      const places = this.placesOf(o);
+      const place = places ? codeKey(o.id, next.candidate.id) : null;
+      if (places && place && !places.tryTake(place)) break;
       // Optimistically mark running so we don't double-launch it on the
       // next loop iteration before startRun resolves.
       next.status = 'running';
@@ -1025,7 +1035,7 @@ export class OrchestratorImpl {
               i.note = forked.error;
               i.finishedAt = Date.now();
             }
-            freedCode ||= code;
+            if (place) places?.release(place);
             continue;
           }
           o.adoptWorktrees = forked.worktrees;
@@ -1075,6 +1085,7 @@ export class OrchestratorImpl {
           baseBranch,
           ...(worktreeName ? { worktreeName } : {}),
           ...(adoptWorktrees ? { adoptWorktrees } : {}),
+          ...(place ? { codePlace: place } : {}),
           parentOrchestrationId: o.id,
           orchestrationItemTitle: next.candidate.title,
           // Its push adds to that branch, and to no other (BranchLander).
@@ -1119,6 +1130,9 @@ export class OrchestratorImpl {
       }
       if (res.ok) {
         next.runId = res.runId;
+        // Its run holds the place from here; the runtime moved it already,
+        // unless the run has ended or paused since.
+        if (place) places?.move(place, res.runId);
         // Read afresh: `abort` and `abortItem` settle it while startRun is awaited.
         const settled = (next as OrchestrationItem).status;
         if (settled === 'failed' || settled === 'cancelled') {
@@ -1129,11 +1143,14 @@ export class OrchestratorImpl {
           } catch {
             // best-effort
           }
-          freedCode ||= code;
+          this.releasePlace(res.runId);
           freedTree = true;
           continue;
         }
         this.runToBatch.set(res.runId, o.id);
+        // On disk now, not once the rest of the batch has launched: a restart
+        // in between would find this one still queued and start it twice.
+        this.persistAndEmit(o);
         // Close a race: if the child run already reached a terminal state
         // synchronously (e.g. an immediate abort inside executeStep) before
         // we recorded its runId, its terminal update would have found no
@@ -1151,15 +1168,14 @@ export class OrchestratorImpl {
         next.status = 'failed';
         next.note = res.error;
         next.finishedAt = Date.now();
-        freedCode ||= code;
+        // Another batch may be waiting for the place.
+        if (place) places?.release(place);
         freedTree = true;
       }
     }
     if (launchedAny) this.persistAndEmit(o);
     this.maybeComplete(o);
-    // A code run that never started gave its place back: another batch may be waiting for it.
-    if (freedCode) this.kickCodeQueue();
-    // And a launch that failed gave back the checkout it would have worked in.
+    // A launch that failed gave back the checkout it would have worked in.
     if (freedTree && o.adoptWorktrees) this.kickTrees(o.id);
   }
 
@@ -1207,34 +1223,83 @@ export class OrchestratorImpl {
   /// The server's limit on code runs at once (pools.ts), a number or read
   /// each time. Null: no limit.
   setCodeRunCap(cap: number | null | (() => number | null)): void {
-    this.codeRunCap = typeof cap === 'function' ? cap : () => cap;
-    this.kickCodeQueue();
+    this.codePlaces.setCap(typeof cap === 'function' ? cap : () => cap);
+    this.codePlaces.poke();
   }
 
   /// The limit may have been raised: start what now fits. Does nothing
   /// while the server is at its limit, so it is cheap to call on a timer.
   pokeCodeQueue(): void {
-    const cap = this.codeRunCap();
-    if (cap !== null && this.codeRunning() >= cap) return;
-    this.kickCodeQueue();
+    this.codePlaces.poke();
+    this.lightPlaces.poke();
+  }
+
+  /// The server's limit on workers' runs with no checkout, as `setCodeRunCap`.
+  setLightRunCap(cap: number | null | (() => number | null)): void {
+    this.lightPlaces.setCap(typeof cap === 'function' ? cap : () => cap);
+    this.lightPlaces.poke();
+  }
+
+  /// Light runs going now, waiting, and the limit on them. For the metrics.
+  lightRunLoad(): { running: number; waiting: number; cap: number | null } {
+    return { running: this.lightPlaces.running, waiting: this.waitingFor(this.lightPlaces), cap: this.lightPlaces.cap };
+  }
+
+  /// Which places this batch's next run needs one of: a code run's, or a
+  /// worker's light one's. A person's own run in place needs none.
+  private placesOf(o: Orchestration): CodePlaces | null {
+    if (this.isCodeRun(o)) return this.codePlaces;
+    return o.origin?.kind === 'worker' ? this.lightPlaces : null;
+  }
+
+  private releasePlace(key: string): void {
+    this.codePlaces.release(key);
+    this.lightPlaces.release(key);
+  }
+
+  /// Start what was queued when the server last stopped, oldest batch first,
+  /// as places allow. Call once, at start, after the workers have loaded.
+  /// Returns how many pieces of work it kept.
+  carryOnQueued(): number {
+    const batches = [...this.restored]
+      .map((id) => this.batches.get(id))
+      .filter((o): o is Orchestration => !!o)
+      .sort((a, b) => a.createdAt - b.createdAt);
+    this.restored.clear();
+    let n = 0;
+    for (const o of batches) {
+      n += o.items.filter((i) => i.status === 'queued').length;
+      void this.pump(o.id);
+    }
+    return n;
+  }
+
+  /// The process is going down: runs end as their agents are stopped, and
+  /// the places they free must not start the next in line.
+  stopLaunching(): void {
+    this.stopped = true;
   }
 
   /// Code runs going now, and the limit on them. For logs and metrics.
   codeRunLoad(): { running: number; cap: number | null } {
-    return { running: this.codeRunning(), cap: this.codeRunCap() };
+    return { running: this.codePlaces.running, cap: this.codePlaces.cap };
   }
 
-  /// Code runs queued behind the server's limit: the queued items of batches
-  /// that would launch them now if there were room. For Setup → Capacity.
+  /// Code runs queued behind the server's limit: runs waiting to go on, and
+  /// the queued items of batches that would launch them now if there were
+  /// room. For Setup → Capacity and the metrics.
   codeRunsWaiting(): number {
-    const cap = this.codeRunCap();
-    if (cap === null || this.codeRunning() < cap) return 0;
+    return this.waitingFor(this.codePlaces);
+  }
+
+  private waitingFor(places: CodePlaces): number {
+    if (places.hasRoom()) return 0;
     const awaySince = this.crewAwaySince();
-    let n = 0;
+    let n = places.waiting;
     for (const o of this.batches.values()) {
       if (o.pausedAt || (o.origin?.kind === 'worker' && awaySince !== undefined && o.createdAt < awaySince)) continue;
       const queued = o.items.filter((i) => i.status === 'queued').length;
-      if (!queued || !this.isCodeRun(o)) continue;
+      if (!queued || this.placesOf(o) !== places) continue;
       n += Math.min(queued, Math.max(0, o.maxConcurrent - o.items.filter((i) => i.status === 'running').length));
     }
     return n;
@@ -1251,24 +1316,11 @@ export class OrchestratorImpl {
     return !(worker && hasEverydayMarker(o.projectPath));
   }
 
-  /// Code runs going now, forgetting those that are over. A paused one keeps
-  /// its key (it may go on) but doesn't count: it isn't doing anything.
-  private codeRunning(): number {
-    let n = 0;
-    for (const key of this.codeItems) {
-      const cut = key.indexOf('\n');
-      const item = this.batches.get(key.slice(0, cut))?.items.find((i) => i.candidate.id === key.slice(cut + 1));
-      if (item?.status === 'running') n++;
-      else if (item?.status !== 'paused') this.codeItems.delete(key);
-    }
-    return n;
-  }
-
-  /// A place for a code run may have freed: pump every batch with work
+  /// A place may have freed: pump every batch with work
   /// queued, oldest first. Each takes places in that order, since a pump
   /// checks and takes one before its first await.
   private kickCodeQueue(): void {
-    if (this.codeRunCap() === null) return;
+    if (this.codePlaces.cap === null && this.lightPlaces.cap === null) return;
     const waiting = [...this.batches.values()]
       .filter((o) => o.items.some((i) => i.status === 'queued'))
       .sort((a, b) => a.createdAt - b.createdAt);
@@ -1301,15 +1353,16 @@ export class OrchestratorImpl {
       // the eventual resume→finish still routes here); we just stop counting
       // it as running via the status.
       this.persistAndEmit(o);
+      this.releasePlace(run.id);
       void this.pump(orchId);
-      this.kickCodeQueue();
       return;
     }
 
     // Resumed: a parked item went back to work (the user clicked Continue).
     // Flip it back to running for display. Note this can transiently exceed
-    // the cap — acceptable, since the slot was reallocated while it was
-    // parked and we honor the user's resume.
+    // the batch's own cap — acceptable, since the slot was reallocated while
+    // it was parked and we honor the user's resume. Never the server's: the
+    // runtime has it wait for a place first (`FlowRun.waitingForPlace`).
     if (kind === 'running') {
       if (item.status === 'paused') {
         item.status = 'running';
@@ -1334,8 +1387,8 @@ export class OrchestratorImpl {
       void this.captureLandingCommit(o.id, item.candidate.id, run);
       // A slot freed up (if it was running) — fill it, and any place on the
       // server or checkout it held.
+      this.releasePlace(run.id);
       void this.pump(orchId);
-      this.kickCodeQueue();
       this.kickTrees(orchId);
     }
   }
@@ -1386,12 +1439,12 @@ export class OrchestratorImpl {
         } catch {
           // best-effort
         }
+        this.releasePlace(runId);
       }
     }
     this.persistAndEmit(o);
     this.maybeComplete(o);
-    // Its code runs gave their places back, and its checkout is free.
-    this.kickCodeQueue();
+    // Its checkout is free.
     this.kickTrees(o.id);
     return { ok: true };
   }
@@ -1421,11 +1474,11 @@ export class OrchestratorImpl {
       } catch {
         // best-effort
       }
+      this.releasePlace(runId);
     }
     this.persistAndEmit(o);
     this.maybeComplete(o);
     void this.pump(o.id);
-    this.kickCodeQueue();
     this.kickTrees(o.id);
     return { ok: true };
   }
@@ -1513,6 +1566,7 @@ export class OrchestratorImpl {
       item.headSha = undefined;
       item.startedAt = undefined;
       item.finishedAt = undefined;
+      item.queuedAt = undefined;
     }
     // Re-queuing means the batch is active again.
     o.completedAt = undefined;
@@ -1534,14 +1588,15 @@ export class OrchestratorImpl {
             // best-effort
           }
           this.runToBatch.delete(item.runId);
+          this.releasePlace(item.runId);
         }
       }
     }
     this.batches.delete(args.id);
+    this.restored.delete(args.id);
     deleteOrchestration(args.id);
     this.emit({ type: 'orchestrationDeleted', id: args.id });
-    // Whatever it was running gave its place and its checkout back.
-    this.kickCodeQueue();
+    // Whatever it was running gave its checkout back.
     this.kickTrees();
     return { ok: true };
   }
@@ -1639,6 +1694,8 @@ export class OrchestratorImpl {
   }
 
   private persistAndEmit(o: Orchestration): void {
+    // Every way into the queue passes here, so this is where its age starts.
+    for (const i of o.items) if (i.status === 'queued') i.queuedAt ??= Date.now();
     saveOrchestration(o);
     this.emit({ type: 'orchestrationUpdate', orchestration: structuredClone(o) });
   }

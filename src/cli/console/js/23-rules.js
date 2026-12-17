@@ -210,13 +210,14 @@ function viewRules(only) {
     };
     var answersAt = atOnceField('Answers at once', R.answersAtOnce, W && W.answers, 'OVERCLI_ANSWERS_AT_ONCE');
     var codeAt = atOnceField('Code runs at once', R.codeRunsAtOnce, W && W.code, 'OVERCLI_CODE_RUNS_AT_ONCE');
-    var capacity = ruleSection('Work at once', 'How many questions and code runs every worker together may have going at once. Work over a limit waits its turn. Each worker’s own limits still apply under these.',
+    var lightAt = atOnceField('Light runs at once', R.lightRunsAtOnce, W && W.light, 'OVERCLI_LIGHT_RUNS_AT_ONCE');
+    var capacity = ruleSection('Work at once', 'How many questions and runs every worker together may have going at once. Work over a limit waits its turn. Each worker’s own limits still apply under these.',
       h('div', { class: 'stack', style: 'gap:14px' },
-        h('div', { class: 'grid2' }, answersAt.node, codeAt.node),
+        h('div', { class: 'grid2' }, answersAt.node, codeAt.node, lightAt.node),
         h('p', { class: 'faint', style: 'font-size:13px', text: W
-          ? 'Answers mostly wait on the model, so memory limits them: two per GB after the first 2 GB. Code runs build and test in a checkout of their own, so CPUs limit them: one per CPU. Raise them if the box stays comfortable; left blank, the machine decides. Watch overcli_answers_waiting in the metrics to see work waiting.'
+          ? 'Answers mostly wait on the model, so memory limits them: two per GB after the first 2 GB. Code runs build and test in a checkout of their own, so CPUs limit them: one per CPU. Light runs have no checkout (reviews, research, ticket updates): one per two CPUs. Raise them if the box stays comfortable; left blank, the machine decides. Watch overcli_answers_waiting in the metrics to see work waiting.'
           : 'These apply on an org server only.' })),
-      function () { return { answersAtOnce: numOrNull(answersAt.input), codeRunsAtOnce: numOrNull(codeAt.input) }; });
+      function () { return { answersAtOnce: numOrNull(answersAt.input), codeRunsAtOnce: numOrNull(codeAt.input), lightRunsAtOnce: numOrNull(lightAt.input) }; });
 
     // Teams.
     var teamRows = h('div', { class: 'listed' });

@@ -602,6 +602,17 @@ export interface FlowRun {
   /// batch resuming first, or by an abort. Persisted, so a pause asked for
   /// just before a quit is still honoured by a run continued after it.
   holdRequested?: boolean;
+  /// Since when the run has waited for a place on the server: its step starts
+  /// once the code runs ahead of it leave room (pools.ts). Only while
+  /// `running`, and only where there is a limit.
+  waitingForPlace?: number;
+  /// A workspace run that checked out only some of its repos: those of the
+  /// open pull request it continues. The rest aren't missing, so a resume
+  /// doesn't add them.
+  onlyPrRepos?: boolean;
+  /// Checkouts (`workspaceWorktrees` paths) whose repo's setup has run. Each
+  /// is readied when a step first needs it (`readyRepos`), not at launch.
+  readied?: string[];
   /// A course correction the user typed while a step was running. Held
   /// until the NEXT step starts, then injected at the top of that step's
   /// prompt and cleared. Persisted (unlike `pendingContinue`): a

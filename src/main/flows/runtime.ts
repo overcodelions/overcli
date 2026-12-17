@@ -97,6 +97,8 @@ import {
   listLinkedWorktrees,
 } from '../git';
 import { branchSlugFromPrompt } from './branchName';
+import type { CodePlaces } from './pools';
+import { reposNamed, runWords, stepNeedsRepos } from './reposNeeded';
 import { launchProgressMessage, launchTimingSummary, MAX_CONCURRENT_WORKTREE_FORKS } from './launchProgress';
 import { pooled } from '../pooled';
 import { landedOnBase } from '../squashMerged';
@@ -152,6 +154,10 @@ export interface FlowRuntimeStartArgs {
   /// The launcher's "existing" choice: run in the worktree(s) that already
   /// have this branch checked out. Resolved into `adoptWorktrees` at start.
   existingBranch?: string;
+  /// The place among the server's code runs this start already holds
+  /// (`CodePlaces`); the run takes it over. Absent, a run in a checkout of
+  /// its own waits for one before anything is checked out.
+  codePlace?: string;
   /// Set when this run is one item of an Orchestrator batch. Recorded on
   /// the FlowRun so the runtime's run observer can route the run's terminal
   /// state back to the orchestrator (which pumps the next queued item).
@@ -708,7 +714,15 @@ export class FlowRuntimeImpl {
   /// it. The server sets it for the repos it cloned; the desktop leaves a
   /// person's own checkout alone.
   beforeFork?: (repoPaths: string[]) => Promise<void>;
-  /// Readies fresh checkouts before the run starts in them: the server runs
+  /// Places for work in a checkout of its own (pools.ts), shared with the
+  /// orchestrator. A run holds one from its first step until it stops, for
+  /// good or for a person, and waits for one before it goes on. Absent: no limit.
+  codePlaces?: CodePlaces;
+  /// The same for workers' runs with no checkout. Absent: no limit.
+  lightPlaces?: CodePlaces;
+  /// Whether a repo has anything for `afterFork` to do. Absent: any may.
+  needsReadying?: (projectPath: string) => boolean;
+  /// Readies fresh checkouts before the run works in them: the server runs
   /// each connected repo's setup (`npm ci`) there (org/repoSetup.ts), with the
   /// worker the run is for, whose cloud role setup may borrow.
   afterFork?: (checkouts: Array<{ projectPath: string; worktreePath: string }>, progress: (message: string) => void, run: { workerId?: string }) => Promise<void>;
@@ -1259,6 +1273,29 @@ export class FlowRuntimeImpl {
   async startRun(
     args: FlowRuntimeStartArgs,
   ): Promise<{ ok: true; runId: UUID } | { ok: false; error: string; preflight?: PreflightResult }> {
+    // A worker's run on an everyday project gets a bare folder, not a checkout.
+    const checksOut = (args.runIn === 'worktree' || !!args.existingBranch?.trim()) && !(args.workerId && hasEverydayMarker(args.projectPath));
+    const places = checksOut ? this.codePlaces : args.workerId ? this.lightPlaces : undefined;
+    if (!places || args.codePlace) return this.startRunNow(args);
+    // Started on its own (a schedule, the launcher): before the checkout and
+    // its setup, which cost the box as much as the run does.
+    const codePlace = `start:${randomUUID()}`;
+    if (!places.tryTake(codePlace)) {
+      log('info', 'flows.runtime', `${args.flowId} waits for a place: ${places.running} going, the limit is ${places.cap}`);
+      this.emitLaunchProgress(args.projectPath, { completed: 0, total: 1, message: 'Waiting for a place on the server…' });
+      await places.take(codePlace);
+    }
+    try {
+      return await this.startRunNow({ ...args, codePlace });
+    } finally {
+      // The run's by now, unless it never started.
+      places.release(codePlace);
+    }
+  }
+
+  private async startRunNow(
+    args: FlowRuntimeStartArgs,
+  ): Promise<{ ok: true; runId: UUID } | { ok: false; error: string; preflight?: PreflightResult }> {
     const existingBranch = args.existingBranch?.trim();
     if (existingBranch && !args.adoptWorktrees) {
       const resolved = this.existingWorktrees(args.projectPath, existingBranch);
@@ -1319,6 +1356,7 @@ export class FlowRuntimeImpl {
     //     the user's main checkouts.
     let cwd = args.projectPath;
     let scratchRoot = false;
+    let onlyPrRepos = false;
     let adopted: boolean | 'batch' = false;
     let worktreeMeta: { worktreePath: string; branchName: string } | undefined;
     let workspaceWorktrees:
@@ -1388,6 +1426,7 @@ export class FlowRuntimeImpl {
         baseBranch: args.baseBranch,
         // Continuing a pushed branch: build on what origin has, so the push can add to it.
         preferRemote: !!args.continues,
+        ...(args.continues && args.mergeRepos?.length ? { onlyRepos: args.mergeRepos } : {}),
         ...(args.workerId ? { workerId: args.workerId } : {}),
       });
       if (!forked.ok) return forked;
@@ -1403,6 +1442,7 @@ export class FlowRuntimeImpl {
         }
         cwd = linked.rootPath;
         workspaceWorktrees = forked.members;
+        onlyPrRepos = forked.some === true;
       } else {
         cwd = forked.worktreePath;
         worktreeMeta = { worktreePath: forked.worktreePath, branchName: forked.branchName };
@@ -1420,7 +1460,7 @@ export class FlowRuntimeImpl {
       // The pull request's repos come as the host names them; a repo
       // connected under another name is matched by its origin's address.
       const remotes = args.mergeRepos?.length
-        ? await Promise.all(places.map(async (p) => ({ ...p, remote: await runGitAsync(['remote', 'get-url', 'origin'], p.projectPath).then((r) => (r.exitCode === 0 ? r.stdout.trim() : undefined)).catch(() => undefined) })))
+        ? await Promise.all(places.map(async (p) => ({ ...p, remote: await originOf(p.projectPath) })))
         : places;
       const { scoped, unmatched } = scopeMergePlaces(remotes, args.mergeRepos);
       if (unmatched) log('warn', 'flows', `${args.continues}: none of ${places.map((p) => p.name).join(', ')} matches its pull request's repos (${args.mergeRepos!.join(', ')}), so the default branch is checked in all of them.`);
@@ -1538,6 +1578,7 @@ export class FlowRuntimeImpl {
       sourceProjectPath:
         worktreeMeta || workspaceWorktrees || scratchRoot ? args.projectPath : undefined,
       ...(scratchRoot ? { scratchRoot: true } : {}),
+      ...(onlyPrRepos ? { onlyPrRepos: true } : {}),
       ...(adopted ? { adoptedWorktree: adopted } : {}),
       baselineCommit,
       baselineCommitsByMember,
@@ -1567,6 +1608,11 @@ export class FlowRuntimeImpl {
       title: args.title,
     };
     this.runs.set(runId, run);
+    // Before the first update: a run that starts paused gives it back there.
+    if (args.codePlace) {
+      this.codePlaces?.move(args.codePlace, runId);
+      this.lightPlaces?.move(args.codePlace, runId);
+    }
     if (args.attachments && args.attachments.length > 0) {
       this.pendingAttachments.set(runId, args.attachments);
     }
@@ -2123,12 +2169,18 @@ export class FlowRuntimeImpl {
     const pending = this.pendingWorkspaceMembers(run);
     if (pending.length === 0) return { ok: true, adopted: [] };
     const before = new Set((run.workspaceWorktrees ?? []).map((m) => m.projectPath));
+    const key = `adopt:${randomUUID()}`;
+    const was = run.state;
+    await this.codePlaces?.take(key);
     try {
+      if (this.runs.get(runId) !== run || run.state !== was) return { ok: false, error: 'The run moved on before its projects could be added.' };
       await this.adoptWorkspaceMembers(run);
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       log('warn', 'flows', `Workspace adoption failed for run ${runId}`, err);
       return { ok: false, error };
+    } finally {
+      this.codePlaces?.release(key);
     }
     const adopted = (run.workspaceWorktrees ?? [])
       .filter((m) => !before.has(m.projectPath))
@@ -2155,6 +2207,32 @@ export class FlowRuntimeImpl {
     return { ok: true, dismissed: pending.map((m) => m.path) };
   }
 
+  /// Runs whose resume or re-run is adopting projects now, or waiting to.
+  private adopting = new Set<UUID>();
+
+  private async adoptThenProceed(run: FlowRun, proceed: () => { ok: true } | { ok: false; error: string }): Promise<void> {
+    // It checks repos out, so it waits for a place first, which the run keeps
+    // for the step that follows.
+    const key = `adopt:${run.id}`;
+    const was = run.state;
+    await this.codePlaces?.take(key);
+    if (this.runs.get(run.id) !== run || run.state !== was) {
+      // Stopped, deleted or moved on while it waited.
+      this.codePlaces?.release(key);
+      return;
+    }
+    try {
+      await this.adoptWorkspaceMembers(run);
+    } catch (err) {
+      log('warn', 'flows', `Workspace adoption failed for run ${run.id}`, err);
+    }
+    this.codePlaces?.move(key, run.id);
+    const r = proceed();
+    if (!r.ok) this.failRun(run, r.error);
+    // Deleted meanwhile: nothing is left to give it back later.
+    if (this.runs.get(run.id) !== run || run.state.kind !== 'running') this.codePlaces?.release(run.id);
+  }
+
   /// Resume/rerun entry points run the adoption first when the workspace has
   /// grown, then do the real thing. Both callers are synchronous and return
   /// immediately, so this hands back `{ ok: true }` and lets the git work
@@ -2166,17 +2244,10 @@ export class FlowRuntimeImpl {
   ): { ok: true } | { ok: false; error: string } {
     const run = this.runs.get(runId);
     if (!run || this.pendingWorkspaceMembers(run).length === 0) return proceed();
-    void this.adoptWorkspaceMembers(run).then(
-      () => {
-        const r = proceed();
-        if (!r.ok) this.failRun(run, r.error);
-      },
-      (err) => {
-        log('warn', 'flows', `Workspace adoption failed for run ${runId}`, err);
-        const r = proceed();
-        if (!r.ok) this.failRun(run, r.error);
-      },
-    );
+    // Already on its way: a second press while it waits for a place.
+    if (this.adopting.has(runId)) return { ok: true };
+    this.adopting.add(runId);
+    void this.adoptThenProceed(run, proceed).finally(() => this.adopting.delete(runId));
     return { ok: true };
   }
 
@@ -2749,6 +2820,7 @@ export class FlowRuntimeImpl {
       }
     }
     this.runs.delete(args.runId);
+    this.releasePlace(args.runId);
     removeRunEvidence(args.runId);
     for (const convId of Object.values(run.conversationIds)) {
       this.dropPrewarmed(convId);
@@ -3222,6 +3294,11 @@ export class FlowRuntimeImpl {
         continue;
       }
       anyRunning = true;
+      if (run.waitingForPlace || this.readyingRuns.has(run.id)) {
+        // Quiet because it hasn't started: the clock starts at its send.
+        this.stepActivity.delete(run.id);
+        continue;
+      }
       const last = this.stepActivity.get(run.id);
       if (last == null) {
         // First sighting (e.g. a run restored mid-flight) — start its clock
@@ -3744,6 +3821,21 @@ export class FlowRuntimeImpl {
   /// `stepId`: whoever ran that step instead, e.g. the one that changed the
   /// code, carrying on a CI fix in the run's own checkout.
   async chatWithRun(args: { runId: UUID; text: string; attachments?: Attachment[]; timeoutMs?: number; stepId?: string }): Promise<{ ok: true; reply: string } | { ok: false; error: string }> {
+    const places = this.codePlaces;
+    const run = this.runs.get(args.runId);
+    // It carries on in the run's checkout with all its step could do there,
+    // edits and builds included, so it waits for a place like any code run.
+    if (!places || !run || !worksInCheckout(run)) return this.chatWithRunNow(args);
+    const key = `chat:${randomUUID()}`;
+    await places.take(key);
+    try {
+      return await this.chatWithRunNow(args);
+    } finally {
+      places.release(key);
+    }
+  }
+
+  private async chatWithRunNow(args: { runId: UUID; text: string; attachments?: Attachment[]; timeoutMs?: number; stepId?: string }): Promise<{ ok: true; reply: string } | { ok: false; error: string }> {
     const target = this.chatTarget(args.runId, args.stepId);
     if (!target.ok) return target;
     const { run, step, participant, convId, key } = target;
@@ -3825,6 +3917,23 @@ export class FlowRuntimeImpl {
     return { ok: true, run, step, participant, convId, key };
   }
 
+  /// Wait for a place among the server's code runs. False when the run was
+  /// stopped, or moved to another step, while it waited.
+  private async waitForPlace(run: FlowRun, stepId: string, places: CodePlaces): Promise<boolean> {
+    run.waitingForPlace = Date.now();
+    log('info', 'flows.runtime', `run=${run.id} step=${stepId} waits for a place: ${places.running} going, the limit is ${places.cap}`);
+    this.emitRunUpdate(run);
+    const got = await places.take(run.id);
+    const now = this.runs.get(run.id);
+    if (!now) {
+      places.release(run.id);
+      return false;
+    }
+    if (!got || now.state.kind !== 'running' || now.state.currentStepId !== stepId) return false;
+    delete now.waitingForPlace;
+    return true;
+  }
+
   private async executeStep(runId: UUID, stepId: string): Promise<void> {
     let run = this.runs.get(runId);
     if (!run) return;
@@ -3832,6 +3941,24 @@ export class FlowRuntimeImpl {
     if (!step) {
       this.failRun(run, `Step "${stepId}" not found in flow.`);
       return;
+    }
+
+    // Only with a place among the server's code runs, or its light ones for a
+    // worker's run with no checkout. Every way on (a first step, a resume, a re-run, a restart) comes
+    // through here. Not awaited when it has one, so the step starts at once.
+    const places = worksInCheckout(run) ? this.codePlaces : run.workerId ? this.lightPlaces : undefined;
+    if (places && !places.tryTake(runId) && !(await this.waitForPlace(run, stepId, places))) return;
+
+    if (this.toReady(run).length && stepNeedsRepos(step)) {
+      this.readyingRuns.add(runId);
+      try {
+        await this.readyRepos(run);
+      } finally {
+        this.readyingRuns.delete(runId);
+      }
+      const now = this.runs.get(runId);
+      if (now?.state.kind !== 'running' || now.state.currentStepId !== stepId) return;
+      run = now;
     }
 
     // NOTE: pre-step pause is handled by `advanceAfterStep` (after the
@@ -5414,10 +5541,15 @@ export class FlowRuntimeImpl {
     preferRemote?: boolean;
     /// The worker the run is for: its checkouts' setup may use its cloud role.
     workerId?: string;
+    /// Of a workspace, check out only these repos, as their host names them:
+    /// the open pull request's. None matching is a naming mismatch, so all.
+    onlyRepos?: string[];
   }): Promise<
     | {
         ok: true;
         members: Array<{ name: string; projectPath: string; worktreePath: string; branchName: string }>;
+        /// `onlyRepos` left some out.
+        some?: boolean;
         worktreePath?: undefined;
         branchName?: undefined;
       }
@@ -5439,12 +5571,15 @@ export class FlowRuntimeImpl {
       // tolerance as workspace-agent), so a partially-cleaned
       // workspace still launches as far as it can.
       const projectsById = new Map(this.getProjects().map((p) => [p.id, p]));
-      const members = matchingWorkspaceForWorktree.projectIds
+      const all = matchingWorkspaceForWorktree.projectIds
         .map((pid) => projectsById.get(pid))
         .filter((p): p is NonNullable<typeof p> => !!p && !!p.path);
-      if (members.length === 0) {
+      if (all.length === 0) {
         return { ok: false, error: 'Workspace has no eligible member projects.' };
       }
+      const members = args.onlyRepos?.length
+        ? scopeMergePlaces(await Promise.all(all.map(async (p) => ({ name: p.name, path: p.path, projectPath: p.path, remote: await originOf(p.path) }))), args.onlyRepos).scoped
+        : all;
       await this.freshen(members.map((p) => p.path));
       const branchPrefix = settings.agentBranchPrefix || 'agent/';
       const wtNameBase = uniqueWorktreeName(
@@ -5526,8 +5661,8 @@ export class FlowRuntimeImpl {
           branchName: ok.branchName,
         };
       });
-      await this.prepareCheckouts(args.projectPath, minted, args.workerId);
-      return { ok: true, members: minted };
+      // Not readied here: each repo's setup runs when a step first needs it (`readyRepos`).
+      return { ok: true, members: minted, ...(minted.length < all.length ? { some: true } : {}) };
     } else {
       // Single-project worktree (original behavior). Async git so the
       // `git worktree add` checkout doesn't block the main thread.
@@ -5559,6 +5694,69 @@ export class FlowRuntimeImpl {
       return { ok: true, worktreePath: result.worktreePath, branchName: result.branchName };
     }
   }
+
+  /// Run the setup of the repos this step of a workspace run needs, where it
+  /// hasn't: those the request or an earlier step (the plan) names, those
+  /// already changed, and all of a run on an open pull request's repos. When
+  /// nothing says which, every one of them, so no step is left without.
+  private async readyRepos(run: FlowRun): Promise<void> {
+    const left = this.toReady(run);
+    if (!left.length) return;
+    let need = left;
+    if (!run.onlyPrRepos) {
+      const all = run.workspaceWorktrees ?? [];
+      const named = new Set(reposNamed(runWords(run), all.map((m) => m.name)));
+      const changed = await Promise.all(left.map((m) => this.memberChanged(run, m)));
+      need = left.filter((m, i) => named.has(m.name) || changed[i]);
+      // Named or readied ones with no setup are an answer too: nothing to do.
+      if (!need.length && !named.size && !run.readied?.length) need = left;
+    }
+    await this.readyMembers(run, need);
+  }
+
+  /// The run's checkouts with a setup still to run.
+  private toReady(run: FlowRun): NonNullable<FlowRun['workspaceWorktrees']> {
+    // A team's own checkouts are the team's, and a reader changes nothing.
+    if (!this.afterFork || !run.workspaceWorktrees?.length || run.adoptedWorktree === true || run.readsOnly) return [];
+    return run.workspaceWorktrees.filter((m) => !run.readied?.includes(m.worktreePath) && (this.needsReadying?.(m.projectPath) ?? true));
+  }
+
+  private async memberChanged(run: FlowRun, m: { name: string; worktreePath: string }): Promise<boolean> {
+    const base = run.baselineCommitsByMember?.[m.name]?.commit;
+    const [status, head] = await Promise.all([runGitAsync(['status', '--porcelain'], m.worktreePath), runGitAsync(['rev-parse', 'HEAD'], m.worktreePath)]);
+    return (status.exitCode === 0 && !!status.stdout.trim()) || (!!base && head.exitCode === 0 && head.stdout.trim() !== base);
+  }
+
+  private async readyMembers(run: FlowRun, members: NonNullable<FlowRun['workspaceWorktrees']>): Promise<void> {
+    if (!members.length) return;
+    log('info', 'flows', `run=${run.id} readying ${members.map((m) => m.name).join(', ')}`);
+    // A batch's shared checkouts are readied once, by whichever run is first.
+    const siblings = run.adoptedWorktree === 'batch' && run.parentOrchestrationId ? [...this.runs.values()].filter((r) => r.parentOrchestrationId === run.parentOrchestrationId) : [];
+    const todo = members.filter((m) => !siblings.some((r) => r.readied?.includes(m.worktreePath)));
+    const going = todo.map((m) => this.readying.get(m.worktreePath));
+    const mine = todo.filter((_, i) => !going[i]);
+    const work = mine.length ? this.prepareCheckouts(run.sourceProjectPath ?? run.projectPath, mine, run.workerId) : Promise.resolve();
+    for (const m of mine) this.readying.set(m.worktreePath, work);
+    await Promise.all([work, ...going]);
+    // Forgotten once done: a later run's checkout can be made at the same path.
+    for (const m of mine) this.readying.delete(m.worktreePath);
+    run.readied = [...new Set([...(run.readied ?? []), ...members.map((m) => m.worktreePath)])];
+    this.checkpoint(run);
+  }
+
+  /// Have a checkout's setup run before something outside the run's steps
+  /// works in it: its repo's tests, before a push.
+  async readyCheckout(worktreePath: string): Promise<void> {
+    for (const run of this.runs.values()) {
+      const m = this.toReady(run).find((x) => x.worktreePath === worktreePath);
+      if (m) return this.readyMembers(run, [m]);
+    }
+  }
+
+  /// Checkouts whose setup is running now.
+  private readying = new Map<string, Promise<void>>();
+  /// Runs waiting on setup: quiet, not stuck.
+  private readyingRuns = new Set<UUID>();
 
   /// Never stops a launch: a checkout whose setup fails still runs, and the
   /// run is told (afterFork's owner keeps what happened).
@@ -5631,6 +5829,7 @@ export class FlowRuntimeImpl {
   }
 
   private emitRunUpdate(run: FlowRun): void {
+    if (run.state.kind !== 'running') delete run.waitingForPlace;
     this.emit({ type: 'flowRunUpdate', run: forRenderer(run) });
     // Notify the orchestrator (if any) so a batch child run's terminal
     // state can pump the next queued item. Isolated in a try so an
@@ -5643,7 +5842,29 @@ export class FlowRuntimeImpl {
         // for the run itself.
       }
     }
+    // Stopped, for good or for a person: its place goes to the next in line.
+    // After the observer, so its batch no longer counts it as running. Read
+    // off the run again: the observer may have moved it on.
+    if (run.state.kind !== 'running') this.releasePlace(run.id);
   }
+
+  private releasePlace(key: string): void {
+    this.codePlaces?.release(key);
+    this.lightPlaces?.release(key);
+  }
+}
+
+/// A clone's origin address, when it has one.
+function originOf(projectPath: string): Promise<string | undefined> {
+  return runGitAsync(['remote', 'get-url', 'origin'], projectPath)
+    .then((r) => (r.exitCode === 0 ? r.stdout.trim() : undefined))
+    .catch(() => undefined);
+}
+
+/// Whether a run works in a checkout rather than in place or in a bare
+/// folder: what the server's limit on code runs is about (pools.ts).
+function worksInCheckout(run: FlowRun): boolean {
+  return !run.scratchRoot && (!!run.worktreePath || !!run.workspaceWorktrees?.length);
 }
 
 /// Format an input body for the user-visible bubble. Markdown-named

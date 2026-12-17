@@ -375,3 +375,16 @@ describe('a Slack thread', () => {
   });
 });
 
+describe('work waiting for a place on the server', () => {
+  it('says a run is in line rather than naming a step it has not started', () => {
+    const going = { kind: 'running', currentStepId: 'capture' } as FlowRun['state'];
+    const t = buildThreads(input({ batches: [batch('b', 2_000, [{ id: 'x', status: 'running', runId: 'r1' }])], runs: [run('r1', going, 2_000, { waitingForPlace: 3_000 })], journal: [shift({ orchestrationId: 'b' })] }))[0];
+    expect(t.stage).toBe('running');
+    expect(t.headline).toContain('is in line');
+  });
+
+  it('says queued work is next in line, not starting', () => {
+    const t = buildThreads(input({ batches: [batch('b', 2_000, [{ id: 'x', status: 'queued' }])], journal: [shift({ orchestrationId: 'b' })] }))[0];
+    expect(t.headline).toMatch(/is next in line, and starts when there is room\.$/);
+  });
+});

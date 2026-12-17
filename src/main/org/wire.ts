@@ -1,6 +1,7 @@
 // Build the org control plane over the engines — shared by the app and
 // `overcli serve`, like the Slack bridge, so both enforce one set of rules.
 
+import { randomUUID } from 'node:crypto';
 import { noteHealthyBackends } from '../backendsNow';
 import { workerDayActivity, workerRunCostsBetween, workerRunCostsIn, workerRunCostsSince, workerSpendItems } from '../flows/runSummaryLog';
 import os from 'node:os';
@@ -84,7 +85,7 @@ import path from 'node:path';
 
 export interface OrgEngines {
   runner: RunnerManager;
-  flowRuntime: Pick<FlowRuntimeImpl, 'getRun' | 'listRuns' | 'steerRun' | 'resumeRun' | 'rerunFromStep' | 'abortRun' | 'beforeFork' | 'afterFork' | 'runNote' | 'chatWithRun' | 'runIdForConversation'>;
+  flowRuntime: Pick<FlowRuntimeImpl, 'getRun' | 'listRuns' | 'steerRun' | 'resumeRun' | 'rerunFromStep' | 'abortRun' | 'beforeFork' | 'codePlaces' | 'needsReadying' | 'afterFork' | 'runNote' | 'chatWithRun' | 'runIdForConversation'>;
   orchestrator: Pick<OrchestratorImpl, 'get' | 'rejectItem' | 'list' | 'approveBatch'>;
   workerEngine: WorkerEngine;
   /// A getter: the app builds teams after the plane.
@@ -292,20 +293,32 @@ export function createOrgService(
   addRunEnv((env, cwd) => toolchains.env(env, cwd));
   // Runs on a connected repo start from its default branch as origin has it.
   flowRuntime.beforeFork = (paths) => repos.freshen(paths).then((problems) => problems.forEach((p) => log('warn', 'org.repos', p)));
-  // Each fresh checkout gets its repo's setup (`npm ci`) before the worker
-  // starts, so the checks it may run have their dependencies.
+  // A checkout gets its repo's setup (`npm ci`) before the worker changes
+  // code there, so the checks it may run have their dependencies. In a
+  // workspace, only the repos the work touches (runtime.ts `readyRepos`).
   const repoSetup = new RepoSetup({
     repos: () => repos.list(),
     log: (message) => log('info', 'org.repos', message),
     // A trial from the Repos page: a throwaway checkout of the default
     // branch as origin has it, made and dropped the way a run's is.
+    // It installs and tests like a run, so it waits for a place like one.
     fork: async (r) => {
-      await repos.freshen([r.path]);
-      const made = await createWorktreeAsync({ projectPath: r.path, agentName: `check-${Date.now().toString(36)}`, baseBranch: r.defaultBranch, branchPrefix: 'overcli-check/' });
-      if (!made.ok) return made;
-      return { ok: true, worktreePath: made.worktreePath, remove: () => removeWorktreeAsync({ projectPath: r.path, worktreePath: made.worktreePath, branchName: made.branchName }).then(() => undefined) };
+      const places = flowRuntime.codePlaces;
+      const place = `check:${randomUUID()}`;
+      await places?.take(place);
+      const giveBack = () => places?.release(place);
+      const made = await repos.freshen([r.path]).then(() => createWorktreeAsync({ projectPath: r.path, agentName: `check-${Date.now().toString(36)}`, baseBranch: r.defaultBranch, branchPrefix: 'overcli-check/' })).catch((err: unknown) => {
+        giveBack();
+        throw err;
+      });
+      if (!made.ok) {
+        giveBack();
+        return made;
+      }
+      return { ok: true, worktreePath: made.worktreePath, remove: () => removeWorktreeAsync({ projectPath: r.path, worktreePath: made.worktreePath, branchName: made.branchName }).then(() => undefined).finally(giveBack) };
     },
   });
+  flowRuntime.needsReadying = (projectPath) => !!repos.list().find((r) => r.path === projectPath)?.setup;
   flowRuntime.afterFork = (checkouts, progress, run) => repoSetup.prepare(checkouts, progress, run);
   // ...and every step of a worker's run there is told so, and not to fetch.
   flowRuntime.runNote = (run) => {
@@ -314,14 +327,18 @@ export function createOrgService(
     const repo = repos.list().find((r) => r.path === at);
     const ws = repo ? undefined : repos.workspaces().find((x) => x.rootPath === at);
     if (!repo && !ws) return undefined;
-    const members = repo ? [repo] : repos.list().filter((r) => ws!.repos.includes(r.name));
+    const inRun = run.onlyPrRepos ? new Set(run.workspaceWorktrees?.map((m) => m.projectPath)) : null;
+    const members = repo ? [repo] : repos.list().filter((r) => ws!.repos.includes(r.name) && (!inRun || inRun.has(r.path)));
+    // With a setup that hasn't run in this run's checkout.
+    const unready = run.adoptedWorktree === true || run.readsOnly ? [] : members.filter((r) => r.setup && run.workspaceWorktrees?.some((m) => m.projectPath === r.path && !run.readied?.includes(m.worktreePath)));
     const checkouts = [...(run.worktreePath ? [run.worktreePath] : []), ...(run.workspaceWorktrees ?? []).map((m) => m.worktreePath)];
     // Each repo's checkout, or its clone for a run working in place.
     const checkoutOf = (r: { path: string }) => (repo ? run.worktreePath : run.workspaceWorktrees?.find((m) => m.projectPath === r.path)?.worktreePath) ?? r.path;
     const tools = members.flatMap((r) => toolchainNote(toolchains.usesAt(checkoutOf(r)), members.length > 1 ? ` in ${r.name}` : ''));
     return [
+      ...(inRun ? [`This run works on a pull request that is already open, so only its ${members.length === 1 ? 'repo is' : 'repos are'} checked out here: ${members.map((r) => r.name).join(', ')}. Ignore any other repo your instructions list. If the fix needs a change in another one, say so in your reply instead.`] : []),
       serverGitNote(members.filter((r) => r.testCommand).map((r) => (members.length > 1 ? `${r.testCommand} (in ${r.name})` : r.testCommand!))),
-      repoChecksNote(members, repoSetup.outcomesFor(checkouts), [...new Set(tools)]),
+      repoChecksNote(members, repoSetup.outcomesFor(checkouts), [...new Set(tools)], unready.map((r) => r.name)),
     ].join('\n\n');
   };
   // The last storage measurement (storage.report).

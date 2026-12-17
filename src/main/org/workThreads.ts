@@ -35,6 +35,9 @@ export interface ThreadRun {
   runId: UUID;
   title: string;
   state: 'working' | 'question' | 'approval' | 'interrupted' | 'paused' | 'done' | 'failed' | 'stopped';
+  /// Working, but its step hasn't started: the server is at its limit of runs
+  /// at once, and it is in line for a place.
+  inLine?: boolean;
   startedAt: number;
   endedAt?: number;
   /// 1-based: where it is, or where it stopped.
@@ -354,6 +357,7 @@ function threadRun(r: FlowRun, filed: ThreadInputs['filed']): ThreadRun {
     runId: r.id,
     title,
     state,
+    ...(state === 'working' && r.waitingForPlace ? { inLine: true } : {}),
     startedAt: r.createdAt,
     ...(endedAt ? { endedAt } : {}),
     step: { index: index + 1, total: steps.length, name: cap(steps[index]?.id ?? '') },
@@ -559,7 +563,7 @@ export function buildThreads(input: ThreadInputs): WorkThread[] {
                       : 'nothing';
 
     const titles = (xs: Array<{ title: string }>) => (xs.length === 1 ? quote(xs[0].title) : `${xs.length} things`);
-    const r0 = live[0] ?? need[0] ?? stopped[0] ?? runs[0];
+    const r0 = live.find((r) => !r.inLine) ?? live[0] ?? need[0] ?? stopped[0] ?? runs[0];
     const headline =
       stage === 'deciding'
         ? base.source === 'ask'
@@ -575,8 +579,12 @@ export function buildThreads(input: ThreadInputs): WorkThread[] {
               : `${quote(need[0].title)} wants your OK before its ${need[0].step.name.toLowerCase()} step.`
             : stage === 'running'
               ? r0
-                ? `${r0.step.name}: step ${r0.step.index} of ${r0.step.total} of ${quote(r0.title)}.`
-                : `Starting ${titles(queued)}.`
+                ? r0.inLine
+                  ? `${quote(r0.title)} is in line: the server is at its limit of runs at once. It goes on when one ends.`
+                  : `${r0.step.name}: step ${r0.step.index} of ${r0.step.total} of ${quote(r0.title)}.`
+                : queued.every((i) => i.status === 'queued')
+                  ? `${titles(queued)} ${queued.length === 1 ? 'is' : 'are'} next in line, and ${queued.length === 1 ? 'starts' : 'start'} when there is room.`
+                  : `Starting ${titles(queued)}.`
               : stage === 'stopped'
                 ? `${quote(stopped[0].title)} stopped at step ${stopped[0].step.index}${stopped[0].state === 'interrupted' ? ': the server restarted' : ''}.`
                 : stage === 'waiting'

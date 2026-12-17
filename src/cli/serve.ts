@@ -258,6 +258,9 @@ export function startDaemon(
   for (const w of autonomousWithoutGrant(engines.workerEngine.roster())) engines.workerEngine.save(w);
   const carried = carryOnInterrupted(engines, opts);
   if (carried) deps.out(`runs: carried on ${carried} that a restart cut short`);
+  // After those, which have work half done: they get the first places.
+  const queued = engines.orchestrator.carryOnQueued();
+  if (queued) deps.out(`runs: kept ${queued} that were queued`);
   const asked = engines.org.resumeAsks();
   if (asked) deps.out(`asks: asked ${asked} again that a restart cut short`);
   engines.teams.start();
@@ -282,7 +285,8 @@ export function startDaemon(
     waiting: () => engines.workerEngine.waitingCount(),
     pools: () => ({
       answers: { inUse: engines.answerPool?.inUse ?? 0, waiting: engines.answerPool?.waiting ?? 0, cap: engines.answerPool?.cap ?? null },
-      code: engines.orchestrator.codeRunLoad(),
+      code: { ...engines.orchestrator.codeRunLoad(), waiting: engines.orchestrator.codeRunsWaiting() },
+      light: engines.orchestrator.lightRunLoad(),
     }),
     counts: () => engines.org.opsCounts(),
     version,

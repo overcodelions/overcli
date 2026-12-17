@@ -45,6 +45,12 @@ function source(runs: FlowRun[], over: Partial<MetricsSource> = {}): MetricsSour
   return s;
 }
 
+it('reports code runs going and waiting', () => {
+  const text = new ServerMetrics(source([], { pools: () => ({ answers: { inUse: 1, waiting: 0, cap: 28 }, code: { running: 4, waiting: 3, cap: 4 } }) })).render();
+  expect(line(text, 'overcli_code_runs_in_progress')).toBe('overcli_code_runs_in_progress 4');
+  expect(line(text, 'overcli_code_runs_waiting')).toBe('overcli_code_runs_waiting 3');
+});
+
 function line(text: string, prefix: string): string | undefined {
   return text.split('\n').find((l) => l.startsWith(prefix));
 }

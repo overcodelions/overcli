@@ -21,6 +21,10 @@ import type { Orchestration } from '../../shared/flows/orchestration';
 /// at hydrate time — the worker journal keeps the durable history.
 const MAX_RETAINED_ORCHESTRATIONS = 600;
 
+/// How long queued work outlives a restart, as long as a run one cut short
+/// does (serve.ts `carryOnInterrupted`). Older, nobody expects it any more.
+const KEEP_QUEUED_MS = 24 * 3_600_000;
+
 /// Throttle for the write-time prune below — a burst of saves (a shift
 /// dispatching several items in a row) should not re-scan and re-evict the
 /// whole directory on every single one of them.
@@ -95,6 +99,8 @@ export function settleItemOnLoad(
   exists: (runId: string) => boolean,
   settledAt: number = Date.now(),
   batchPaused = false,
+  /// Queued at or after this: kept in the queue. Absent: nothing is.
+  keepQueuedSince?: number,
 ): boolean {
   const ended = () => item.finishedAt ?? item.startedAt ?? settledAt;
   if (item.status === 'running' && item.runId && exists(item.runId)) {
@@ -131,6 +137,10 @@ export function settleItemOnLoad(
     item.finishedAt = ended();
     return true;
   }
+  // On the org server a queue can be long, since work waits for a place there
+  // (pools.ts), and a deploy must not empty it: what was queued was approved,
+  // and `carryOnQueued` starts it. A day old or more, the rule below.
+  if (item.status === 'queued' && keepQueuedSince !== undefined && (item.queuedAt ?? settledAt) >= keepQueuedSince) return false;
   // A paused batch's queue is kept: nothing launches until a person presses
   // Resume, which is the approval the rule below exists to wait for.
   if (item.status === 'queued' && !batchPaused) {
@@ -157,8 +167,11 @@ export function settleItemOnLoad(
 /// `proposed` items pass through untouched. A schedule can park a batch at
 /// 8am and the user might not open the app until the afternoon; settling the
 /// proposal on boot would throw away the entire point of scheduling it.
-export function loadAllOrchestrations(): Orchestration[] {
+///
+/// `keepQueue`: work queued in the last day stays queued (the org server).
+export function loadAllOrchestrations(opts: { keepQueue?: boolean } = {}): Orchestration[] {
   ensureDir();
+  const keepQueuedSince = opts.keepQueue ? Date.now() - KEEP_QUEUED_MS : undefined;
   let names: string[] = [];
   try {
     names = fs.readdirSync(dir()).filter((n) => n.endsWith('.json'));
@@ -173,7 +186,7 @@ export function loadAllOrchestrations(): Orchestration[] {
       if (!o || typeof o.id !== 'string' || !Array.isArray(o.items)) continue;
       let mutated = false;
       for (const item of o.items) {
-        if (settleItemOnLoad(item, runExists, o.createdAt, !!o.pausedAt)) mutated = true;
+        if (settleItemOnLoad(item, runExists, o.createdAt, !!o.pausedAt, keepQueuedSince)) mutated = true;
       }
       if (
         mutated &&
