@@ -4,14 +4,16 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.30.2] - 2026-12-17
+
 ### Added
 - **Pick where a new chat goes from the File menu.** **File → New Conversation In** lists your workspaces, a scratch folder for chats that belong to no project, and a project picker. **Open Folder…** (⇧⌘O) is there too.
 - **File → Open File… (⌘O).** Opens one or more files in the editor, beside whatever you're on. A file outside your projects can be edited and saved too: only that file is allowed, not its folder, and only until you quit.
 - **Light runs at once (org server).** A limit on workers' runs with no checkout (reviews, research, ticket updates), which nothing held back: a burst of pull requests could start one review apiece at the same moment. One per two CPUs unless set on **Setup → Capacity** or with `OVERCLI_LIGHT_RUNS_AT_ONCE`.
-- **Metrics for what waits (org server).** `overcli_code_runs_waiting`, `overcli_light_runs_waiting` and `overcli_light_runs_in_progress`.
+- **Metrics for what waits (org server).** `overcli_code_runs_waiting`, `overcli_light_runs_waiting` and `overcli_light_runs_in_progress`, and `overcli_pool_limit` reports the light-run limit as `pool="light"`.
 
 ### Changed
-- **A workspace run readies only the repos it works in (org server).** Every run in a workspace ran every repo's setup (`npm ci`, a compile) before it started, however small the change. Setup now runs before the first step that can change code, in the repos the request or the plan names and any already changed. When nothing says which, it runs in all of them as before.
+- **A workspace run readies only the repos it works in (org server).** Every run in a workspace ran every repo's setup (`npm ci`, a compile) before it started, however small the change. Setup now runs before the first step that can change code, in the repos the request or the plan names and any already changed. When nothing says which, it runs in all of them as before. A step that changes a repo nobody named can't run that repo's checks; the run says so, and setup runs there before the next step that can change code.
 - **Fixing an open pull request checks out only its repos (org server),** instead of the whole workspace.
 - **Everything that works in a checkout waits in one queue (org server).** **Code runs at once** only held back work as it was first launched. Runs resumed after an approval, re-run, or carried on after a restart, plus schedules, CI fixes, follow-ups to a finished run and repo check trials, went ahead regardless, so a server set to 4 could have 5 going. They now wait for a place too, before anything is checked out, and work already begun goes first. A waiting run says it is in line.
 
@@ -1900,7 +1902,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.30.1...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.30.2...HEAD
+[0.30.2]: https://github.com/overcodelions/overcli/compare/v0.30.1...v0.30.2
 [0.30.1]: https://github.com/overcodelions/overcli/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/overcodelions/overcli/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/overcodelions/overcli/compare/v0.29.0...v0.29.1
