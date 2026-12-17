@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.30.1] - 2026-12-16
+
 ### Added
 - **Switch models from under the message box.** Click the model name there and pick another; your next message runs on it. A turn already going finishes on the model it started with.
 - **More places for the status pill.** It also snaps halfway between the middle and each corner, along the top and bottom of the screen, and goes to the spot nearest where you drop it.
@@ -1882,7 +1884,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.30.0...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.30.1...HEAD
+[0.30.1]: https://github.com/overcodelions/overcli/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/overcodelions/overcli/compare/v0.29.1...v0.30.0
 [0.29.1]: https://github.com/overcodelions/overcli/compare/v0.29.0...v0.29.1
 [0.29.0]: https://github.com/overcodelions/overcli/compare/v0.28.10...v0.29.0
