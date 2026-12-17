@@ -187,7 +187,7 @@ export const EDITABLE_RULES = [
   'otherPeopleLimitUSD',
   'name', 'publicUrl', 'timezone', 'hirers', 'budgetAllowanceUSD', 'approvers', 'orgVisibilityNeedsAdmin', 'tuningWatch', 'webNeedsApproval', 'webFetch', 'ownDomains', 'serviceAccounts',
   'allowedMcpServers', 'sharedMcpServers', 'teams', 'roles', 'orgBudgetUSD', 'alertAtPercent', 'prSavedMultiplier', 'prSavedMinHours', 'retentionDays', 'sso', 'people', 'fleet',
-  'answersAtOnce', 'codeRunsAtOnce',
+  'answersAtOnce', 'codeRunsAtOnce', 'lightRunsAtOnce',
   'redactSecrets', 'sensitiveTools', 'providerModels', 'workerAccess', 'modelDefaults', 'workerModelCeiling', 'tierModels',
   'repoAudiences', 'groundRules', 'slackCodeLines', 'externalSlackChannels', 'bedrockGuardrail',
 ] as const;
@@ -217,6 +217,7 @@ export interface EditableRules {
   retentionDays: number | null;
   answersAtOnce: number | null;
   codeRunsAtOnce: number | null;
+  lightRunsAtOnce: number | null;
   /// Read only, for Setup → Capacity: what the machine can take, and
   /// what the server's environment says (which wins). Null: not a server.
   workAtOnce: PoolLimits | null;
@@ -821,6 +822,7 @@ export class AccessService {
         retentionDays: p.retentionDays ?? null,
         answersAtOnce: p.answersAtOnce ?? null,
         codeRunsAtOnce: p.codeRunsAtOnce ?? null,
+        lightRunsAtOnce: p.lightRunsAtOnce ?? null,
         workAtOnce: poolLimitsHere(),
         sso: p.sso ?? null,
         people: p.people,

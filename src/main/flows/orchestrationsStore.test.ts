@@ -88,6 +88,17 @@ describe('settleItemOnLoad', () => {
     expect(it_.settledByRestart).toBe(true);
   });
 
+  it('keeps what was queued in the last day where the server asks it to', () => {
+    const recent = item({ status: 'queued', queuedAt: NOW });
+    expect(settleItemOnLoad(recent, ALIVE, 1, false, NOW - 10)).toBe(false);
+    expect(recent.status).toBe('queued');
+    // Approved today from a proposal made last week: it is today's work.
+    const old = item({ status: 'queued', queuedAt: NOW - 20 });
+    expect(settleItemOnLoad(old, ALIVE, 1, false, NOW - 10)).toBe(true);
+    expect(old.status).toBe('cancelled');
+    expect(old.settledByRestart).toBe(true);
+  });
+
   it('never marks a cancellation a person made', () => {
     // Only the boot path sets it. A user declining work leaves it unset, and
     // that cancellation still counts toward the worker's streak.

@@ -1,5 +1,6 @@
 // Files the person opened in overcli from outside it — Finder's "Open With",
-// a drop on the Dock icon, `open -a Overcli <file>`.
+// a drop on the Dock icon, `open -a Overcli <file>` — or picked in
+// File → Open File….
 //
 // Reads and writes are otherwise held to registered projects, workspaces and
 // worktrees. A file opened this way usually lives in none of them (Downloads,

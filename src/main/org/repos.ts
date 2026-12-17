@@ -115,14 +115,22 @@ export interface SetupOutcome {
 /// it has, what setup did, and which checks it may run. Empty when there's
 /// nothing to say beyond the toolchains.
 /// `tools`: what each checkout has on PATH and lacks (toolchainNote).
-export function repoChecksNote(members: Array<Pick<ConnectedRepo, 'name' | 'setup' | 'checks'>>, outcomes: SetupOutcome[], tools: string[] = []): string {
+/// `unready`: repos whose setup hasn't run, since nothing said the work is there.
+export function repoChecksNote(members: Array<Pick<ConnectedRepo, 'name' | 'setup' | 'checks'>>, outcomes: SetupOutcome[], tools: string[] = [], unready: string[] = []): string {
   const multi = members.length > 1;
   const lines = tools.length ? [...tools] : ['There is no nvm, sdkman or pyenv here, and none is needed; do not try to install toolchains.'];
+  if (unready.length) {
+    lines.push(
+      `Dependencies are not installed in ${unready.join(', ')}. Read ${unready.length === 1 ? 'it' : 'them'} freely. overcli installs them before the next step that changes code, in each repo the request or the plan names, so a plan must name every repo it changes. ` +
+        `If you change one of these now, its checks can't run in this step: leave them, and say so in your reply.`,
+    );
+  }
   for (const r of members) {
+    if (unready.includes(r.name)) continue;
     const o = outcomes.find((x) => x.repo === r.name);
     const where = multi ? ` in ${r.name}` : '';
-    if (o?.ok) lines.push(`Before the run started, overcli ran ${o.command}${where}, so dependencies are installed. Do not install them again.`);
-    else if (o) lines.push(`Before the run started, overcli ran ${o.command}${where} and it failed, so dependencies may be missing and checks that need them may fail too. Say so in your reply. It printed:\n${o.tail ?? ''}`);
+    if (o?.ok) lines.push(`Before this step, overcli ran ${o.command}${where}, so dependencies are installed. Do not install them again.`);
+    else if (o) lines.push(`Before this step, overcli ran ${o.command}${where} and it failed, so dependencies may be missing and checks that need them may fail too. Say so in your reply. It printed:\n${o.tail ?? ''}`);
     if (r.checks?.length) {
       const how = r.checks.map((c) => (multi ? `cd ${r.name} && ${c}` : c)).join(', ');
       lines.push(`To check your change${where}, you may run ${how}. Run ${r.checks.length === 1 ? 'it' : 'them'} before you finish and fix what ${r.checks.length === 1 ? 'it reports' : 'they report'} in the code you changed. No other commands are allowed.`);

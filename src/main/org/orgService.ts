@@ -1588,8 +1588,9 @@ export interface ErrandProgress {
   /// Each piece; one running says where it is, since when, and the last
   /// thing it said, so whoever asked can see it moving.
   /// `paused` is why a running piece stopped for a person: "waits for an OK
-  /// before verify shipped".
-  items: Array<{ title: string; status: string; runId?: UUID; branch?: string; note?: string; step?: { index: number; total: number; name: string }; startedAt?: number; said?: string; paused?: string }>;
+  /// before verify shipped". `inLine`: it waits for a place among the
+  /// server's code runs.
+  items: Array<{ title: string; status: string; runId?: UUID; branch?: string; note?: string; step?: { index: number; total: number; name: string }; startedAt?: number; said?: string; paused?: string; inLine?: boolean }>;
   files: Array<{ name: string; body?: string; sourcePath?: string }>;
   /// Pull requests (and pages to open one), and documents the work links to.
   links: string[];
@@ -8553,7 +8554,7 @@ export class OrgService {
   }
 
   /// Where a running run is: its step, since when, and the last thing it said.
-  private runPlace(runId: UUID): { step?: { index: number; total: number; name: string }; startedAt?: number; said?: string; paused?: string } {
+  private runPlace(runId: UUID): { step?: { index: number; total: number; name: string }; startedAt?: number; said?: string; paused?: string; inLine?: boolean } {
     const r = this.deps.runs.getRun(runId);
     if (!r) return {};
     const steps = r.flowSnapshot.steps;
@@ -8563,6 +8564,7 @@ export class OrgService {
     return {
       ...(index >= 0 ? { step: { index: index + 1, total: steps.length, name: steps[index].id.replace(/[-_]+/g, ' ') } } : {}),
       startedAt: r.createdAt,
+      ...(r.state.kind === 'running' && r.waitingForPlace ? { inLine: true } : {}),
       ...(said && plainSaid(said) ? { said: plainSaid(said) } : {}),
       ...(r.state.kind === 'paused' ? { paused: `${PAUSED_WORDS[r.state.reason]}${index >= 0 ? ` before ${steps[index].id.replace(/[-_]+/g, ' ')}` : ''}` } : {}),
     };

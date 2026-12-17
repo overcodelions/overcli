@@ -5,6 +5,8 @@
 import { orgTierModelsFor, pickWorkerTurn } from '../../shared/flows/tierModels';
 import { codexReachesBedrock, servedByBedrock } from '../backends/ergo';
 import { runEvidenceFiles } from './runEvidence';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
 import os from 'node:os';
 import type { MainToRendererEvent, UUID } from '../../shared/types';
 import type { Worker } from '../../shared/flows/worker';
@@ -108,7 +110,7 @@ export function createTeamEngine(deps: {
   emit: (event: MainToRendererEvent) => void;
   notify: (args: { title: string; body: string }) => void;
   runner: RunnerManager;
-  flowRuntime: Pick<FlowRuntimeImpl, 'getRun' | 'steerRun'>;
+  flowRuntime: Pick<FlowRuntimeImpl, 'getRun' | 'steerRun' | 'codePlaces'>;
   orchestrator: Pick<OrchestratorImpl, 'get' | 'abort'>;
   workerEngine: WorkerEngine;
   drafterDeps: () => DraftDeps;
@@ -241,7 +243,18 @@ export function createTeamEngine(deps: {
       land: (code, repo, subject) => landTaskBranch(code, repo, subject),
       push: (code, repo, subject) => pushTaskBranch(code, repo, subject),
       ahead: (code) => taskBranchAhead(code),
-      restore: (code) => restoreTaskBranch(code),
+      restore: async (code) => {
+        // Checking out again takes a place among the server's code runs
+        // (pools.ts). Nothing gone from disk is nothing to wait for.
+        if (code.repos.every((r) => fs.existsSync(r.worktreePath))) return { ok: true, restored: [] };
+        const place = `team:${randomUUID()}`;
+        await flowRuntime.codePlaces?.take(place);
+        try {
+          return await restoreTaskBranch(code);
+        } finally {
+          flowRuntime.codePlaces?.release(place);
+        }
+      },
       close: (code) => closeTaskBranch(code),
     },
     projects: () => {

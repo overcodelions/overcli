@@ -179,6 +179,8 @@ export interface OrgPolicy {
   /// the machine can take. The server's environment, when set, wins.
   answersAtOnce?: number;
   codeRunsAtOnce?: number;
+  /// The same for workers' runs with no checkout: reviews, research, ticket updates.
+  lightRunsAtOnce?: number;
   /// Sign in with the company's identity provider (OpenID Connect).
   sso?: OrgSso;
   /// Who is who by work email, for SSO: email → Slack member id. People not
@@ -382,7 +384,7 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
     if (typeof v === 'number' && Number.isInteger(v) && v >= 7) retentionDays = v;
     else warnings.push('retentionDays must be a whole number of days, 7 or more.');
   }
-  const atOnce = (key: 'answersAtOnce' | 'codeRunsAtOnce'): number | undefined => {
+  const atOnce = (key: 'answersAtOnce' | 'codeRunsAtOnce' | 'lightRunsAtOnce'): number | undefined => {
     const v = r[key];
     if (v === undefined) return undefined;
     if (typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 256) return v;
@@ -391,6 +393,7 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
   };
   const answersAtOnce = atOnce('answersAtOnce');
   const codeRunsAtOnce = atOnce('codeRunsAtOnce');
+  const lightRunsAtOnce = atOnce('lightRunsAtOnce');
   let sso: OrgSso | undefined;
   if (r.sso !== undefined) {
     const o = (r.sso ?? {}) as Record<string, unknown>;
@@ -541,6 +544,7 @@ export function parseOrgPolicy(raw: unknown): { policy: OrgPolicy; warnings: str
       ...(retentionDays ? { retentionDays } : {}),
       ...(answersAtOnce ? { answersAtOnce } : {}),
       ...(codeRunsAtOnce ? { codeRunsAtOnce } : {}),
+      ...(lightRunsAtOnce ? { lightRunsAtOnce } : {}),
       ...(sso ? { sso } : {}),
       people,
       fleet,

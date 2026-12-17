@@ -1283,7 +1283,7 @@ export const FileEditorPane = memo(function FileEditorPane({
             <BlockedFilePanel
               path={outsideFile}
               title="Outside this workspace"
-              message="Overcli only shows files inside your projects, workspaces and worktrees. You can still open it in its default app or find it in Finder."
+              message="To edit it here, pick it with File → Open File…. You can also open it in its default app or find it in Finder."
               showPath
             />
           ) : error ? (

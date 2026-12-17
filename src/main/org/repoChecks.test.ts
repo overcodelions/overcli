@@ -136,6 +136,15 @@ describe('checks on a server whose workers aren’t a user of their own', () => 
   });
 });
 
+describe('a repo whose setup has not run', () => {
+  it('is said to have no dependencies, and its checks are not offered', () => {
+    const note = repoChecksNote([app, { ...api, setup: 'npm ci', checks: ['npm run api-check'] }], [{ repo: 'app', command: 'npm ci', ok: true }], [], ['api']);
+    expect(note).toContain('Dependencies are not installed in api.');
+    expect(note).toContain('overcli ran npm ci in app');
+    expect(note).not.toContain('npm run api-check');
+  });
+});
+
 describe('running setup in a fresh checkout', () => {
   it('runs each repo’s setup in its checkout, says so, and remembers how it went', async () => {
     const ran: Array<{ args: string[]; cwd: string; env: NodeJS.ProcessEnv }> = [];

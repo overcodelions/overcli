@@ -19,7 +19,7 @@ export const RULE_LABEL: Record<string, string> = {
   orgVisibilityNeedsAdmin: 'Org-wide workers need an admin', tuningWatch: 'Tuning watch', webNeedsApproval: 'Web pages need approval', webFetch: 'Web fetching',
   ownDomains: 'Company domains', serviceAccounts: 'Service accounts', allowedMcpServers: 'Cleared tools', sharedMcpServers: 'Shared tools', teams: 'Groups',
   roles: 'Role catalog', orgBudgetUSD: 'Monthly org budget', alertAtPercent: 'Budget alert', prSavedMultiplier: 'Time saved per pull request', prSavedMinHours: 'Least time saved per pull request',
-  retentionDays: 'Records kept', people: 'People by email', answersAtOnce: 'Answers at once', codeRunsAtOnce: 'Code runs at once', redactSecrets: 'Secrets kept out of answers',
+  retentionDays: 'Records kept', people: 'People by email', answersAtOnce: 'Answers at once', codeRunsAtOnce: 'Code runs at once', lightRunsAtOnce: 'Light runs at once', redactSecrets: 'Secrets kept out of answers',
   providerModels: 'Model ids', workerAccess: 'Worker permissions', modelDefaults: 'Model for each tier', workerModelCeiling: 'Model limit', tierModels: 'Model for each tier',
 };
 

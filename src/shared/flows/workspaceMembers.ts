@@ -47,12 +47,12 @@ export function workspaceMembersMissingFromRun(
 /// holds full records) and from the renderer store alike, and testable with
 /// object literals.
 export function pendingWorkspaceMembers(
-  run: Pick<FlowRun, 'workspaceWorktrees' | 'sourceProjectPath'>,
+  run: Pick<FlowRun, 'workspaceWorktrees' | 'sourceProjectPath' | 'onlyPrRepos'>,
   workspaces: readonly Pick<Workspace, 'rootPath' | 'projectIds'>[],
   projects: readonly Pick<Project, 'id' | 'name' | 'path'>[],
 ): WorkspaceMemberRef[] {
   const minted = run.workspaceWorktrees;
-  if (!minted || minted.length === 0 || !run.sourceProjectPath) return [];
+  if (!minted || minted.length === 0 || !run.sourceProjectPath || run.onlyPrRepos) return [];
   const workspace = workspaces.find((w) => isSamePath(w.rootPath, run.sourceProjectPath!));
   if (!workspace) return [];
   const projectsById = new Map(projects.map((p) => [p.id, p]));

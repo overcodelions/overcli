@@ -26,6 +26,7 @@ import path from 'node:path';
 import { workerFilesDir } from './workerFiles';
 
 import { runGitAsync } from '../git';
+import { loadAllOrchestrations, saveOrchestration } from './orchestrationsStore';
 import { OrchestratorImpl, type BatchLauncher } from './orchestrator';
 import type { FlowRun } from '../../shared/flows/schema';
 
@@ -38,7 +39,7 @@ import type { FlowRun } from '../../shared/flows/schema';
 /// runner.
 function makeHarness(opts: {
   producerReply?: string;
-  launchPolicy?: { unattended?: boolean; unattendedAllowedTools?: string[] };
+  launchPolicy?: { unattended?: boolean; unattendedAllowedTools?: string[]; keepQueue?: boolean };
   preferredBackend?: 'claude' | 'codex' | 'gemini' | 'copilot' | 'ollama';
   /// Make `forkBatchWorktrees` fail with this error.
   forkError?: string;
@@ -347,6 +348,78 @@ describe('the server\'s limit on code runs', () => {
     h.engine.pokeCodeQueue();
     await h.flush();
     expect(h.started).toHaveLength(3);
+  });
+
+  it('waits behind a run that is going on, and counts it as waiting', async () => {
+    const h = makeHarness();
+    h.engine.setCodeRunCap(1);
+    await h.engine.startBatch({ title: 'a', projectPath: '/proj', maxConcurrent: 1, items: items(1) });
+    const resumed = h.engine.codePlaces.take('resumed-run');
+    await h.engine.startBatch({ title: 'b', projectPath: '/proj', maxConcurrent: 1, items: items(1) });
+    expect(h.engine.codeRunsWaiting()).toBe(2);
+    await h.finish('run-1');
+    expect(await resumed).toBe(true);
+    expect(h.started).toHaveLength(1);
+    expect(h.engine.codeRunLoad()).toEqual({ running: 1, cap: 1 });
+    h.engine.codePlaces.release('resumed-run');
+    await h.flush();
+    expect(h.started).toHaveLength(2);
+  });
+
+  it('saves each run as it starts, so a restart cannot start it again', async () => {
+    const h = makeHarness();
+    vi.mocked(saveOrchestration).mockClear();
+    const saved: string[][] = [];
+    vi.mocked(saveOrchestration).mockImplementation((o) => void saved.push(o.items.map((i) => i.runId ?? i.status)));
+    await h.engine.startBatch({ title: 'a', projectPath: '/proj', maxConcurrent: 2, items: items(2) });
+    vi.mocked(saveOrchestration).mockImplementation(() => {});
+    expect(saved).toContainEqual(['run-1', 'queued']);
+  });
+
+  it('keeps the queue through a restart, and starts it only when told', async () => {
+    const queued = (id: string, createdAt: number) => ({ id, title: id, projectPath: '/proj', runIn: 'worktree', maxConcurrent: 1, createdAt, items: items(1).map((i) => ({ ...i, status: 'queued' })) });
+    vi.mocked(loadAllOrchestrations).mockReturnValueOnce([queued('newer', 2), queued('older', 1)] as never);
+    const h = makeHarness({ launchPolicy: { keepQueue: true } });
+    expect(loadAllOrchestrations).toHaveBeenLastCalledWith({ keepQueue: true });
+    h.engine.setCodeRunCap(1);
+    h.engine.pokeCodeQueue();
+    await h.flush();
+    expect(h.started).toHaveLength(0);
+    expect(h.engine.carryOnQueued()).toBe(2);
+    await h.flush();
+    expect(h.started).toHaveLength(1);
+    expect(h.engine.get('older' as never)?.items[0].runId).toBe('run-1');
+    await h.finish('run-1');
+    expect(h.engine.get('newer' as never)?.items[0].runId).toBe('run-2');
+  });
+
+  it('starts nothing more once it is shutting down', async () => {
+    const h = makeHarness();
+    h.engine.setCodeRunCap(1);
+    await h.engine.startBatch({ title: 'a', projectPath: '/proj', maxConcurrent: 1, items: items(2) });
+    h.engine.stopLaunching();
+    await h.finish('run-1', 'aborted');
+    expect(h.started).toHaveLength(1);
+  });
+
+  it('holds workers\' runs with no checkout to a limit of their own, and a person\'s to none', async () => {
+    const h = makeHarness();
+    h.engine.setCodeRunCap(1);
+    h.engine.setLightRunCap(1);
+    const origin = { kind: 'worker', workerId: 'w1', workerName: 'Rae' } as never;
+    const light = (title: string) => h.engine.startBatch({ title, projectPath: '/proj', runIn: 'cwd', maxConcurrent: 1, items: items(1), origin });
+    await light('review 1');
+    await light('review 2');
+    expect(h.started).toHaveLength(1);
+    expect(h.engine.lightRunLoad()).toEqual({ running: 1, waiting: 1, cap: 1 });
+    // Neither limit takes from the other.
+    expect(h.engine.codeRunsWaiting()).toBe(0);
+    await h.engine.startBatch({ title: 'code', projectPath: '/proj', maxConcurrent: 1, items: items(1), origin });
+    await h.engine.startBatch({ title: 'mine', projectPath: '/proj', runIn: 'cwd', maxConcurrent: 1, items: items(1) });
+    expect(h.started).toHaveLength(3);
+    await h.finish('run-1');
+    expect(h.started).toHaveLength(4);
+    expect(h.engine.lightRunLoad()).toEqual({ running: 1, waiting: 0, cap: 1 });
   });
 
   it('has no limit until one is set', async () => {

@@ -23,7 +23,7 @@ export interface MetricsSource {
   /// Work waiting for each worker to be free. Absent: not reported.
   waiting?(): Map<UUID, number>;
   /// The server's limits on work at once (pools.ts). Null cap: no limit.
-  pools?(): { answers: { inUse: number; waiting: number; cap: number | null }; code: { running: number; cap: number | null } };
+  pools?(): { answers: { inUse: number; waiting: number; cap: number | null }; code: { running: number; waiting: number; cap: number | null }; light?: { running: number; waiting: number; cap: number | null } };
   /// Hires waiting on an approver, asks still being answered, tools failing.
   counts(): { hiresAwaiting: number; asksWorking: number; toolTrouble: ToolTrouble[] };
   version?(): string;
@@ -130,9 +130,15 @@ export class ServerMetrics {
       metric('overcli_answers_in_progress', 'gauge', 'Answers going now, across every worker.', [['', pools.answers.inUse]]);
       metric('overcli_answers_waiting', 'gauge', 'Answers waiting for a place on the server.', [['', pools.answers.waiting]]);
       metric('overcli_code_runs_in_progress', 'gauge', 'Runs going now in a checkout of their own, across every worker.', [['', pools.code.running]]);
-      metric('overcli_pool_limit', 'gauge', 'The server\'s limit on answers and code runs at once (absent: no limit).', [
+      metric('overcli_code_runs_waiting', 'gauge', 'Runs in a checkout of their own waiting for a place on the server.', [['', pools.code.waiting]]);
+      if (pools.light) {
+        metric('overcli_light_runs_in_progress', 'gauge', 'Workers\' runs going now with no checkout (reviews, research, ticket updates).', [['', pools.light.running]]);
+        metric('overcli_light_runs_waiting', 'gauge', 'Workers\' runs with no checkout waiting for a place on the server.', [['', pools.light.waiting]]);
+      }
+      metric('overcli_pool_limit', 'gauge', 'The server\'s limit on answers, code runs and light runs at once (absent: no limit).', [
         ...(pools.answers.cap !== null ? [[labels({ pool: 'answers' }), pools.answers.cap] as [string, number]] : []),
         ...(pools.code.cap !== null ? [[labels({ pool: 'code' }), pools.code.cap] as [string, number]] : []),
+        ...(pools.light && pools.light.cap !== null ? [[labels({ pool: 'light' }), pools.light.cap] as [string, number]] : []),
       ]);
     }
 

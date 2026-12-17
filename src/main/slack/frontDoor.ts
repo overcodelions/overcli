@@ -494,13 +494,13 @@ export function traceView(p: ErrandProgress | null): unknown {
 export function progressText(p: ErrandProgress, now: number, since?: number): string {
   const lines = p.items.map((i) => {
     const where =
-      i.status === 'running' && i.step ? `step ${i.step.index} of ${i.step.total}, ${i.step.name}${i.startedAt ? ` · ${minutes(now - i.startedAt)}` : ''}`
+      i.status === 'queued' || (i.status === 'running' && i.inLine) ? 'next in line'
+        : i.status === 'running' && i.step ? `step ${i.step.index} of ${i.step.total}, ${i.step.name}${i.startedAt ? ` · ${minutes(now - i.startedAt)}` : ''}`
         : i.status === 'running' ? 'starting'
           : i.status === 'proposed' ? 'waiting for an OK'
-            : i.status === 'queued' ? 'next in line'
-              : i.status === 'done' ? 'done'
-                : i.status === 'failed' ? 'failed'
-                  : i.status;
+            : i.status === 'done' ? 'done'
+              : i.status === 'failed' ? 'failed'
+                : i.status;
     return `${i.status === 'done' ? '✓' : i.status === 'failed' ? '✗' : '•'} *${i.title}* — ${where}`;
   });
   const said = p.items.find((i) => i.said)?.said;
