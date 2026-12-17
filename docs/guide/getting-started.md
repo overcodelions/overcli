@@ -64,6 +64,8 @@ Overcli looks at the folder and does the right thing:
 
 Don't have something to point it at? **Start something new** creates a fresh folder in `~/Documents/Overcli Projects/` for non-code work.
 
+For a quick question that belongs to no project, use **File → New Conversation In → Scratch Folder**. Those chats share one folder, `~/.overcli/scratch`. The same menu starts a chat in any of your workspaces.
+
 ## 4. Ask your first question
 
 You'll land on **"What should we build in {project}?"** with a composer at the bottom. Before you type, glance at the pills:

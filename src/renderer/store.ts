@@ -381,6 +381,8 @@ interface StoreState {
   popInConversation(id: UUID): void;
   startNewConversation(projectId: UUID): void;
   startNewConversationInWorkspace(workspaceId: UUID): void;
+  /// A new chat in the scratch folder, for work that belongs to no project.
+  startNewConversationInScratch(): Promise<void>;
   setDetailMode(mode: DetailMode): void;
   openExplorer(rootPath: string): void;
   closeExplorer(): void;
@@ -1782,6 +1784,26 @@ export const useStore = create<StoreState>((set, get) => ({
     persistSelection(null);
   },
 
+  async startNewConversationInScratch() {
+    const res = await window.overcli.invoke('fs:ensureScratchFolder');
+    if (!res.ok) {
+      window.alert(`Couldn't open the scratch folder: ${res.error}`);
+      return;
+    }
+    let scratch = get().projects.find((p) => p.path === res.path);
+    if (!scratch) {
+      scratch = {
+        id: uuid(),
+        name: 'Scratch',
+        path: res.path,
+        conversations: [],
+        lastOpenedAt: Date.now(),
+      };
+      await get().addProject(scratch);
+    }
+    get().startNewConversation(scratch.id);
+  },
+
   // setDetailMode, openSheet, openFile/setOpenFileMode/closeFile,
   // toggleFileTree and toggleSidebar now live in
   // ./uiSlice.ts and are spread into the store above.
@@ -2080,7 +2102,12 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!paths || paths.length === 0) return;
     const existing = new Set(get().projects.map((p) => p.path));
     const fresh = paths.filter((p) => !existing.has(p));
-    if (fresh.length === 0) return;
+    if (fresh.length === 0) {
+      // Already here, so opening it means going to it.
+      const known = get().projects.find((p) => p.path === paths[0]);
+      if (known) get().startNewConversation(known.id);
+      return;
+    }
     // "Open a folder" never asks what kind of folder it is; it looks. One
     // folder that holds several repos is the moment a workspace explains
     // itself, so ask before adding it as a single project nobody can commit

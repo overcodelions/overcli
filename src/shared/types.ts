@@ -1946,6 +1946,11 @@ export interface IPCInvokeMap {
     mode?: 'app' | 'terminal';
   }) => AwsSsoLoginResult;
   'fs:pickDirectory': () => string[] | null;
+  /// File → Open File…. The files picked, each now readable and savable for
+  /// this session wherever it is (main's openedFiles.ts).
+  'fs:pickFiles': () => string[] | null;
+  /// The folder for chats that belong to no project, made on first use.
+  'fs:ensureScratchFolder': () => { ok: true; path: string } | { ok: false; error: string };
   /// What a just-picked folder most likely is — see main/childRepos.ts.
   'fs:inspectFolder': (args: { path: string }) =>
     | { kind: 'repo' }
@@ -4344,6 +4349,11 @@ export interface ProjectStats {
 /// type error rather than a menu entry that silently does nothing.
 export type MenuCommand =
   | 'newConversation'
+  | 'newConversationInWorkspace'
+  | 'newConversationInScratch'
+  | 'newConversationChoosePlace'
+  | 'openFile'
+  | 'openFolder'
   | 'setup'
   | 'basics'
   | 'guide'
@@ -4549,6 +4559,8 @@ export type MainToRendererEvent =
       /// click is a one-off, not part of a stream burst.
       type: 'menuCommand';
       command: MenuCommand;
+      /// Which workspace, for `newConversationInWorkspace`.
+      workspaceId?: UUID;
     }
   | {
       /// Interface size changed from the keyboard or the View menu, which

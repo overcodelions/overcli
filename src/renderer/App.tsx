@@ -35,7 +35,8 @@ import {
 import { focusedFlowConversationId } from './flowFocus';
 import { useFlowsStore } from './flowsStore';
 import { initHandoffs } from './handoffsStore';
-import { SHORTCUTS, formatShortcutDef } from './shortcuts';
+import { SHORTCUTS, formatShortcutDef, startNewConversationHere } from './shortcuts';
+import { pickAndOpenFiles } from './openPickedFile';
 import { anyRunJustFinished, createUnreviewedRefresher } from './unreviewedRefresh';
 import { useOrchestratorStore } from './orchestratorStore';
 import { SheetHost } from './components/SheetHost';
@@ -107,16 +108,21 @@ export function App() {
   //   - the subagent drawer is open (original behavior), OR
   //   - we're in the Flows view (FlowsLibraryPane has no built-in file
   //     editor mount, so file-link clicks would otherwise fall on the
-  //     floor — wire them to this side pane instead).
+  //     floor — wire them to this side pane instead), OR
+  //   - the start page is up, for File → Open File…. Its tabs have no scope
+  //     key; waiting for that keeps the last chat's file from flashing here.
   const comparePair = useStore((s) => s.comparePair);
   const closeCompare = useStore((s) => s.closeCompare);
   const setCompareDirty = useStore((s) => s.setCompareDirty);
   // A comparison holds the pane open on its own: it is picked from the tree
   // without opening a file, so gating on `openFilePath` would pick two files
   // and show nothing.
+  const startPageFile = useStore(
+    (s) => s.detailMode === 'conversation' && !s.selectedConversationId && s.fileScopeKey === null,
+  );
   const sideFileVisible =
     (!!openFilePath || !!comparePair) &&
-    (!!subagentDrawerParentId || detailMode === 'flows' || detailMode === 'workers');
+    (!!subagentDrawerParentId || detailMode === 'flows' || detailMode === 'workers' || startPageFile);
   const workerFilesRoot = useWorkersStore(
     (s) => (s.selectedWorkerId ? (s.filesRoot[s.selectedWorkerId] ?? null) : null),
   );
@@ -167,7 +173,6 @@ export function App() {
   // selected in the sidebar (flow step transcripts, history search).
   const drawerConvId =
     subagentDrawerConversationId ?? selectedConversationId ?? flowDrawerConvId;
-  const startNewConversation = useStore((s) => s.startNewConversation);
   const projects = useStore((s) => s.projects);
   const settings = useStore((s) => s.settings);
   const saveSettings = useStore((s) => s.saveSettings);
@@ -393,17 +398,30 @@ export function App() {
   // in renderer state — so every Help/File item that isn't a plain Electron
   // `role` arrives as a `menuCommand` event and is carried out here.
   const runMenuCommand = useCallback(
-    (command: MenuCommand) => {
-      const { openSheet } = useStore.getState();
+    (command: MenuCommand, workspaceId?: string) => {
+      const state = useStore.getState();
+      const { openSheet } = state;
       switch (command) {
-        case 'newConversation': {
-          // Open the composer-first welcome screen for the first project if
-          // we have one; with none, the welcome screen is already the
+        case 'newConversation':
+          // With no projects the welcome screen is already the
           // add-a-project screen, so there is nothing to do.
-          const first = projects[0];
-          if (first) startNewConversation(first.id);
+          if (state.projects.length > 0) startNewConversationHere();
           return;
-        }
+        case 'newConversationInWorkspace':
+          if (workspaceId) state.startNewConversationInWorkspace(workspaceId);
+          return;
+        case 'newConversationInScratch':
+          void state.startNewConversationInScratch();
+          return;
+        case 'newConversationChoosePlace':
+          openSheet({ type: 'quickSwitcher', scope: 'places' });
+          return;
+        case 'openFile':
+          void pickAndOpenFiles();
+          return;
+        case 'openFolder':
+          void state.pickProject();
+          return;
         case 'setup':
           openSheet({ type: 'setup' });
           return;
@@ -430,7 +448,7 @@ export function App() {
           return;
       }
     },
-    [projects, startNewConversation],
+    [],
   );
 
   // Coalesce incoming main events over a one-frame window. Each streamed
@@ -474,7 +492,7 @@ export function App() {
         // Routed immediately — a menu click is a one-off, never part of a
         // stream burst, and waiting 16ms behind a flush makes the app feel
         // like it missed the click.
-        runMenuCommand(e.command);
+        runMenuCommand(e.command, e.workspaceId);
         return;
       }
       buffer.push(e);

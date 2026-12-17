@@ -4,6 +4,14 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Pick where a new chat goes from the File menu.** **File → New Conversation In** lists your workspaces, a scratch folder for chats that belong to no project, and a project picker. **Open Folder…** (⇧⌘O) is there too.
+- **File → Open File… (⌘O).** Opens one or more files in the editor, beside whatever you're on. A file outside your projects can be edited and saved too: only that file is allowed, not its folder, and only until you quit.
+
+### Fixed
+- **File → New Conversation starts in the place you're in,** like ⌘N and the sidebar button, instead of in your first project.
+- **Opening a folder you already added goes to it,** instead of doing nothing.
+
 ## [0.30.1] - 2026-12-16
 
 ### Added

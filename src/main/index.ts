@@ -69,6 +69,8 @@ import {
 } from './git';
 import { copyIntoProject, createEverydayProject, setEverydayMarker, syncProjectMarkers } from './everydayProject';
 import { inspectFolder } from './childRepos';
+import { ensureScratchFolder } from './scratchFolder';
+import { newConversationInItems, newConversationMenuKey } from './newConversationMenu';
 import { isDocumentLikePath } from '../shared/everydayProjects';
 import { createBlankDocument, createDocumentFromPrompt, listDocuments, reviseDocument } from './documents';
 import { suggestConversationTitle } from './conversationTitle';
@@ -342,8 +344,10 @@ function dialogDefaultPath(defaultPath?: string): string {
   if (!defaultPath) return lastDialogDir;
   return path.isAbsolute(defaultPath) ? defaultPath : path.join(lastDialogDir, defaultPath);
 }
-async function showOpenDialog(win: BrowserWindow, opts: Electron.OpenDialogOptions) {
-  const res = await dialog.showOpenDialog(win, { ...opts, defaultPath: dialogDefaultPath(opts.defaultPath) });
+/// `win` null opens the dialog as a window of its own instead of a sheet.
+async function showOpenDialog(win: BrowserWindow | null, opts: Electron.OpenDialogOptions) {
+  const full = { ...opts, defaultPath: dialogDefaultPath(opts.defaultPath) };
+  const res = await (win ? dialog.showOpenDialog(win, full) : dialog.showOpenDialog(full));
   if (!res.canceled && res.filePaths[0]) lastDialogDir = path.dirname(res.filePaths[0]);
   return res;
 }
@@ -1089,6 +1093,7 @@ export function registerIpc(): void {
   ipcMain.handle('store:saveWorkspaces', (e, workspaces) => {
     if (fromConversationWindow(e.sender)) return;
     Store.saveWorkspaces(workspaces);
+    refreshWorkspaceMenu();
     syncConversationWindows();
   });
   ipcMain.handle('store:patchConversation', (e, { id, patch }) => {
@@ -1668,6 +1673,18 @@ export function registerIpc(): void {
     if (res.canceled || res.filePaths.length === 0) return null;
     return res.filePaths;
   });
+  ipcMain.handle('fs:pickFiles', async () => {
+    if (!mainWindow) return null;
+    // Not a sheet on the Mac: attached to the main window on macOS 27, the
+    // dialog came up with its files enabled but took no clicks on them.
+    const parent = process.platform === 'darwin' ? null : mainWindow;
+    const res = await showOpenDialog(parent, { properties: ['openFile', 'multiSelections'] });
+    if (res.canceled || res.filePaths.length === 0) return null;
+    // Picking a file here is the same consent as opening it from Finder:
+    // exactly that file can be read and saved, not its folder.
+    return res.filePaths.map((p) => (isPathUnderRegisteredRoot(p) ? p : (noteOpenedFile(p) ?? p)));
+  });
+  ipcMain.handle('fs:ensureScratchFolder', () => ensureScratchFolder());
   ipcMain.handle('fs:inspectFolder', (_e, args: { path: string }) =>
     inspectFolder(args?.path ?? '', isDocumentLikePath),
   );
@@ -4571,8 +4588,18 @@ async function listFilesRecursiveAsync(root: string): Promise<string[]> {
   return files;
 }
 
+let workspaceMenuKey = '';
+
+/// The File menu names each workspace, and a native menu can't change its
+/// items in place, so a workspace added, renamed or removed rebuilds it.
+function refreshWorkspaceMenu(): void {
+  if (newConversationMenuKey(Store.load().workspaces) !== workspaceMenuKey) buildMenu();
+}
+
 function buildMenu(): void {
   const isMac = process.platform === 'darwin';
+  const { workspaces } = Store.load();
+  workspaceMenuKey = newConversationMenuKey(workspaces);
   const template: Electron.MenuItemConstructorOptions[] = [
     ...(isMac
       ? [
@@ -4598,7 +4625,22 @@ function buildMenu(): void {
         {
           label: 'New Conversation',
           accelerator: 'CmdOrCtrl+N',
-          click: () => menuCommand('newConversation'),
+          click: () => placeMenuCommand('newConversation'),
+        },
+        {
+          label: 'New Conversation In',
+          submenu: newConversationInItems(workspaces, placeMenuCommand),
+        },
+        { type: 'separator' },
+        {
+          label: 'Open File…',
+          accelerator: 'CmdOrCtrl+O',
+          click: () => placeMenuCommand('openFile'),
+        },
+        {
+          label: 'Open Folder…',
+          accelerator: 'Shift+CmdOrCtrl+O',
+          click: () => placeMenuCommand('openFolder'),
         },
         { type: 'separator' },
         {
@@ -4753,8 +4795,15 @@ function buildMenu(): void {
 /// A menu item the renderer has to carry out — opening a sheet, starting a
 /// conversation. Sent straight out rather than through any batching path:
 /// one click, one event.
-function menuCommand(command: MenuCommand): void {
-  emitToRenderer({ type: 'menuCommand', command });
+function menuCommand(command: MenuCommand, workspaceId?: UUID): void {
+  emitToRenderer({ type: 'menuCommand', command, workspaceId });
+}
+
+/// A File menu item that takes the main window somewhere. Brought forward
+/// first, or picking one from a popout would change a window behind it.
+function placeMenuCommand(command: MenuCommand, workspaceId?: UUID): void {
+  showMainWindow();
+  menuCommand(command, workspaceId);
 }
 
 /// Brings the main window forward, making it again if it was closed. A
