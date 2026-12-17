@@ -629,7 +629,14 @@ export function createOrgControl(
         const bot = configuredSlackToken('bot');
         if (!bot) return null;
         const res = await fetchThread(bot, channel, threadTs);
-        return res.ok ? res.data.map((m) => ({ ...(m.user ? { user: m.user } : {}), ...(m.username ? { name: m.username } : {}), text: m.text })) : null;
+        return res.ok ? res.data.map((m) => ({ ts: m.ts, ...(m.user ? { user: m.user } : {}), ...(m.username ? { name: m.username } : {}), text: m.text })) : null;
+      },
+      react: async (channel, ts, name) => {
+        const bot = configuredSlackToken('bot');
+        if (!bot) return false;
+        const res = await addReaction(bot, { channel, ts, name });
+        if (!res.ok) log('warn', 'slack', `A trigger could not react in ${channel}: ${res.error}`);
+        return res.ok;
       },
       dm: async (slackUserId, text) => {
         const bot = configuredSlackToken('bot');

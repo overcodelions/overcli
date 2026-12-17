@@ -23,7 +23,7 @@ import type { TeamRoom } from '../../shared/flows/team';
 import { usedShortName } from '../../shared/shortName';
 import type { ErrandProgress } from '../org/orgService';
 import { escapeMrkdwn, slackAttachments, type SlackFile, type SlackMessage } from './slackApi';
-import { deliverResults, deliverText, finishedText, SLACK_BUDGET, slackMarkup, slug, type DeliverIo, type PostAs, type Taggable } from './deliver';
+import { deliverResults, deliverText, finishedText, SLACK_BUDGET, slackMarkup, slug, type DeliverIo, type PostAs, type Taggable, THANKS_ONLY } from './deliver';
 import { isLookup, whenText, type ExistingHit } from './existingWork';
 
 export { toSlack } from './deliver';
@@ -123,9 +123,6 @@ const TRACK = /^(?:also\s+)?(stop\s+|un)?(?:track(?:ing)?|watch(?:ing)?)\s+([A-Z
 const NOT_IT = /^(?:(?:no|nope|nah)[,.!\s]*)?(?:that'?s not it|that is not it|not it|not that(?: one)?|none(?: of (?:these|them|those))?|neither(?: of them)?|something else|no|nope|nah)[.!]?$/i;
 /// …that it is, and that's all.
 const THANKS = /^(?:thanks?(?: you)?|thx|ty|great|perfect|got it|ok(?:ay)?|cool|nice|that'?s it|that'?s the one|yes|yep|yeah)[.!]*$/i;
-/// Only thanks: where the last word may have been a question ("shall we
-/// start?"), "yes" and "ok" are answers, not the end of it.
-const THANKS_ONLY = /^(?:(?:great|perfect|awesome|ok(?:ay)?|got it)[,!\s]+)?(?:thanks?(?: you)?(?: so much)?|thx|ty|cheers|much appreciated)[.!]*$/i;
 const ORDINALS: Array<[RegExp, number]> = [[/^(?:#?1|one|(?:the )?first(?: one)?|(?:the )?top(?: one)?)[.!]?$/i, 0], [/^(?:#?2|two|(?:the )?second(?: one)?)[.!]?$/i, 1], [/^(?:#?3|three|(?:the )?third(?: one)?)[.!]?$/i, 2]];
 /// A link button: Slack opens it, and the press it reports is acknowledged and dropped.
 const OPEN_LINK = 'overcli_open_link';

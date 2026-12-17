@@ -357,6 +357,10 @@ export async function deliverText(io: DeliverIo, channel: string, threadTs: stri
   return held.map((f) => ({ path: f.path, name: f.name }));
 }
 
+/// Only thanks: where the last word may have been a question ("shall we
+/// start?"), "yes" and "ok" are answers, not the end of it.
+export const THANKS_ONLY = /^(?:(?:great|perfect|awesome|ok(?:ay)?|got it)[,!\s]+)?(?:thanks?(?: you)?(?: so much)?|thx|ty|cheers|much appreciated)[.!]*$/i;
+
 /// Whether a line says nothing but where one of these files is ("Full write-up: …md").
 function onlyPoints(line: string, paths: string[]): boolean {
   return paths.some((p) => line.includes(p) && line.split(p).join('').replace(/[^\p{L}\s]/gu, ' ').trim().split(/\s+/).filter(Boolean).length <= 4);
