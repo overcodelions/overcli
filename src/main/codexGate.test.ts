@@ -455,7 +455,9 @@ describe('namesGuardedPath', () => {
     const open = `ls ${'@('.repeat(100_000)}`;
     expect(verdict('Bash', { command: open })).toBe('allow');
     expect(verdict('Bash', { command: `ls ${'+(a|'.repeat(50_000)}` })).toBe('allow');
-    expect(Date.now() - started).toBeLessThan(1000);
+    // Half a second or more on a busy CI runner; the scan it guards against
+    // takes far longer than this.
+    expect(Date.now() - started).toBeLessThan(4000);
     // One that closes is still a wildcard, nested or not.
     expect(verdict('Bash', { command: 'cat /data/@(org|x).json' })).toBe('deny');
     expect(verdict('Bash', { command: 'cat /data/+(o|@(r|g)).json' })).toBe('deny');
