@@ -365,7 +365,7 @@ describe('drafting a trigger', () => {
       done: true,
       draft: { server: 'acme tracker', tool: 'searchIssues', args: { jql: 'project = ACME' }, name: 'New ACME bugs', means: 'Open bugs in ACME.', listed: true, items: [{ id: 'ACME-1', title: 'ACME-1: Export fails' }] },
     });
-    expect(h.probe).toHaveBeenCalledWith('acme tracker', 'searchIssues', { jql: 'project = ACME' });
+    expect(h.probe).toHaveBeenCalledWith('acme tracker', 'searchIssues', { jql: 'project = ACME' }, 'triage');
     expect(h.triggers.all).toHaveLength(0);
     expect(h.audit).toEqual(['Asked Triage to draft a trigger.']);
   });
