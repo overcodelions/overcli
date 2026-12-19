@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { inTurn, NOT_ASKED, unwrapResult, type ToolCall } from './mcpDirect';
+import { forWorker, inTurn, NOT_ASKED, reasonIn, setWatchToolEnv, unwrapResult, type ToolCall } from './mcpDirect';
 import { readShape } from './watchSetup';
 
 describe('inTurn', () => {
@@ -58,5 +58,42 @@ describe('unwrapResult', () => {
     expect(unwrapResult({ result: 'All good' })).toEqual({ result: 'All good' });
     expect(unwrapResult({ a: '{}', b: '{}' })).toEqual({ a: '{}', b: '{}' });
     expect(unwrapResult(null)).toBeNull();
+  });
+});
+
+describe('reasonIn', () => {
+  it('finds the real reason a tool logged behind FastMCP\'s generic error', () => {
+    const log = ['INFO starting', 'Traceback (most recent call last):', '  File "server.py", line 9', 'ClientError: An error occurred (AccessDenied) when calling DescribeAlarms', 'INFO request done', ''].join('\n');
+    expect(reasonIn(log)).toBe('ClientError: An error occurred (AccessDenied) when calling DescribeAlarms');
+    expect(reasonIn('just one line')).toBe('just one line');
+    expect(reasonIn('')).toBeUndefined();
+  });
+});
+
+describe('forWorker', () => {
+  it('leaves a config alone without a worker, a hook, or a command', () => {
+    const config = { command: 'uvx', env: { REGION: 'x' } };
+    expect(forWorker(config, 'cloudwatch', undefined)).toBe(config);
+    expect(forWorker(config, 'cloudwatch', 'w1')).toBe(config);
+    setWatchToolEnv(() => ({ ONLY: 'this' }));
+    try {
+      expect(forWorker({ url: 'https://tools.example' }, 'remote', 'w1')).toEqual({ url: 'https://tools.example' });
+      const set = forWorker(config, 'cloudwatch', 'w1');
+      expect(set).not.toBe(config);
+      expect(JSON.stringify(set)).toBe(JSON.stringify(config));
+    } finally {
+      setWatchToolEnv(null);
+    }
+  });
+
+  it('hands the hook the tool, the worker, and the tool\'s own settings', () => {
+    const seen: unknown[] = [];
+    setWatchToolEnv((tool, workerId, env, toolEnv) => (seen.push([tool, workerId, env.REGION, toolEnv]), {}));
+    try {
+      forWorker({ command: 'uvx', env: { REGION: 'x' } }, 'cloudwatch', 'w1');
+      expect(seen).toEqual([['cloudwatch', 'w1', 'x', { REGION: 'x' }]]);
+    } finally {
+      setWatchToolEnv(null);
+    }
   });
 });

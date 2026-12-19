@@ -52,6 +52,10 @@ export const CHECKS_ROLE_SECRET = `${WORKER_ROLE_SECRET}_CHECKS`;
 export const CHECKS_TOKEN_MS = 30 * 60_000;
 /// Starts the payload of a setup or check's token. A conversation id never does.
 const CHECKS_TAG = '\u0000checks\u0000';
+/// How long a worker's watch token holds: one poll's tool, started fresh
+/// each time, lives a minute at most.
+export const WATCH_TOKEN_MS = 10 * 60_000;
+const WATCH_TAG = '\u0000watch\u0000';
 
 /// The names an admin may set on Setup → Secrets for worker roles.
 export function isWorkerRoleSecret(name: string): boolean {
@@ -287,6 +291,13 @@ export class WorkerCloudBroker {
     return this.sign(`${CHECKS_TAG}${JSON.stringify({ repo, ...(workerId ? { workerId } : {}), until: this.now() + CHECKS_TOKEN_MS })}`);
   }
 
+  /// The token for a worker's watch: a tool asked on the worker's behalf
+  /// between runs, with no conversation to name. The worker, and when it
+  /// runs out.
+  watchTokenFor(workerId: string): string {
+    return this.sign(`${WATCH_TAG}${JSON.stringify({ workerId, until: this.now() + WATCH_TOKEN_MS })}`);
+  }
+
   private sign(payload: string): string {
     const id = Buffer.from(payload).toString('base64url');
     return `${id}.${createHmac('sha256', this.key).update(id).digest('base64url')}`;
@@ -311,6 +322,12 @@ export class WorkerCloudBroker {
   /// Empty before `start`.
   envForChecks(repo: string, workerId?: string): Record<string, string> {
     return this.endpointEnv(() => this.checksTokenFor(repo, workerId));
+  }
+
+  /// What a worker's watch needs to reach the worker's role. Empty before
+  /// `start`.
+  envForWatch(workerId: string): Record<string, string> {
+    return this.endpointEnv(() => this.watchTokenFor(workerId));
   }
 
   private endpointEnv(token: () => string): Record<string, string> {
@@ -376,11 +393,28 @@ export class WorkerCloudBroker {
     const payload = this.payloadOf(token.trim());
     if (!payload) return { status: 403, body: { code: 'AccessDenied', message: 'Not a token this server gave out.' } };
     if (payload.startsWith(CHECKS_TAG)) return this.answerChecks(payload.slice(CHECKS_TAG.length));
+    if (payload.startsWith(WATCH_TAG)) return this.answerWatch(payload.slice(WATCH_TAG.length));
     const worker = this.deps.workerFor(payload);
     if (!worker) return { status: 403, body: { code: 'AccessDenied', message: 'Only a worker\'s run gets a cloud role, and this is not one.' } };
     const role = await this.roleFor(worker);
     if (!role.ok) return { status: 403, body: { code: 'AccessDenied', message: role.why } };
     return this.issue(role, sessionNameFor(worker.name), worker.name);
+  }
+
+  private async answerWatch(json: string): Promise<Answer> {
+    let claim: { workerId?: unknown; until?: unknown };
+    try {
+      claim = JSON.parse(json) as typeof claim;
+    } catch {
+      return { status: 403, body: { code: 'AccessDenied', message: 'Not a token this server gave out.' } };
+    }
+    if (typeof claim.workerId !== 'string' || typeof claim.until !== 'number') return { status: 403, body: { code: 'AccessDenied', message: 'Not a token this server gave out.' } };
+    if (claim.until <= this.now()) return { status: 403, body: { code: 'AccessDenied', message: 'This token for a watch has run out.' } };
+    const worker = this.deps.workerById?.(claim.workerId);
+    if (!worker) return { status: 403, body: { code: 'AccessDenied', message: 'The worker this watch belongs to is gone.' } };
+    const role = await this.roleFor(worker);
+    if (!role.ok) return { status: 403, body: { code: 'AccessDenied', message: role.why } };
+    return this.issue(role, sessionNameFor(worker.name), `${worker.name}'s watch`);
   }
 
   private async answerChecks(json: string): Promise<Answer> {

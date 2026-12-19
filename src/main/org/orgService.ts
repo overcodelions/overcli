@@ -3933,7 +3933,7 @@ export class OrgService {
     if (!callable.includes(call.server)) return fail(`it used ${call.server}, which a watch can't call on its own.`);
     const refused = this.watchRefusal(caller, call, { workerIds: [w.id], proposed: true });
     if (refused) return fail(`it picked ${call.tool}, which a watch may not call on its word.`);
-    const probe = await s.probe(call.server, call.tool, argsFor({ server: call.server, tool: call.tool, args: general.args, everyMinutes: 15, tracked: [itemId] }));
+    const probe = await s.probe(call.server, call.tool, argsFor({ server: call.server, tool: call.tool, args: general.args, everyMinutes: 15, tracked: [itemId] }), w.id);
     if (!probe.ok) return fail(probe.error);
     const shape = readShape(probe.json, itemId);
     if (!shape) return fail(`asking ${call.server} that way didn't bring back ${itemId} with a status.`);
@@ -4027,7 +4027,7 @@ export class OrgService {
     if (opts.workerId && !isAdmin(this.policy(), caller) && !canManage(this.policy(), this.deps.workers.roster(), opts.workerId, caller)) return { ok: false, error: 'Only the worker’s manager can test its triggers.' };
     const refused = this.watchRefusal(caller, watch, { workerIds: opts.workerId ? [opts.workerId] : opts.workerIds });
     if (refused) return { ok: false, error: refused };
-    const res = await s.test(watch);
+    const res = await s.test(watch, opts.workerId);
     return res.ok ? { ok: true, items: res.items.slice(0, 25).map((i) => ({ id: i.id, title: i.title, ...(i.url ? { url: i.url } : {}) })), ...(res.note ? { note: res.note } : {}) } : res;
   }
 
@@ -4102,7 +4102,7 @@ export class OrgService {
     if (!isReadOnlyMcpTool(full) || (scope && !inToolScope({ [call.server]: scope }, full))) {
       return fail(`it picked ${call.tool}, which isn't a call it can only read with, so it wasn't run. Pick the search by hand.`);
     }
-    const res = await s.probe(call.server, call.tool, call.args);
+    const res = await s.probe(call.server, call.tool, call.args, w.id);
     if (!res.ok) return fail(res.error);
     return {
       ok: true,

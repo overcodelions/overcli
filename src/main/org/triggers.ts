@@ -189,7 +189,9 @@ export interface TriggerDeps {
   ask(workerId: string, triggerName: string, text: string, startsOnItsOwn: boolean, about?: { said: string; slackUserId?: string; where: string }):
     | { ok: true; askId: string; done: Promise<{ ok: true; reply: string; launched: number; choices?: string[]; orchestrationId?: string } | { ok: false; error: string }> }
     | { ok: false; error: string };
-  toolConfig(name: string): McpServerConfig | null;
+  /// A tool's config, set to start as `workerId` would (its cloud role) when
+  /// a worker is named.
+  toolConfig(name: string, workerId?: string): McpServerConfig | null;
   callTool(config: McpServerConfig, tool: string, args: Record<string, unknown>): Promise<ToolCall>;
   /// The same tool once per set of arguments, over one connection. Absent:
   /// one `callTool` each.
@@ -431,14 +433,15 @@ export class TriggerService {
   }
 
   /// One call to a tool as it answers, for reading the shape of what it says.
-  async probe(server: string, tool: string, args: Record<string, unknown>): Promise<ToolCall | { ok: false; error: string }> {
-    const config = this.deps.toolConfig(server);
+  /// `workerId`: the worker it is for, whose cloud role the tool takes.
+  async probe(server: string, tool: string, args: Record<string, unknown>, workerId?: string): Promise<ToolCall | { ok: false; error: string }> {
+    const config = this.deps.toolConfig(server, workerId);
     if (!config) return { ok: false, error: `${server} isn't installed on this server. Install it on Setup → Tools.` };
     return this.deps.callTool(config, tool, args);
   }
 
-  async test(watch: NonNullable<WorkerTrigger['watch']>): Promise<{ ok: true; items: WatchItem[]; note?: string } | { ok: false; error: string }> {
-    const config = this.deps.toolConfig(watch.server);
+  async test(watch: NonNullable<WorkerTrigger['watch']>, workerId?: string): Promise<{ ok: true; items: WatchItem[]; note?: string } | { ok: false; error: string }> {
+    const config = this.deps.toolConfig(watch.server, workerId);
     if (!config) return { ok: false, error: `${watch.server} isn't installed on this server. Install it on Setup → Tools.` };
     if (watch.repos && !JSON.stringify(watch.args ?? {}).includes('{{repo}}')) return { ok: false, error: 'Put {{repo}} in the tool\'s arguments where the repo goes, e.g. "path": "/repositories/acme/{{repo}}/pullrequests". The arguments are empty or name one repo.' };
     const res = await this.ask(config, watch, { limit: TEST_REPOS });
@@ -543,7 +546,9 @@ export class TriggerService {
     if (!t?.watch || this.polling.has(id)) return;
     this.polling.add(id);
     try {
-      const config = this.deps.toolConfig(t.watch.server);
+      // As its worker: a run of the worker reads with the worker's cloud
+      // role, so its watch does too, not with the server's.
+      const config = this.deps.toolConfig(t.watch.server, t.workerId);
       if (!config) {
         this.patchState(id, { lastPolledAt: this.now(), lastError: `${t.watch.server} isn't installed on this server.` });
         return;

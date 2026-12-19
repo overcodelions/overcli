@@ -47,7 +47,7 @@ import { filedCopyOf, workerFilesDir } from '../flows/workerFiles';
 import { teamTaskDir } from '../flows/teamsStore';
 import path from 'node:path';
 import { TriggerService, triggerFiles } from '../org/triggers';
-import { callTool, callToolEach } from '../org/mcpDirect';
+import { callTool, callToolEach, forWorker } from '../org/mcpDirect';
 import { slugOf } from '../org/ciWatch';
 import type { ConnectedRepo } from '../org/repos';
 import { readClaudeMcpServers } from '../mcpConfig';
@@ -538,9 +538,10 @@ export function createOrgControl(
         : started;
     },
     // With the tool gateway on, on the server's own key: the shared one may not call.
-    toolConfig: (name) => {
+    // A worker's watch starts its tool as the worker would: its cloud role.
+    toolConfig: (name, workerId) => {
       const config = readClaudeMcpServers()[name];
-      return config ? serverToolConfig(config) : null;
+      return config ? forWorker(serverToolConfig(config), name, workerId) : null;
     },
     callTool,
     callToolEach,

@@ -24,30 +24,82 @@ function record(v: unknown): Record<string, string> {
   return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([, x]) => typeof x === 'string') as Array<[string, string]>);
 }
 
-async function connect(config: McpServerConfig): Promise<Client> {
+/// The whole environment a tool starts with when a worker's watch calls it,
+/// instead of the server's own plus the tool's settings. Kept on the config
+/// under a symbol, so it never reaches a file or the wire.
+const RUN_ENV = Symbol('overcli.watchRunEnv');
+type DirectConfig = McpServerConfig & { [RUN_ENV]?: Record<string, string> };
+
+/// How the host gives a worker's watch the worker's own cloud role: from the
+/// env a tool would start with (`env`) and its saved settings (`toolEnv`),
+/// the env it starts with for that worker. Unset (the desktop, or
+/// OVERCLI_WORKER_CLOUD=host): a watch's tool runs as the server, as before.
+export type WatchToolEnv = (tool: string, workerId: string, env: Record<string, string>, toolEnv: Record<string, string>) => Record<string, string>;
+let watchToolEnv: WatchToolEnv | null = null;
+export function setWatchToolEnv(fn: WatchToolEnv | null): void {
+  watchToolEnv = fn;
+}
+
+/// `config`, set to start as `workerId` would: with its cloud role rather
+/// than the server's. Unchanged without a worker, or for a remote tool.
+export function forWorker(config: McpServerConfig, tool: string, workerId: string | undefined): McpServerConfig {
+  if (!workerId || !watchToolEnv || !str(config.command)) return config;
+  const toolEnv = record(config.env);
+  const env = watchToolEnv(tool, workerId, { ...(process.env as Record<string, string>), ...toolEnv }, toolEnv);
+  return Object.assign({ ...config }, { [RUN_ENV]: env });
+}
+
+/// The last thing a stdio tool wrote to stderr, kept short: FastMCP answers
+/// any failure with "Error executing tool <name>" and logs the real reason.
+const STDERR_TAIL = 8_000;
+type Connected = { client: Client; stderr: () => string };
+
+/// The line in a tool's stderr that says why it failed: the last one that
+/// reads like an error, else the last line.
+export function reasonIn(stderr: string): string | undefined {
+  const lines = stderr.split('\n').map((l) => l.trim()).filter(Boolean);
+  const line = [...lines].reverse().find((l) => /error|exception|denied|unauthori[sz]ed|forbidden|invalid|expired|not found|could not/i.test(l)) ?? lines[lines.length - 1];
+  return line ? line.slice(0, 300) : undefined;
+}
+
+/// A failed call, with the tool's own reason added when its answer gave none.
+function explained(call: ToolCall, stderr: string): ToolCall {
+  if (call.ok) return call;
+  const why = reasonIn(stderr);
+  return why && !call.error.includes(why) ? { ok: false, error: `${call.error} (${why})`.slice(0, 600) } : call;
+}
+
+async function connect(config: McpServerConfig): Promise<Connected> {
   const client = new Client({ name: 'overcli-watch', version: '1' });
   const url = str(config.url);
   if (url) {
     const headers = record(config.headers);
     await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } }));
-    return client;
+    return { client, stderr: () => '' };
   }
   const command = str(config.command);
   if (!command) throw new Error('This tool has neither a command nor a URL.');
   const args = Array.isArray(config.args) ? config.args.map(String) : [];
-  const env = { ...(process.env as Record<string, string>), ...record(config.env) };
-  await client.connect(new StdioClientTransport({ command, args, env, stderr: 'ignore' }));
-  return client;
+  const env = (config as DirectConfig)[RUN_ENV] ?? { ...(process.env as Record<string, string>), ...record(config.env) };
+  const transport = new StdioClientTransport({ command, args, env, stderr: 'pipe' });
+  let tail = '';
+  // Read as it comes, so a chatty server never fills the pipe and stalls.
+  transport.stderr?.on('data', (chunk: Buffer | string) => {
+    tail = (tail + chunk.toString()).slice(-STDERR_TAIL);
+  });
+  await client.connect(transport);
+  return { client, stderr: () => tail };
 }
 
-async function withClient<T>(config: McpServerConfig, fn: (c: Client) => Promise<T>): Promise<T> {
+async function withClient<T>(config: McpServerConfig, fn: (c: Client, stderr: () => string) => Promise<T>): Promise<T> {
   let client: Client | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   try {
     return await Promise.race([
       (async () => {
-        client = await connect(config);
-        return fn(client);
+        const connected = await connect(config);
+        client = connected.client;
+        return fn(connected.client, connected.stderr);
       })(),
       new Promise<T>((_, reject) => {
         timer = setTimeout(() => reject(new Error('The tool did not answer within a minute.')), CALL_TIMEOUT_MS);
@@ -101,7 +153,7 @@ export function unwrapResult(structured: unknown): unknown {
 
 export async function callTool(config: McpServerConfig, tool: string, args: Record<string, unknown>): Promise<ToolCall> {
   try {
-    return answerOf(await withClient(config, (c) => c.callTool({ name: tool, arguments: args })));
+    return await withClient(config, async (c, stderr) => explained(answerOf(await c.callTool({ name: tool, arguments: args })), stderr()));
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -173,6 +225,7 @@ export async function callToolEach(
 ): Promise<Array<ToolCall | NotAsked>> {
   const endsAt = opts.deadlineMs !== undefined ? Date.now() + opts.deadlineMs : Infinity;
   let client: Client | null = null;
+  let stderr = () => '';
   const timed = <T>(p: Promise<T>, ms = CALL_TIMEOUT_MS): Promise<T> => {
     let timer: ReturnType<typeof setTimeout> | null = null;
     const why = ms >= CALL_TIMEOUT_MS ? 'The tool did not answer within a minute.' : 'The tool did not answer in time.';
@@ -182,7 +235,9 @@ export async function callToolEach(
   };
   try {
     try {
-      client = await timed(connect(config), Math.max(1, Math.min(CALL_TIMEOUT_MS, endsAt - Date.now())));
+      const connected = await timed(connect(config), Math.max(1, Math.min(CALL_TIMEOUT_MS, endsAt - Date.now())));
+      client = connected.client;
+      stderr = connected.stderr;
     } catch (err) {
       const error = err instanceof Error ? err.message : String(err);
       return argsList.map(() => ({ ok: false as const, error }));
@@ -192,7 +247,7 @@ export async function callToolEach(
       argsList,
       async (args, budgetMs) => {
         try {
-          return answerOf(await timed(c.callTool({ name: tool, arguments: args }), budgetMs));
+          return explained(answerOf(await timed(c.callTool({ name: tool, arguments: args }), budgetMs)), stderr());
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) };
         }
