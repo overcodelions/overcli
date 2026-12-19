@@ -52,6 +52,19 @@ function secs(ms) {
 }
 function clock(ms) { return new Date(ms).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); }
 
+/// On an ephemeral worker's conversation: that it will be removed, and about
+/// when. The purge (src/main/org/ephemeralPurge.ts) takes finished work once
+/// it has been quiet for 2 hours, checking every few minutes, so the time is
+/// "around". While it is still running, the clock has not started.
+var EPHEMERAL_IDLE_MS = 2 * 60 * 60 * 1000;
+function ephemeralNote(t, w, running) {
+  if (!w.ephemeral) return null;
+  var gone = (t.lastAt || t.at) + EPHEMERAL_IDLE_MS;
+  var when_ = running ? '2 hours after it ends' : gone <= Date.now() ? 'shortly' : 'around ' + (dayLabel(gone) === 'Today' ? clock(gone) : dayLabel(gone) + ' ' + clock(gone));
+  return h('p', { class: 'wl-eph', title: 'It holds ' + w.ephemeral.tools.join(', ') + ', which may return customer data. Set on Setup → Data protection.' },
+    h('strong', { text: 'Ephemeral. ' }), 'This conversation will be removed ' + when_ + '. Copy anything you need before then. What ' + w.name + ' did, without the content, stays in the decision log.');
+}
+
 /// A lifecycle, left to right: what's done, what's happening, what's next.
 function segs(steps) {
   return h('ol', { class: 'segs', 'aria-label': 'Progress' }, steps.map(function (s) {
@@ -1723,6 +1736,10 @@ function conversation(w) {
     });
     if (!nodes.length) nodes.push(h('p', { class: 'muted', style: 'padding:24px 16px;text-align:center', text: data.threads.length ? 'Nothing matches.' : 'Nothing yet. Ask ' + w.name + ' something, or press Run now.' }));
     if (data.nextBefore) nodes.push(more);
+    // Ephemeral work is purged 2 hours after it goes quiet (ephemeralPurge.ts),
+    // so a worker that runs hourly shows only its last couple of runs. Said
+    // here, or the list reads as if the rest went missing.
+    if (w.ephemeral) nodes.push(h('p', { class: 'faint', style: 'padding:12px 16px;font-size:12px', text: 'Only recent work shows here. ' + w.name + ' is ephemeral, so its work is removed 2 hours after it ends. What it did, without the content, stays in the decision log.' }));
     list.replaceChildren.apply(list, nodes);
     list.scrollTop = keepScroll;
   };
@@ -1886,7 +1903,8 @@ function conversation(w) {
         h('h2', { class: 'wl-detail-title' }, hk ? keyPill(hk, tp && /^https?:\/\//.test(tp.link) ? tp.link : null) : null, kindTag ? h('span', { class: 'wl-kind', text: kindTag[1] }) : null, heading),
         source,
         ask ? h('p', { class: 'wl-detail-ask', text: '“' + (ask.length > 300 ? ask.slice(0, 299).trim() + '…' : ask) + '”' }) : null,
-        original),
+        original,
+        ephemeralNote(t, w, liveRun)),
       // The live activity sits inside the timeline's running step.
       h('div', { class: 'wl-detail-body' }, detailBody),
       h('div', { class: 'wl-detail-foot' },

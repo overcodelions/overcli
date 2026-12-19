@@ -1079,6 +1079,7 @@ mark.on { background: var(--need); color: var(--need-ink); }
 .watch-item.now > span:last-child > span:first-child { color: var(--go); font-weight: 600; }
 .watch-raw { margin: 0; padding: 6px 8px; background: var(--panel-2); border-radius: 6px; font: 11.5px/1.5 var(--mono, ui-monospace, Menlo, monospace); color: var(--muted); white-space: pre-wrap; word-break: break-all; }
 .wl-detail-ask { margin: 0; font-size: 13.5px; color: var(--muted); }
+.wl-eph { margin: 6px 0 0; padding: 6px 10px; font-size: 12.5px; color: var(--need); background: var(--need-soft); border: 1px solid var(--need); border-radius: 6px; }
 .wl-kind { display: inline-block; vertical-align: 3px; margin-right: 8px; padding: 2px 7px; border-radius: 4px; background: var(--go-soft); color: var(--go); font-size: 11px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; }
 .wl-original > summary { font-size: 12.5px; }
 .wl-original pre { max-height: none; }
