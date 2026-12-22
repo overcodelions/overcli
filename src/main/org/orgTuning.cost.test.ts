@@ -4,8 +4,8 @@ import type { Flow } from '../../shared/flows/schema';
 
 const NOW = 100 * 86_400_000;
 const DAY = 86_400_000;
-const OPUS = 'claude-opus-5-5';
-const SONNET = 'claude-sonnet-5-5';
+const OPUS = 'claude-opus-5-6';
+const SONNET = 'claude-sonnet-5-6';
 
 const worker = (id: string, over: Partial<OrgTuningWorker> = {}): OrgTuningWorker => ({
   id,
@@ -95,7 +95,7 @@ describe('org tuning: what a step does decides its card', () => {
 
   it('steps a planning step down from Frontier to Thinking, not to Fast', () => {
     const s = orgTuning({ ...base, runs: three('plan', 'claude-fable-5-2'), workers: [coder] });
-    expect(s).toEqual([expect.objectContaining({ title: 'Run Mario’s “Plan” step on claude-opus-5-5', action: expect.objectContaining({ model: OPUS }) })]);
+    expect(s).toEqual([expect.objectContaining({ title: 'Run Mario’s “Plan” step on claude-opus-5-6', action: expect.objectContaining({ model: OPUS }) })]);
     expect(s[0].why).toContain('plans or reviews');
   });
 

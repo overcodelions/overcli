@@ -698,8 +698,8 @@ export class RepoService {
 }
 
 /// Planning reads the most and decides the most; the rest is doing.
-const PLAN_MODEL = 'claude-opus-5-5';
-const WORK_MODEL = 'claude-sonnet-5-5';
+const PLAN_MODEL = 'claude-opus-5-6';
+const WORK_MODEL = 'claude-sonnet-5-6';
 const READ_GIT_TOOLS = ['Bash(git diff:*)', 'Bash(git status:*)', 'Bash(git log:*)'];
 /// A workspace's run folder isn't a repo: git reaches each one by name.
 const workspaceGitTools = (names: string[]) => names.flatMap((n) => ['status', 'diff', 'log'].map((c) => `Bash(git -C ${n} ${c}:*)`));

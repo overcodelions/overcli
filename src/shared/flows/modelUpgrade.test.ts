@@ -51,8 +51,8 @@ function flow(over: Partial<Flow> = {}): Flow {
 describe('planFlowModelUpgrade', () => {
   it('finds every stale pin, participants and critics alike', () => {
     expect(planFlowModelUpgrade(flow())).toEqual([
-      { backend: 'claude', from: 'claude-opus-5', to: 'claude-opus-5-5', where: ['Claude Opus 5'] },
-      { backend: 'claude', from: 'claude-sonnet-4-6', to: 'claude-sonnet-5-5', where: ['build critic'] },
+      { backend: 'claude', from: 'claude-opus-5', to: 'claude-opus-5-6', where: ['Claude Opus 5'] },
+      { backend: 'claude', from: 'claude-sonnet-4-6', to: 'claude-sonnet-5-6', where: ['build critic'] },
     ]);
   });
 
@@ -73,7 +73,7 @@ describe('planFlowModelUpgrade', () => {
   it('has nothing to say about a current flow or local models', () => {
     const f = flow({
       participants: [
-        { id: 'primary', name: 'P', backend: 'claude', model: 'claude-opus-5-5' },
+        { id: 'primary', name: 'P', backend: 'claude', model: 'claude-opus-5-6' },
         { id: 'local', name: 'L', backend: 'ollama', model: 'qwen2.5-coder:7b' },
       ],
       steps: [step({ id: 'plan' })],
@@ -115,10 +115,10 @@ describe('applyFlowModelUpgrade', () => {
       ],
     });
     const out = applyFlowModelUpgrade(f, planFlowModelUpgrade(f));
-    expect(out.participants[0].model).toBe('claude-opus-5-5');
+    expect(out.participants[0].model).toBe('claude-opus-5-6');
     expect(out.participants[1]).toBe(f.participants[1]);
-    expect(out.steps[0].model).toEqual({ backend: 'claude', model: 'claude-opus-5-5' });
-    expect(out.steps[1].rebound?.critic.model).toBe('claude-sonnet-5-5');
+    expect(out.steps[0].model).toEqual({ backend: 'claude', model: 'claude-opus-5-6' });
+    expect(out.steps[1].rebound?.critic.model).toBe('claude-sonnet-5-6');
     expect(out.steps[1].rebound?.maxIters).toBe(2);
   });
 
@@ -131,7 +131,7 @@ describe('applyFlowModelUpgrade', () => {
       steps: [step({ id: 'plan' })],
     });
     const out = applyFlowModelUpgrade(f, planFlowModelUpgrade(f));
-    expect(out.participants.map((p) => p.name)).toEqual(['Claude Opus 5.5', 'Grumpy reviewer']);
+    expect(out.participants.map((p) => p.name)).toEqual(['Claude Opus 5.6', 'Grumpy reviewer']);
   });
 
   it('only applies the changes it was handed', () => {
@@ -139,7 +139,7 @@ describe('applyFlowModelUpgrade', () => {
     const [, sonnet] = planFlowModelUpgrade(f);
     const out = applyFlowModelUpgrade(f, [sonnet]);
     expect(out.participants[0].model).toBe('claude-opus-5');
-    expect(out.steps[1].rebound?.critic.model).toBe('claude-sonnet-5-5');
+    expect(out.steps[1].rebound?.critic.model).toBe('claude-sonnet-5-6');
   });
 });
 
@@ -167,7 +167,7 @@ describe('isModelDerivedName', () => {
       participants: [{ id: 'p', name: 'Claude opus 4 7', backend: 'claude', model: 'claude-opus-4-8' }],
       steps: [step({ id: 'plan', participantId: 'p' })],
     });
-    expect(applyFlowModelUpgrade(f, planFlowModelUpgrade(f)).participants[0].name).toBe('Claude Opus 5.5');
+    expect(applyFlowModelUpgrade(f, planFlowModelUpgrade(f)).participants[0].name).toBe('Claude Opus 5.6');
   });
 });
 

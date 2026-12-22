@@ -239,9 +239,9 @@ const BLANK_FLOW: Flow = {
   participants: [
     {
       id: 'primary',
-      name: 'Claude Opus 5.5',
+      name: 'Claude Opus 5.6',
       backend: 'claude',
-      model: 'claude-opus-5-5',
+      model: 'claude-opus-5-6',
       kind: 'primary',
     },
   ],

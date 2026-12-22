@@ -66,8 +66,8 @@ description: Plan, implement, review with retry, then ship after a human check.
 input: user_prompt
 default_prompt: "Fix ACME-123: login fails when the email has a plus sign"
 participants:
-  - { id: lead,    name: Lead,    backend: claude, model: claude-opus-5-5,   kind: primary }
-  - { id: builder, name: Builder, backend: claude, model: claude-sonnet-5-5, kind: worker }
+  - { id: lead,    name: Lead,    backend: claude, model: claude-opus-5-6,   kind: primary }
+  - { id: builder, name: Builder, backend: claude, model: claude-sonnet-5-6, kind: worker }
 steps:
   - id: plan
     participant: lead

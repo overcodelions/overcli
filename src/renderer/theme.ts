@@ -71,7 +71,6 @@ export function backendFromModel(model: string | null | undefined): Backend {
 /// Collapsed model display for tight UI spots.
 export function shortModel(model: string | null | undefined): string {
   if (!model) return '';
-  // claude-opus-4-7 → opus 4.7
-  const m = model.replace(/^claude-/, '').replace(/-/g, ' ');
-  return m;
+  // claude-opus-4-7 → opus 4.7. Only Claude writes its version with dashes.
+  return model.replace(/^claude-(.*?)(\d{1,2})-(\d{1,2})(?!\d)/, '$1$2.$3').replace(/^claude-/, '').replace(/-/g, ' ');
 }

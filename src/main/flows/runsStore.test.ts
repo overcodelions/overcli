@@ -267,3 +267,17 @@ describe('loadAllRuns path canonicalization', () => {
     expect(run.projectPath).toBe('/Users/bob/git/overcli');
   });
 });
+
+describe('models dropped since the run was saved', () => {
+  it('moves the snapshot and overrides on, so a paused run can continue', async () => {
+    const run = makeRun({
+      state: { kind: 'paused', nextStepId: 'plan', reason: 'preStep' },
+      modelOverrides: { primary: 'claude-opus-5' },
+    });
+    fs.mkdirSync(runDir(), { recursive: true });
+    fs.writeFileSync(runPath(run.id), JSON.stringify(run));
+    const [loaded] = loadAllRuns();
+    expect(loaded.flowSnapshot.participants[0].model).toBe('claude-sonnet-5-5');
+    expect(loaded.modelOverrides).toEqual({ primary: 'claude-opus-5-5' });
+  });
+});

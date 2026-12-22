@@ -18,7 +18,7 @@ function makeFlow(overrides: Partial<Flow> = {}): Flow {
         id: 'primary',
         name: 'Claude Sonnet 4.6',
         backend: 'claude',
-        model: 'claude-sonnet-4-6',
+        model: 'claude-sonnet-5-6',
         kind: 'primary',
       },
     ],
@@ -177,7 +177,7 @@ describe('validateFlow', () => {
   it('rejects rebound with maxIters of 0', () => {
     const flow = makeFlow();
     flow.steps[0].rebound = {
-      critic: { backend: 'claude', model: 'claude-opus-4-8' },
+      critic: { backend: 'claude', model: 'claude-opus-5-6' },
       mode: 'review',
       maxIters: 0,
     };
