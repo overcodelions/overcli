@@ -42,7 +42,7 @@ steps:
     inputs: [user_prompt]
     tools: [Read, Grep, Glob]
     rebound:
-      critic: { backend: claude, model: claude-sonnet-5-5 }
+      critic: { backend: claude, model: claude-sonnet-5-6 }
       mode: review
       max_iters: 3
     output: plan.md
@@ -56,7 +56,7 @@ steps:
     output: diff
 
   - id: review
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: reviewer
     inputs: [plan.md, diff]
     tools: [Read, Grep]
@@ -75,7 +75,7 @@ steps:
     output: diff
 
   - id: push
-    model: { backend: claude, model: claude-sonnet-5-5 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: shipper
     inputs: [plan.md, diff, review.md]
     tools: [Bash]
@@ -90,14 +90,14 @@ description: |
 input: user_prompt
 steps:
   - id: read-diff
-    model: { backend: claude, model: claude-sonnet-5-5 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: researcher
     inputs: [user_prompt]
     tools: ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", Read, Grep, Glob]
     output: diff.md
 
   - id: review
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: reviewer
     inputs: [user_prompt, diff.md]
     tools: [Read, Grep, Glob]
@@ -111,7 +111,7 @@ description: |
 input: user_prompt
 steps:
   - id: survey
-    model: { backend: claude, model: claude-sonnet-5-5 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: researcher
     inputs: [user_prompt]
     tools: ["Bash(git diff:*)", "Bash(git log:*)", "Bash(git show:*)", "Bash(git status:*)", Read, Grep, Glob]
@@ -149,7 +149,7 @@ steps:
     output: diff
 
   - id: verify
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: reviewer
     inputs: [plan.md, diff]
     tools: [Read, Grep, Glob]
@@ -183,7 +183,7 @@ steps:
     output: diff
 
   - id: verify
-    model: { backend: claude, model: claude-sonnet-5-5 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: reviewer
     inputs: [design.md, diff]
     tools: [Read, Grep, Glob]
@@ -203,7 +203,7 @@ description: |
 input: user_prompt
 steps:
   - id: research
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: researcher
     inputs: [user_prompt]
     tools: [Read, Grep, Glob, WebFetch]
@@ -233,7 +233,7 @@ description: |
 input: user_prompt
 steps:
   - id: research
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: researcher
     inputs: [user_prompt]
     tools: [Read, Grep, Glob, WebFetch]
@@ -247,14 +247,14 @@ description: |
 input: user_prompt
 steps:
   - id: read
-    model: { backend: claude, model: claude-sonnet-5-5 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: researcher
     inputs: [user_prompt]
     tools: [Read, Grep, Glob]
     output: notes.md
 
   - id: review
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: reviewer
     inputs: [user_prompt, notes.md]
     tools: [Read, Grep, Glob, Write]
@@ -268,14 +268,14 @@ description: |
 input: user_prompt
 steps:
   - id: gather
-    model: { backend: claude, model: claude-sonnet-5-5 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: researcher
     inputs: [user_prompt]
     tools: [Read, Grep, Glob]
     output: sources.md
 
   - id: draft
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: technical-writer
     inputs: [user_prompt, sources.md]
     tools: [Read, Grep, Glob, Write, Edit]
@@ -289,14 +289,14 @@ description: |
 input: user_prompt
 steps:
   - id: inspect
-    model: { backend: claude, model: claude-sonnet-5-5 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: researcher
     inputs: [user_prompt]
     tools: [Read, Grep, Glob]
     output: findings.md
 
   - id: clean
-    model: { backend: claude, model: claude-opus-5-5 }
+    model: { backend: claude, model: claude-opus-5-6 }
     role: editor
     inputs: [user_prompt, findings.md]
     tools: [Read, Grep, Glob, Write, Edit]

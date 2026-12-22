@@ -91,7 +91,7 @@ const fix: Flow = {
   id: 'fix',
   name: 'Fix',
   input: 'user_prompt',
-  participants: [{ id: 'primary', name: 'Claude', backend: 'claude', model: 'claude-sonnet-5-5', kind: 'primary' }],
+  participants: [{ id: 'primary', name: 'Claude', backend: 'claude', model: 'claude-sonnet-5-6', kind: 'primary' }],
   steps: [step('plan'), step('change')],
   source: 'user',
   filePath: '/data/flows/fix.yaml',
@@ -117,10 +117,10 @@ describe('how a worker works, changed by saying so', () => {
   });
 
   it('lets its manager move a step to another model from the editor, and saves it', () => {
-    const two: Flow = { ...fix, participants: [...fix.participants, { id: 'big', name: 'Big', backend: 'claude', model: 'claude-opus-5-5', kind: 'primary' }] };
+    const two: Flow = { ...fix, participants: [...fix.participants, { id: 'big', name: 'Big', backend: 'claude', model: 'claude-opus-5-6', kind: 'primary' }] };
     const h = harness([worker('triage')], [two]);
     const yaml = serializeFlow({ ...two, steps: [step('plan', { participantId: 'big' }), step('change')] });
-    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', yaml, false)).toMatchObject({ ok: true, changes: ['“Plan” runs on Claude Opus 5.5 instead of Claude Sonnet 5.5.'] });
+    expect(h.svc.saveFlowEdit(pat, 'Triage', 'fix', yaml, false)).toMatchObject({ ok: true, changes: ['“Plan” runs on Claude Opus 5.6 instead of Claude Sonnet 5.6.'] });
     expect(h.saved[0].steps[0].participantId).toBe('big');
     expect(h.svc.saveFlowEdit(sam, 'Triage', 'fix', yaml, false).ok).toBe(false);
   });
@@ -241,13 +241,13 @@ describe('clearing a worker setting', () => {
 
 describe('planning model, by hand', () => {
   it('shows its model and its backend\u2019s choices, lets its manager pick one, and refuses one its backend lacks', () => {
-    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-6', heartbeatBackend: 'claude' })], [fix]);
     const before = h.svc.update(pat, 'triage', {});
-    expect(before.ok && before.worker.planning).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-5', choices: expect.arrayContaining([{ backend: 'claude', id: 'claude-opus-5-5', tier: 'thinking', label: 'Claude Opus 5.5' }]) });
+    expect(before.ok && before.worker.planning).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-6', choices: expect.arrayContaining([{ backend: 'claude', id: 'claude-opus-5-6', tier: 'thinking', label: 'Claude Opus 5.6' }]) });
     // A list of workers names the model and leaves the choices to its own page.
-    expect(h.svc.listWorkers(pat).find((w) => w.id === 'triage')?.planning).toEqual({ backend: 'claude', model: 'claude-sonnet-5-5' });
-    const res = h.svc.update(pat, 'triage', { heartbeatModel: 'claude-opus-5-5' });
-    expect(res.ok && res.worker.planning?.model).toBe('claude-opus-5-5');
+    expect(h.svc.listWorkers(pat).find((w) => w.id === 'triage')?.planning).toEqual({ backend: 'claude', model: 'claude-sonnet-5-6' });
+    const res = h.svc.update(pat, 'triage', { heartbeatModel: 'claude-opus-5-6' });
+    expect(res.ok && res.worker.planning?.model).toBe('claude-opus-5-6');
     expect(h.svc.update(pat, 'triage', { heartbeatModel: 'gpt-6.2-sol' })).toMatchObject({ ok: false, error: expect.stringContaining('isn\u2019t a claude model') });
     const hist = h.svc.workerHistory(pat, 'Triage');
     if (!hist.ok) throw new Error(hist.error);
@@ -255,18 +255,18 @@ describe('planning model, by hand', () => {
   });
 
   it('keeps lifting it above the ceiling on its History, and says both in words in the decision log', () => {
-    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-6', heartbeatBackend: 'claude' })], [fix]);
     const said: string[] = [];
     (h.svc as unknown as { deps: Record<string, unknown> }).deps.audit = { append: (e: { what: string }) => said.push(e.what), list: () => [] };
-    expect(h.svc.update(admin, 'triage', { aboveModelCeiling: true, heartbeatModel: 'claude-opus-5-5' }).ok).toBe(true);
+    expect(h.svc.update(admin, 'triage', { aboveModelCeiling: true, heartbeatModel: 'claude-opus-5-6' }).ok).toBe(true);
     const hist = h.svc.workerHistory(admin, 'Triage');
     if (!hist.ok) throw new Error(hist.error);
     expect(hist.versions[0].changed).toEqual(expect.arrayContaining(['its conversation model', 'the model limit']));
-    expect(said.some((x) => x.includes('its conversation model to Claude Opus 5.5') && x.includes('let it use any model'))).toBe(true);
+    expect(said.some((x) => x.includes('its conversation model to Claude Opus 5.6') && x.includes('let it use any model'))).toBe(true);
   });
 
   it('offers only the backends signed in here, and Ergo only where Bedrock is in reach', () => {
-    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-6', heartbeatBackend: 'claude' })], [fix]);
     const deps = (h.svc as unknown as { deps: Record<string, unknown> }).deps;
     const backendsOffered = () => {
       const r = h.svc.update(pat, 'triage', {});
@@ -299,15 +299,15 @@ describe('planning model, by hand', () => {
 
   it('moves it to another backend with a model of that backend, and only then', () => {
     vi.stubEnv('AWS_REGION', 'us-east-1');
-    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const h = harness([worker('triage', { heartbeatModel: 'claude-sonnet-5-6', heartbeatBackend: 'claude' })], [fix]);
     const said: string[] = [];
     (h.svc as unknown as { deps: Record<string, unknown> }).deps.audit = { append: (e: { what: string }) => said.push(e.what), list: () => [] };
     (h.svc as unknown as { deps: Record<string, unknown> }).deps.models = { flows: () => [], save: () => ({ ok: true }), healthy: async () => ['claude', 'codex'], healthyNow: () => ['claude', 'codex'] };
     const before = h.svc.update(pat, 'triage', {});
     expect(before.ok && before.worker.planning?.choices).toEqual(expect.arrayContaining([{ backend: 'codex', id: 'ergo-1.0', tier: 'thinking', label: 'Amazon Ergo 1.0 (Codex, Bedrock)' }]));
     expect(h.svc.update(pat, 'triage', { heartbeatBackend: 'codex' })).toMatchObject({ ok: false, error: expect.stringContaining('Pick a model') });
-    expect(h.svc.update(pat, 'triage', { heartbeatBackend: 'codex', heartbeatModel: 'claude-opus-5-5' })).toMatchObject({ ok: false, error: expect.stringContaining('isn\u2019t a codex model') });
-    expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'claude', heartbeatModel: 'claude-sonnet-5-5' });
+    expect(h.svc.update(pat, 'triage', { heartbeatBackend: 'codex', heartbeatModel: 'claude-opus-5-6' })).toMatchObject({ ok: false, error: expect.stringContaining('isn\u2019t a codex model') });
+    expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'claude', heartbeatModel: 'claude-sonnet-5-6' });
     const res = h.svc.update(pat, 'triage', { heartbeatBackend: 'codex', heartbeatModel: 'ergo-1.0' });
     expect(res.ok && res.worker.planning).toMatchObject({ backend: 'codex', model: 'ergo-1.0' });
     expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'codex', heartbeatModel: 'ergo-1.0' });
@@ -318,14 +318,14 @@ describe('planning model, by hand', () => {
     // Restore puts the backend back with the model.
     const back = h.svc.restoreWorker(pat, 'Triage', hist.versions[1].id);
     expect(back).toMatchObject({ ok: true });
-    expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'claude', heartbeatModel: 'claude-sonnet-5-5' });
+    expect(h.workers.get('triage')).toMatchObject({ heartbeatBackend: 'claude', heartbeatModel: 'claude-sonnet-5-6' });
     vi.unstubAllEnvs();
   });
 });
 
 describe('org tuning, applied', () => {
   it('moves a worker planning on Opus to the fast model, says how to undo it, and Restore puts it back', () => {
-    const h = harness([worker('triage', { heartbeatModel: 'claude-opus-5-5', heartbeatBackend: 'claude' })], [fix]);
+    const h = harness([worker('triage', { heartbeatModel: 'claude-opus-5-6', heartbeatBackend: 'claude' })], [fix]);
     const turns = [1, 2, 3, 4].map((i) => ({ workerId: 'triage', kind: 'planning', costUSD: 1, at: Date.now() - i * 60_000 }));
     (h.svc as unknown as { deps: Record<string, unknown> }).deps.turnCosts = () => turns;
     const t = h.svc.orgTuning(admin);
@@ -333,12 +333,12 @@ describe('org tuning, applied', () => {
     const s = t.suggestions.find((x) => x.action.kind === 'planningModel')!;
     const done = h.svc.applyOrgTuning(admin, s.id);
     expect(done).toMatchObject({ ok: true, undo: expect.stringContaining('Triage\u2019s History') });
-    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-sonnet-5-5');
+    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-sonnet-5-6');
     const hist = h.svc.workerHistory(admin, 'Triage');
     if (!hist.ok) throw new Error(hist.error);
     expect(hist.versions[0].changed).toEqual(['its conversation model']);
     expect(h.svc.restoreWorker(admin, 'Triage', hist.versions[1].id).ok).toBe(true);
-    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-opus-5-5');
+    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-opus-5-6');
   });
 
   const refusedRun = (workerId: string) =>

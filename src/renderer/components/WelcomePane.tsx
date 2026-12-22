@@ -49,6 +49,7 @@ import { pathBasename } from '@shared/workspaceNames';
 import { effortForBackend } from '@shared/effort';
 import { flowStarKey, type Flow } from '@shared/flows/schema';
 import { backendColor, backendName, shortModel } from '../theme';
+import { useMenuPlacement } from './useMenuPlacement';
 import { useSlashCommands } from '../hooks';
 import {
   effortLabel,
@@ -59,6 +60,7 @@ import {
   permissionTone,
   pickDefaultBackend,
   startingPermissionMode,
+  defaultModelFor,
 } from './conversationHeaderHelpers';
 
 const WELCOME_KEY = '__welcome__';
@@ -703,7 +705,7 @@ export function WelcomePane() {
             }}
           />
           <Pill
-            label={model ? shortModel(model) : 'Model'}
+            label={shortModel(model || defaultModelFor(backend, settings)) || 'Model'}
             items={modelOptionsFor(
               backend,
               ollamaPulledModels,
@@ -785,7 +787,7 @@ export function WelcomePane() {
       // tier defeats the purpose. We don't auto-fix the model so users
       // stay in control; just surface the conflict here.
       if (reviewPreset !== 'cheap-paranoid') return null;
-      const effectiveModel = model || settings.backendDefaultModels[backend] || '';
+      const effectiveModel = model || defaultModelFor(backend, settings);
       if (modelTier(backend, effectiveModel) !== 'smart') return null;
       return (
         <div className="mt-2 text-[11px] text-amber-400 text-center">
@@ -2038,6 +2040,8 @@ function Pill({
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const placement = useMenuPlacement(open, ref, menu, items.length);
   useEffect(() => {
     if (!open) return;
     const handler = (e: MouseEvent) => {
@@ -2057,7 +2061,14 @@ function Pill({
         <span className="text-[9px] opacity-70">▾</span>
       </button>
       {open && (
-        <div className="absolute bottom-full mb-1 left-0 min-w-[200px] max-w-[320px] max-h-[60vh] overflow-y-auto bg-surface-elevated border border-card-strong rounded-lg shadow-xl z-50 py-1">
+        <div
+          ref={menu}
+          style={{ maxHeight: placement?.maxHeight }}
+          className={
+            'absolute left-0 min-w-[200px] max-w-[320px] max-h-[60vh] overflow-y-auto bg-surface-elevated border border-card-strong rounded-lg shadow-xl z-50 py-1 ' +
+            (placement?.side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1')
+          }
+        >
           {items.map((it) =>
             it.kind === 'header' ? (
               <div

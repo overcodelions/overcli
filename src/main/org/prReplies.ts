@@ -163,7 +163,7 @@ export function repliesFlowYaml(server: string, known: readonly string[] = seenT
     'input: user_prompt',
     'steps:',
     `  - id: ${REPLIES_STEP}`,
-    '    model: { backend: claude, model: claude-sonnet-5-5 }',
+    '    model: { backend: claude, model: claude-sonnet-5-6 }',
     '    role: custom',
     '    effect: external',
     '    inputs: [user_prompt]',

@@ -30,7 +30,7 @@ overcli run .overcli/flows/acme-fix-bug.yaml \
 | `--input` | the flow's `default_prompt` | The prompt |
 | `--permissions` | `deny` | `deny` · `allow-list` · `auto-approve` — overrides the flow's tools |
 | `--run-in` | `cwd` | or `worktree` |
-| `--model-override` | — | e.g. `ollama=claude:claude-sonnet-5-5` for machines without Ollama |
+| `--model-override` | — | e.g. `ollama=claude:claude-sonnet-5-6` for machines without Ollama |
 | `--trust` | — | For worker files: `probation` · `trusted` · `autonomous` |
 | `--timeout` | — | Seconds |
 

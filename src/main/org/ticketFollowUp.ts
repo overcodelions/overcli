@@ -48,7 +48,7 @@ export function ticketFlowYaml(server: string): string {
     'input: user_prompt',
     'steps:',
     `  - id: ${TICKET_STEP}`,
-    '    model: { backend: claude, model: claude-sonnet-5-5 }',
+    '    model: { backend: claude, model: claude-sonnet-5-6 }',
     '    role: custom',
     '    effect: external',
     '    inputs: [user_prompt]',

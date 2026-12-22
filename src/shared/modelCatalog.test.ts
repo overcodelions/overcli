@@ -28,27 +28,32 @@ describe('PREMIUM_MODELS', () => {
     }
   });
 
-  it('lists claude-opus-5-5 first so it is the default Claude model', () => {
-    expect(PREMIUM_MODELS.claude[0]).toBe('claude-opus-5-5');
+  it('lists claude-opus-5-6 first so it is the default Claude model', () => {
+    expect(PREMIUM_MODELS.claude[0]).toBe('claude-opus-5-6');
   });
 
   it('keeps the previous Opus one entry behind the default', () => {
     // Nothing falls back on its own — the id goes straight to
-    // `claude --model` — so a CLI that predates 5.5 needs Opus 5 visible
+    // `claude --model` — so a CLI that predates 5.6 needs Opus 5.5 visible
     // right next to it in every picker.
-    expect(PREMIUM_MODELS.claude[1]).toBe('claude-opus-5');
+    expect(PREMIUM_MODELS.claude[1]).toBe('claude-opus-5-5');
   });
 
-  it('makes Sonnet 5.5 the fast Claude default with Sonnet 5 right behind it', () => {
+  it('makes Sonnet 5.6 the fast Claude default with Sonnet 5.5 right behind it', () => {
     const list = PREMIUM_MODELS.claude;
-    expect(list.indexOf('claude-sonnet-5')).toBe(list.indexOf('claude-sonnet-5-5') + 1);
-    expect(latestAtTier('claude', 'fast')).toBe('claude-sonnet-5-5');
-    expect(newestInFamily('claude', 'claude-sonnet-5')).toBe('claude-sonnet-5-5');
-    expect(friendlyModelLabel('claude', 'claude-sonnet-5-5')).toBe('Claude Sonnet 5.5');
+    expect(list.indexOf('claude-sonnet-5-5')).toBe(list.indexOf('claude-sonnet-5-6') + 1);
+    expect(latestAtTier('claude', 'fast')).toBe('claude-sonnet-5-6');
+    expect(newestInFamily('claude', 'claude-sonnet-5')).toBe('claude-sonnet-5-6');
+    expect(friendlyModelLabel('claude', 'claude-sonnet-5-6')).toBe('Claude Sonnet 5.6');
   });
 
-  it('has retired claude-opus-4-7', () => {
-    expect(PREMIUM_MODELS.claude).not.toContain('claude-opus-4-7');
+  it('keeps only the current and previous version of each Claude line', () => {
+    expect(PREMIUM_MODELS.claude).toEqual([
+      'claude-opus-5-6', 'claude-opus-5-5',
+      'claude-fable-5-2', 'claude-fable-5-1',
+      'claude-sonnet-5-6', 'claude-sonnet-5-5',
+      'claude-haiku-5-5', 'claude-haiku-4-5',
+    ]);
   });
 });
 
@@ -56,12 +61,12 @@ describe('PREMIUM_MODELS', () => {
 
 describe('liftMissingModel', () => {
   it('passes through a supported id untouched', () => {
-    expect(liftMissingModel('claude', 'claude-opus-5')).toBe('claude-opus-5');
-    expect(liftMissingModel('claude', 'claude-sonnet-4-6')).toBe('claude-sonnet-4-6');
+    expect(liftMissingModel('claude', 'claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(liftMissingModel('claude', 'claude-sonnet-5-5')).toBe('claude-sonnet-5-5');
   });
 
-  it('lifts a retired opus 4.7 to the next-highest opus (4.8, not 5)', () => {
-    expect(liftMissingModel('claude', 'claude-opus-4-7')).toBe('claude-opus-4-8');
+  it('lifts a retired opus to the next-highest opus (5.5, not 5.6)', () => {
+    expect(liftMissingModel('claude', 'claude-opus-5')).toBe('claude-opus-5-5');
   });
 
   it('lifts a superseded fable 5 to fable 5.1', () => {
@@ -69,22 +74,22 @@ describe('liftMissingModel', () => {
   });
 
   it('lifts a dotted retired id too (relies on version parsing, not exact spelling)', () => {
-    expect(liftMissingModel('claude', 'claude-opus-4.7')).toBe('claude-opus-4-8');
+    expect(liftMissingModel('claude', 'claude-opus-4.8')).toBe('claude-opus-5-5');
   });
 
   it('lifts a below-catalog opus to the lowest available opus', () => {
-    // Opus 4.6 is retired and below everything we ship; next-highest is 4.8.
-    expect(liftMissingModel('claude', 'claude-opus-4-6')).toBe('claude-opus-4-8');
+    // Opus 4.6 is retired and below everything we ship; next-highest is 5.5.
+    expect(liftMissingModel('claude', 'claude-opus-4-6')).toBe('claude-opus-5-5');
   });
 
   it('falls back to the highest in-family version when nothing is newer', () => {
     // A hypothetical opus 6: nothing higher ships, so settle for the top.
-    expect(liftMissingModel('claude', 'claude-opus-6')).toBe('claude-opus-5-5');
+    expect(liftMissingModel('claude', 'claude-opus-6')).toBe('claude-opus-5-6');
   });
 
   it('stays within the model family (sonnet lifts to sonnet, not opus)', () => {
-    // Sonnet 4.5 is not in the catalog; lifts to Sonnet 4.6, never a sibling family.
-    expect(liftMissingModel('claude', 'claude-sonnet-4-5')).toBe('claude-sonnet-4-6');
+    // Sonnet 4.6 is not in the catalog; lifts to Sonnet 5.5, never a sibling family.
+    expect(liftMissingModel('claude', 'claude-sonnet-4-6')).toBe('claude-sonnet-5-5');
   });
 
   it('leaves an unknown-family id unchanged so validation can still reject it', () => {
@@ -276,7 +281,7 @@ describe('modelSpeed', () => {
     ['claude-fable-5-2', 'frontier'],
     ['claude-fable-5-1', 'frontier'],
     ['claude-fable-5', 'frontier'],
-    ['claude-opus-5-5', 'thinking'],
+    ['claude-opus-5-6', 'thinking'],
     ['claude-opus-5', 'thinking'],
     ['claude-opus-4-8', 'thinking'],
     ['claude-sonnet-5', 'fast'],
@@ -324,8 +329,8 @@ describe('canonicalizePremiumModel', () => {
     // The AI drafter bug: it emits the Copilot-style dotted form on the
     // claude backend; without this it fails the exact-match validator.
     expect(canonicalizePremiumModel('claude', 'claude-haiku-4.5')).toBe('claude-haiku-4-5');
-    expect(canonicalizePremiumModel('claude', 'claude-sonnet-4.6')).toBe('claude-sonnet-4-6');
-    expect(canonicalizePremiumModel('claude', 'claude-opus-4.8')).toBe('claude-opus-4-8');
+    expect(canonicalizePremiumModel('claude', 'claude-sonnet-5.6')).toBe('claude-sonnet-5-6');
+    expect(canonicalizePremiumModel('claude', 'claude-opus-5.6')).toBe('claude-opus-5-6');
   });
 
   it('snaps a dashed claude id to the dotted copilot spelling', () => {
@@ -358,8 +363,8 @@ describe('modelTierLabel', () => {
 
 describe('latestAtTier', () => {
   it('resolves each backend to its current model per tier', () => {
-    expect(latestAtTier('claude', 'thinking')).toBe('claude-opus-5-5');
-    expect(latestAtTier('claude', 'fast')).toBe('claude-sonnet-5-5');
+    expect(latestAtTier('claude', 'thinking')).toBe('claude-opus-5-6');
+    expect(latestAtTier('claude', 'fast')).toBe('claude-sonnet-5-6');
     expect(latestAtTier('claude', 'frontier')).toBe('claude-fable-5-2');
     expect(latestAtTier('codex', 'thinking')).toBe('gpt-6.2-sol');
     expect(latestAtTier('codex', 'fast')).toBe('gpt-6-luna');
@@ -390,15 +395,15 @@ describe('latestAtTier', () => {
     // Both Flash-Lite ids sit at the fast tier; the default tracks the
     // higher version rather than trusting where it lands in the list.
     expect(latestAtTier('gemini', 'fast')).toBe('gemini-3.5-flash-lite');
-    expect(latestAtTier('claude', 'fast')).toBe('claude-sonnet-5-5');
+    expect(latestAtTier('claude', 'fast')).toBe('claude-sonnet-5-6');
   });
 });
 
 describe('tierDefault', () => {
   it('falls back to auto when no override is set', () => {
-    expect(tierDefault('claude', 'thinking')).toBe('claude-opus-5-5');
-    expect(tierDefault('claude', 'thinking', {})).toBe('claude-opus-5-5');
-    expect(tierDefault('claude', 'thinking', { claude: {} })).toBe('claude-opus-5-5');
+    expect(tierDefault('claude', 'thinking')).toBe('claude-opus-5-6');
+    expect(tierDefault('claude', 'thinking', {})).toBe('claude-opus-5-6');
+    expect(tierDefault('claude', 'thinking', { claude: {} })).toBe('claude-opus-5-6');
   });
 
   it("honours the user's pin", () => {
@@ -406,14 +411,14 @@ describe('tierDefault', () => {
   });
 
   it('accepts a pin from a different tier — an expensive choice is still a choice', () => {
-    expect(tierDefault('claude', 'fast', { claude: { fast: 'claude-opus-5' } })).toBe(
-      'claude-opus-5',
+    expect(tierDefault('claude', 'fast', { claude: { fast: 'claude-opus-5-5' } })).toBe(
+      'claude-opus-5-5',
     );
   });
 
   it('canonicalizes a dotted pin', () => {
-    expect(tierDefault('claude', 'fast', { claude: { fast: 'claude-sonnet-5' } })).toBe(
-      'claude-sonnet-5',
+    expect(tierDefault('claude', 'fast', { claude: { fast: 'claude-sonnet-5.5' } })).toBe(
+      'claude-sonnet-5-5',
     );
     expect(tierDefault('copilot', 'fast', { copilot: { fast: 'claude-haiku-4-5' } })).toBe(
       'claude-haiku-4.5',
@@ -422,9 +427,9 @@ describe('tierDefault', () => {
 
   it('ignores a pin we no longer ship rather than poisoning every flow', () => {
     expect(tierDefault('claude', 'thinking', { claude: { thinking: 'claude-opus-4-1' } })).toBe(
-      'claude-opus-5-5',
+      'claude-opus-5-6',
     );
-    expect(tierDefault('claude', 'fast', { claude: { fast: '  ' } })).toBe('claude-sonnet-5-5');
+    expect(tierDefault('claude', 'fast', { claude: { fast: '  ' } })).toBe('claude-sonnet-5-6');
   });
 });
 
@@ -433,23 +438,22 @@ describe('snapToTierDefault', () => {
     // The exact pair that shipped in a drafted flow: both ids validate, both
     // are a generation behind.
     expect(snapToTierDefault('codex', 'gpt-5.4-mini')).toBe('gpt-6-luna');
-    expect(snapToTierDefault('claude', 'claude-opus-4-8')).toBe('claude-opus-5-5');
-    expect(snapToTierDefault('claude', 'claude-opus-5')).toBe('claude-opus-5-5');
+    expect(snapToTierDefault('claude', 'claude-opus-5-5')).toBe('claude-opus-5-6');
   });
 
   it('leaves a current id alone', () => {
-    expect(snapToTierDefault('claude', 'claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(snapToTierDefault('claude', 'claude-opus-5-6')).toBe('claude-opus-5-6');
     expect(snapToTierDefault('claude', 'claude-fable-5-2')).toBe('claude-fable-5-2');
   });
 
   it('respects the tier the drafter chose rather than upgrading everything', () => {
     // A fast step stays fast — snapping fixes the id, not the intent.
-    expect(snapToTierDefault('claude', 'claude-haiku-4-5')).toBe('claude-sonnet-5-5');
+    expect(snapToTierDefault('claude', 'claude-haiku-4-5')).toBe('claude-sonnet-5-6');
     expect(modelSpeed(snapToTierDefault('claude', 'claude-haiku-4-5'))).toBe('fast');
   });
 
   it('routes through the pin when one is set', () => {
-    expect(snapToTierDefault('claude', 'claude-sonnet-4-6', { claude: { fast: 'claude-haiku-4-5' } })).toBe(
+    expect(snapToTierDefault('claude', 'claude-sonnet-5-5', { claude: { fast: 'claude-haiku-4-5' } })).toBe(
       'claude-haiku-4-5',
     );
   });
@@ -463,10 +467,11 @@ describe('snapToTierDefault', () => {
 });
 
 describe('newestInFamily', () => {
-  it('moves a pin up its own line', () => {
-    expect(newestInFamily('claude', 'claude-opus-5')).toBe('claude-opus-5-5');
-    expect(newestInFamily('claude', 'claude-opus-4-8')).toBe('claude-opus-5-5');
-    expect(newestInFamily('claude', 'claude-sonnet-4-6')).toBe('claude-sonnet-5-5');
+  it('moves a pin up its own line, dropped models included', () => {
+    expect(newestInFamily('claude', 'claude-opus-5-5')).toBe('claude-opus-5-6');
+    expect(newestInFamily('claude', 'claude-opus-5')).toBe('claude-opus-5-6');
+    expect(newestInFamily('claude', 'claude-opus-4-8')).toBe('claude-opus-5-6');
+    expect(newestInFamily('claude', 'claude-sonnet-4-6')).toBe('claude-sonnet-5-6');
     expect(newestInFamily('gemini', 'gemini-3.6-flash')).toBe('gemini-3.7-flash');
     expect(newestInFamily('gemini', 'gemini-3.1-flash-lite')).toBe('gemini-3.5-flash-lite');
   });
@@ -483,7 +488,7 @@ describe('newestInFamily', () => {
   });
 
   it('leaves current and unknown ids alone', () => {
-    expect(newestInFamily('claude', 'claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(newestInFamily('claude', 'claude-opus-5-6')).toBe('claude-opus-5-6');
     expect(newestInFamily('claude', 'claude-fable-5-2')).toBe('claude-fable-5-2');
     expect(newestInFamily('claude', 'claude-opus-4-1')).toBe('claude-opus-4-1');
   });

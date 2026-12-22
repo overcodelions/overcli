@@ -84,15 +84,15 @@ function harness(roster: Worker[], flows: Flow[], healthy: Backend[] = ['claude'
 
 const fix = flow('fix', [
   { backend: 'claude', model: 'claude-opus-5', name: 'Claude Opus 5' },
-  { backend: 'claude', model: 'claude-opus-5-5', name: 'Reviewer' },
+  { backend: 'claude', model: 'claude-opus-5-6', name: 'Reviewer' },
 ]);
 
 describe('newer models for a worker', () => {
   it('offers planning and each flow its next model in the same line', async () => {
     const res = await harness([worker('triage')], [fix]).svc.modelUpgrades(pat, 'Triage');
     if (!res.ok) throw new Error(res.error);
-    expect(res.planning).toMatchObject({ change: expect.stringMatching(/Sonnet 5 → .*5\.5/) });
-    expect(res.flows).toMatchObject([{ id: 'fix', changes: [{ from: 'claude-opus-5', to: 'claude-opus-5-5', where: ['Claude Opus 5'] }], sharedWith: [], runsHere: [] }]);
+    expect(res.planning).toMatchObject({ change: expect.stringMatching(/Sonnet 5 → .*5\.6/) });
+    expect(res.flows).toMatchObject([{ id: 'fix', changes: [{ from: 'claude-opus-5', to: 'claude-opus-5-6', where: ['Claude Opus 5'] }], sharedWith: [], runsHere: [] }]);
   });
 
   it('says what runs on another backend here', async () => {
@@ -109,11 +109,11 @@ describe('newer models for a worker', () => {
     expect(res).toMatchObject({ ok: true, errors: [] });
     expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-sonnet-5');
     expect(h.saved[0].participants.map((p) => [p.name, p.model])).toEqual([
-      ['Claude Opus 5.5', 'claude-opus-5-5'],
-      ['Reviewer', 'claude-opus-5-5'],
+      ['Claude Opus 5.6', 'claude-opus-5-6'],
+      ['Reviewer', 'claude-opus-5-6'],
     ]);
     await h.svc.upgradeModels(pat, 'Triage', { planning: true });
-    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-sonnet-5-5');
+    expect(h.workers.get('triage')!.heartbeatModel).toBe('claude-sonnet-5-6');
   });
 
   it('won’t move a flow for another manager’s worker', async () => {

@@ -23,7 +23,7 @@ function minimalFlow(overrides: Partial<Flow> = {}): Flow {
         id: 'primary',
         name: 'Claude Sonnet 4.6',
         backend: 'claude',
-        model: 'claude-sonnet-4-6',
+        model: 'claude-sonnet-5-6',
         kind: 'primary',
       },
     ],
@@ -56,10 +56,10 @@ describe('parseFlowYaml', () => {
     const flow = parseInline(`
 name: Missing ids
 steps:
-  - model: { backend: claude, model: claude-sonnet-4-6 }
+  - model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     output: one.md
-  - model: { backend: claude, model: claude-sonnet-4-6 }
+  - model: { backend: claude, model: claude-sonnet-5-6 }
     role: reviewer
     output: two.md
 `);
@@ -71,16 +71,16 @@ steps:
 name: Prompts
 steps:
   - id: with_prompt
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: custom
     system_prompt: Custom instructions
     output: custom.md
   - id: missing_prompt
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     output: missing.md
   - id: empty_prompt
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: custom
     system_prompt: "   "
     output: empty.md
@@ -95,7 +95,7 @@ steps:
 name: Permission
 steps:
   - id: step
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     permission_mode: bypassPermissions
     output: plan.md
@@ -108,7 +108,7 @@ steps:
 name: Boundaries
 steps:
   - id: send
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: custom
     system_prompt: Send the message
     effect: external
@@ -124,12 +124,12 @@ steps:
 name: Turbo
 steps:
   - id: mechanical
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     turbo: true
     output: a.md
   - id: judged
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: reviewer
     output: b.md
 `);
@@ -150,17 +150,17 @@ steps:
 name: Hands off
 steps:
   - id: listed
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     hands_off: [Triage, " Mender "]
     output: a.md
   - id: single
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     hands_off: Triage
     output: b.md
   - id: none
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     hands_off: []
     output: c.md
@@ -179,12 +179,12 @@ steps:
 name: Pause
 steps:
   - id: paused
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     pause_before: true
     output: paused.md
   - id: unpaused
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: reviewer
     output: unpaused.md
 `);
@@ -197,7 +197,7 @@ steps:
 name: Rebound
 steps:
   - id: review
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     rebound:
       critic: { backend: claude, model: claude-opus-4-7 }
@@ -206,7 +206,7 @@ steps:
       persona: rebound-reviewer
     output: plan.md
   - id: no_persona
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: reviewer
     rebound:
       critic: { backend: claude, model: claude-opus-4-7 }
@@ -221,7 +221,7 @@ steps:
 name: Rebound
 steps:
   - id: step
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     rebound:
       critic: { backend: claude }
@@ -235,7 +235,7 @@ steps:
 name: Abort
 steps:
   - id: step
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     on_fail: { action: abort }
     output: plan.md
@@ -248,7 +248,7 @@ steps:
 name: Pause
 steps:
   - id: step
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     on_fail: { action: pause }
     output: plan.md
@@ -261,7 +261,7 @@ steps:
 name: Unknown
 steps:
   - id: step
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     on_fail: { action: retry_forever }
     output: plan.md
@@ -277,7 +277,7 @@ input: user_prompt
 tags: ${tags}
 steps:
   - id: step_1
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     inputs: [user_prompt]
     tools: []
@@ -300,7 +300,7 @@ name: Untagged
 input: user_prompt
 steps:
   - id: step_1
-    model: { backend: claude, model: claude-sonnet-4-6 }
+    model: { backend: claude, model: claude-sonnet-5-6 }
     role: planner
     inputs: [user_prompt]
     tools: []

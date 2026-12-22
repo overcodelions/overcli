@@ -9,29 +9,30 @@ import type { Backend } from './types';
 /// surface in every picker that imports `PREMIUM_MODELS`. The first
 /// entry per backend is the auto-pick default — the "(pick a model)"
 /// fallback and the template resolver's per-tier substitution both take
-/// the first matching id. We keep `claude-opus-5-5` first so it's the
-/// default Claude model (the newest Opus-tier thinking model). Opus 5
-/// stays directly behind it: nothing here falls back on its own — the id
-/// goes straight to `claude --model` — so a machine whose CLI predates
-/// 5.5 needs the previous Opus one click away in every picker.
+/// the first matching id. We keep `claude-opus-5-6` first so it's the
+/// default Claude model (the newest Opus-tier thinking model). Opus 5.5
+/// stays directly behind it: nothing here falls back on its own —
+/// the id goes straight to `claude --model` — so a machine whose CLI
+/// predates 5.6 needs the previous Opus one click away in every picker.
 /// `claude-fable-5-2` is the most premium/advanced model (roughly 2x the
 /// cost of Opus), listed after the Opus entries for anyone who
-/// explicitly wants it; Fable 5.1 trails it for the same reason Opus 5
-/// trails Opus 5.5. Order also picks the per-tier default: the
+/// explicitly wants it; Fable 5.1 trails it for the same reason Opus 5.5
+/// trails Opus 5.6. Order also picks the per-tier default: the
 /// template resolver substitutes the *first* id at a given speed tier, so
-/// `claude-sonnet-5-5` leads the Sonnets to make Sonnet 5.5 the default
-/// 'fast' Claude model; Sonnet 5 stays right behind it for the same reason
-/// Opus 5 trails Opus 5.5 — a CLI that predates 5.5 needs it one click away.
+/// `claude-sonnet-5-6` leads the Sonnets to make Sonnet 5.6 the default
+/// 'fast' Claude model; Sonnet 5.5 stays right behind it for the same
+/// reason Opus 5.5 trails Opus 5.6. Each Claude line keeps its current and
+/// previous version only.
 ///
 /// When an older model is retired here, flows that still reference it are
 /// auto-lifted to the next-highest version in the same family on load —
 /// see `liftMissingModel`.
 export const PREMIUM_MODELS: Record<Exclude<Backend, 'ollama'>, string[]> = {
-  claude: ['claude-opus-5-5', 'claude-opus-5', 'claude-opus-4-8', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-sonnet-5-5', 'claude-sonnet-5', 'claude-sonnet-4-6', 'claude-haiku-5-5', 'claude-haiku-4-5'],
+  claude: ['claude-opus-5-6', 'claude-opus-5-5', 'claude-fable-5-2', 'claude-fable-5-1', 'claude-sonnet-5-6', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-haiku-4-5'],
   // `gpt-6.2-sol` (Nov 17 2026) is the auto-pick default: the everyday
   // Sol line at the same $2/$10 price as 6.1. `gpt-6.1-sol` and
-  // `gpt-5.6-sol` stay right behind it for the same reason Opus 5 trails
-  // Opus 5.5 — a CLI or account that predates 6.2 needs them one click
+  // `gpt-5.6-sol` stay right behind it for the same reason Opus 5.5 trails
+  // Opus 5.6 — a CLI or account that predates 6.2 needs them one click
   // away. `gpt-6.3-astra` (Dec 2026) is OpenAI's frontier model, priced
   // well above the Sol line, so like `claude-fable-5-2` the frontier tier
   // is opt-in; `gpt-6.2-astra` and `gpt-6-astra` trail it as the
@@ -119,14 +120,14 @@ function compareModelVersion(a: number[], b: number[]): number {
 }
 
 /// Auto-lift a model id that's no longer in the catalog (e.g. a retired
-/// `claude-opus-4-7`) to the *next-highest* version in the same model
+/// `claude-opus-4-8`) to the *next-highest* version in the same model
 /// family that we still ship. This keeps existing flows runnable after we
-/// drop an old model: a flow pinned to Opus 4.7 lifts to Opus 4.8 rather
+/// drop an old model: a flow pinned to Opus 4.8 lifts to Opus 5.5 rather
 /// than failing validation with "not supported".
 ///
 ///   - Already-supported ids pass through untouched.
 ///   - A missing id whose family we recognise lifts to the smallest
-///     catalog version strictly greater than it (so 4.7 → 4.8, not → 5),
+///     catalog version strictly greater than it (so 4.8 → 5.5, not → 5.6),
 ///     falling back to the family's highest version when nothing newer
 ///     exists (a downgrade beats an unrunnable flow).
 ///   - An id from an unknown family (e.g. a long-retired dated snapshot)
@@ -159,18 +160,19 @@ export function liftMissingModel(backend: Exclude<Backend, 'ollama'>, model: str
 
 /// The newest catalog model in the same family AND the same speed tier as
 /// `model` — the id an "upgrade my flows" pass should offer. Returns `model`
-/// itself when nothing newer ships, or when the id isn't in the catalog
-/// (`liftMissingModel` owns retired ids; this is only for ones still listed).
+/// itself when nothing newer ships. A retired id still moves as long as
+/// `MODEL_SPEED` knows its tier: a worker's planning model is stored bare and
+/// never lifted on load, so it has to be offered the upgrade here.
 ///
 /// Deliberately narrower than `snapToTierDefault`: the drafter may swap Haiku
 /// for Sonnet because *it* picked the tier, but a model the user chose by hand
-/// only ever moves within its own line — Opus 5 → Opus 5.5, Sonnet 4.6 →
-/// Sonnet 5 — so an upgrade never changes what kind of model a step runs, and
+/// only ever moves within its own line — Opus 5.5 → Opus 5.6, Sonnet 5.5 →
+/// Sonnet 5.6 — so an upgrade never changes what kind of model a step runs, and
 /// staying inside the tier keeps a frontier release from ambushing a
 /// thinking-tier pin.
 export function newestInFamily(backend: Exclude<Backend, 'ollama'>, model: string): string {
   const list = PREMIUM_MODELS[backend];
-  if (!list || !list.includes(model)) return model;
+  if (!list) return model;
   const target = parseModelVersion(model);
   if (!target) return model;
   const tier = modelSpeed(model);
@@ -208,9 +210,11 @@ const MODEL_SPEED: Record<string, ModelSpeed> = {
   // to it renders its tier marker correctly until `liftMissingModel` moves
   // it forward.
   'claude-fable-5': 'frontier',
+  'claude-opus-5-6': 'thinking',
   'claude-opus-5-5': 'thinking',
   'claude-opus-5': 'thinking',
   'claude-opus-4-8': 'thinking',
+  'claude-sonnet-5-6': 'fast',
   'claude-sonnet-5-5': 'fast',
   'claude-sonnet-5': 'fast',
   'claude-sonnet-4-6': 'fast',

@@ -729,14 +729,14 @@ describe('drafted models snap to their tier default', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.flow.steps[0].model).toEqual({ backend: 'claude', model: 'claude-opus-5-5' });
+    expect(result.flow.steps[0].model).toEqual({ backend: 'claude', model: 'claude-opus-5-6' });
     expect(result.flow.steps[0].rebound?.critic).toEqual({
       backend: 'claude',
-      model: 'claude-sonnet-5-5',
+      model: 'claude-sonnet-5-6',
     });
     // The implementer was on the fast tier and stays there — snapping fixes
     // which model a tier names, not the drafter's cost judgement.
-    expect(result.flow.steps[1].model).toEqual({ backend: 'claude', model: 'claude-sonnet-5-5' });
+    expect(result.flow.steps[1].model).toEqual({ backend: 'claude', model: 'claude-sonnet-5-6' });
   });
 
   it('snaps participants too, so the editor and the run agree', async () => {
@@ -788,7 +788,7 @@ describe('drafted models snap to their tier default', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.flow.steps[0].model).toEqual({ backend: 'claude', model: 'claude-opus-4-8' });
+    expect(result.flow.steps[0].model).toEqual({ backend: 'claude', model: 'claude-opus-5-5' });
   });
 });
 
@@ -871,7 +871,7 @@ describe('models from the wrong family are retargeted, not rejected', () => {
 
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.flow.steps[0].model).toEqual({ backend: 'claude', model: 'claude-sonnet-5-5' });
+    expect(result.flow.steps[0].model).toEqual({ backend: 'claude', model: 'claude-sonnet-5-6' });
     expect(result.flow.steps[1].model).toEqual({ backend: 'codex', model: 'gpt-6.2-sol' });
   });
 
@@ -881,7 +881,7 @@ describe('models from the wrong family are retargeted, not rejected', () => {
     await draftFlowFromPrompt({ description: 'Make a flow' }, claudeDeps());
 
     const sys = mockQuery.mock.calls[0][0].options.systemPrompt as string;
-    expect(sys).toContain('claude-opus-5, claude-opus-4-8, claude-fable-5-2, claude-fable-5-1');
+    expect(sys).toContain('claude-opus-5-6, claude-opus-5-5, claude-fable-5-2, claude-fable-5-1');
     expect(sys).toContain('`gpt-*` ids run ONLY on backend `codex`');
     expect(sys).toContain('there is no "gpt-5"');
   });
