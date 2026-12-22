@@ -1567,8 +1567,8 @@ describe('OrchestratorImpl worker batches', () => {
 
   it('runs the planning turn on the heartbeat model override', async () => {
     const h = makeHarness({ producerReply: REPLY });
-    await parkAsWorker(h, { model: 'claude-sonnet-5' });
-    expect(h.oneShotCalls[0].model).toBe('claude-sonnet-5');
+    await parkAsWorker(h, { model: 'claude-sonnet-5-5' });
+    expect(h.oneShotCalls[0].model).toBe('claude-sonnet-5-5');
   });
 
   it('translates a heartbeat model the chosen backend cannot run', async () => {
@@ -1579,14 +1579,14 @@ describe('OrchestratorImpl worker batches', () => {
     const h = makeHarness({ producerReply: REPLY });
     await parkAsWorker(h, { model: 'gpt-5.6-luna' });
     expect(h.oneShotCalls[0].backend).toBe('claude');
-    expect(h.oneShotCalls[0].model).toBe('claude-sonnet-5-5');
+    expect(h.oneShotCalls[0].model).toBe('claude-sonnet-5-6');
   });
 
   it('keeps an unrecognised heartbeat model on a cheap tier', () => {
     // Never silently promote shift planning onto the flagship.
     const h = makeHarness({ producerReply: REPLY });
     return parkAsWorker(h, { model: 'tiny-heartbeat' }).then(() => {
-      expect(h.oneShotCalls[0].model).toBe('claude-sonnet-5-5');
+      expect(h.oneShotCalls[0].model).toBe('claude-sonnet-5-6');
     });
   });
 

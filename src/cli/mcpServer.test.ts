@@ -37,8 +37,8 @@ process.stdin.on('data', (d) => {
     // The runtime wants the declared output block; for a diff-kind output it
     // then swaps the body for the real \`git diff\` of the working tree.
     const text = 'Wrote hello.txt.\\n<output name="diff">hello.txt</output>';
-    out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-4-6', cwd: process.cwd(), tools: [] });
-    out({ type: 'assistant', session_id: sid, message: { id: 'msg_1', role: 'assistant', model: 'claude-sonnet-4-6',
+    out({ type: 'system', subtype: 'init', session_id: sid, model: 'claude-sonnet-5-6', cwd: process.cwd(), tools: [] });
+    out({ type: 'assistant', session_id: sid, message: { id: 'msg_1', role: 'assistant', model: 'claude-sonnet-5-6',
       content: [{ type: 'text', text }], usage: { input_tokens: 1, output_tokens: 1 } } });
     out({ type: 'result', subtype: 'success', is_error: false, session_id: sid, result: text,
       total_cost_usd: 0, num_turns: 1, duration_ms: 1, usage: { input_tokens: 1, output_tokens: 1 } });
@@ -53,7 +53,7 @@ function fixtureFlow(): Flow {
     name: 'MCP fixture',
     description: 'One step that writes hello.txt.',
     input: 'user_prompt',
-    participants: [{ id: 'primary', name: 'Primary', backend: 'claude', model: 'claude-sonnet-4-6' }],
+    participants: [{ id: 'primary', name: 'Primary', backend: 'claude', model: 'claude-sonnet-5-6' }],
     steps: [{ id: 'build', participantId: 'primary', role: 'implementer', inputs: ['user_prompt'], tools: [], output: 'diff' }],
     source: 'user',
     filePath: '',

@@ -16,6 +16,8 @@ import { log } from '../diagnostics';
 import { appendRunSummary } from './runSummaryLog';
 import { appendWorkLog } from '../work/workLog';
 import { isSafeIdSegment } from '../../shared/flows/safeId';
+import { liftFlowModels } from '../../shared/flows/yaml';
+import { liftMissingModel } from '../../shared/modelCatalog';
 import { canonicalizeUnderRoot } from '../../shared/pathScope';
 
 import type { FlowRun } from '../../shared/flows/schema';
@@ -107,6 +109,17 @@ function canonicalizeRunPaths(run: FlowRun): boolean {
     run.dismissedWorkspaceMemberPaths = run.dismissedWorkspaceMemberPaths.map(fix);
   }
   return changed;
+}
+
+/// A run carries its own copy of the flow, so a model we've since dropped is
+/// still named there and the runner would refuse the next turn: a paused run
+/// could never be continued. Move it on the way loading the flow file does.
+function liftRunModels(run: FlowRun): void {
+  liftFlowModels(run.flowSnapshot);
+  for (const [id, model] of Object.entries(run.modelOverrides ?? {})) {
+    const backend = run.flowSnapshot.participants?.find((p) => p.id === id)?.backend;
+    if (backend && backend !== 'ollama') run.modelOverrides![id] = liftMissingModel(backend, model);
+  }
 }
 
 // Per-run async write chain. Checkpoints fire on every state transition —
@@ -224,6 +237,7 @@ export function loadAllRuns(): FlowRun[] {
       const body = fs.readFileSync(file, 'utf-8');
       const parsed = JSON.parse(body) as FlowRun;
       if (!parsed?.id || !parsed?.flowSnapshot) continue; // skip corrupt entries
+      liftRunModels(parsed);
       // One `saveRun` at the end covers both repairs below, so a run that
       // needs each doesn't queue two writes of the same state.
       let repaired = canonicalizeRunPaths(parsed);

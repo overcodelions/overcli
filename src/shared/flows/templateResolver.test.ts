@@ -22,9 +22,9 @@ describe('resolveTemplateForUser — build-feature template', () => {
   // The sonnet models are classified 'fast' (so their tokens group under
   // the run token bar's "fast" tier). That makes both the build step (fast
   // worker) and the verify step (sonnet placeholder, also 'fast') resolve
-  // to the first fast claude model — claude-sonnet-5-5, which precedes
+  // to the first fast claude model — claude-sonnet-5-6, which precedes
   // sonnet-4.6 and haiku among the 'fast' models.
-  it('only-claude user: design→fable (frontier), build+verify→sonnet-5-5 (first fast model)', () => {
+  it('only-claude user: design→fable (frontier), build+verify→sonnet-5-6 (first fast model)', () => {
     const flow = loadTemplate('build-feature');
     const resolved = resolveTemplateForUser(flow, {
       healthyBackends: ['claude'],
@@ -34,8 +34,8 @@ describe('resolveTemplateForUser — build-feature template', () => {
     const byParticipant = new Map(resolved.participants.map((p) => [p.id, p]));
 
     expect(byParticipant.get(byStep.get('design')!)?.model).toBe('claude-fable-5-2');
-    expect(byParticipant.get(byStep.get('build')!)?.model).toBe('claude-sonnet-5-5');
-    expect(byParticipant.get(byStep.get('verify')!)?.model).toBe('claude-sonnet-5-5');
+    expect(byParticipant.get(byStep.get('build')!)?.model).toBe('claude-sonnet-5-6');
+    expect(byParticipant.get(byStep.get('verify')!)?.model).toBe('claude-sonnet-5-6');
     for (const p of resolved.participants) {
       expect(p.backend).toBe('claude');
     }
@@ -87,9 +87,9 @@ describe('resolveTemplateForUser — build-feature template', () => {
     const buildStep = resolved.steps.find((s) => s.id === 'build')!;
     const buildParticipant = resolved.participants.find((p) => p.id === buildStep.participantId)!;
     expect(buildParticipant.backend).toBe('claude');
-    // First fast claude model is sonnet-5-5 (precedes sonnet-4.6 and haiku
+    // First fast claude model is sonnet-5-6 (precedes sonnet-4.6 and haiku
     // in PREMIUM_MODELS).
-    expect(buildParticipant.model).toBe('claude-sonnet-5-5');
+    expect(buildParticipant.model).toBe('claude-sonnet-5-6');
   });
 });
 
@@ -102,10 +102,10 @@ describe('resolveTemplateForUser — friendly names updated', () => {
     });
     const names = resolved.participants.map((p) => p.name);
     // claude-only build-feature resolves to fable (frontier, design) +
-    // sonnet-5-5 (fast) for the remaining steps; sonnet-4.6 and haiku are no
-    // longer auto-picked because sonnet-5-5 precedes them among 'fast' models.
+    // sonnet-5-6 (fast) for the remaining steps; sonnet-4.6 and haiku are no
+    // longer auto-picked because sonnet-5-6 precedes them among 'fast' models.
     expect(names).toContain('Claude Fable 5.2');
-    expect(names).toContain('Claude Sonnet 5.5');
+    expect(names).toContain('Claude Sonnet 5.6');
   });
 });
 
@@ -145,7 +145,7 @@ describe('rebindMissingBackends', () => {
     'input: user_prompt',
     'steps:',
     '  - id: plan',
-    '    model: { backend: claude, model: claude-opus-5-5 }',
+    '    model: { backend: claude, model: claude-opus-5-6 }',
     '    role: planner',
     '    inputs: [user_prompt]',
     '    output: plan.md',
@@ -164,7 +164,7 @@ describe('rebindMissingBackends', () => {
   it('moves a step on a backend this machine lacks to one it has, and leaves the rest', () => {
     const res = rebindMissingBackends(flow, { healthyBackends: ['claude'] });
     expect(modelOf(res.flow, 'review').backend).toBe('claude');
-    expect(modelOf(res.flow, 'plan')).toMatchObject({ backend: 'claude', model: 'claude-opus-5-5' });
+    expect(modelOf(res.flow, 'plan')).toMatchObject({ backend: 'claude', model: 'claude-opus-5-6' });
     expect(res.moved).toHaveLength(1);
     expect(modelOf(flow, 'review').backend).toBe('codex');
   });
@@ -177,6 +177,6 @@ describe('rebindMissingBackends', () => {
   it('steps a balanced model down to Sonnet on Claude, not up to Opus', () => {
     // GPT-5.4 is a standard-tier model, and Claude has nothing filed at standard.
     const res = rebindMissingBackends(flow, { healthyBackends: ['claude'] });
-    expect(modelOf(res.flow, 'review')).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-5' });
+    expect(modelOf(res.flow, 'review')).toMatchObject({ backend: 'claude', model: 'claude-sonnet-5-6' });
   });
 });

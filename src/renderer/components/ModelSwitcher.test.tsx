@@ -26,22 +26,22 @@ const rows = () => [...host.querySelectorAll<HTMLButtonElement>('[role=menuitemr
 describe('ModelSwitcher', () => {
   it('picks another model in two clicks', () => {
     const onPick = vi.fn();
-    act(() => root.render(<ModelSwitcher backend="claude" model="claude-opus-5-5" onPick={onPick} />));
+    act(() => root.render(<ModelSwitcher backend="claude" model="claude-opus-5-6" onPick={onPick} />));
     expect(rows()).toHaveLength(0);
     act(() => trigger().click());
-    expect(rows().filter((r) => r.getAttribute('aria-checked') === 'true').map((r) => r.textContent)).toEqual(['Claude Opus 5.5✓']);
-    act(() => rows().find((r) => r.textContent === 'Claude Sonnet 5.5')!.click());
-    expect(onPick).toHaveBeenCalledWith('claude-sonnet-5-5');
+    expect(rows().filter((r) => r.getAttribute('aria-checked') === 'true').map((r) => r.textContent)).toEqual(['Claude Opus 5.6✓']);
+    act(() => rows().find((r) => r.textContent === 'Claude Sonnet 5.6')!.click());
+    expect(onPick).toHaveBeenCalledWith('claude-sonnet-5-6');
     expect(rows()).toHaveLength(0);
   });
 
   it('shows both models while a turn finishes on the old one', () => {
     act(() =>
       root.render(
-        <ModelSwitcher backend="claude" model="claude-sonnet-5-5" runningModel="claude-opus-5-5" onPick={() => {}} />,
+        <ModelSwitcher backend="claude" model="claude-sonnet-5-6" runningModel="claude-opus-5-6" onPick={() => {}} />,
       ),
     );
-    expect(trigger().textContent).toContain('claude-opus-5-5 → claude-sonnet-5-5 next');
+    expect(trigger().textContent).toContain('claude-opus-5-6 → claude-sonnet-5-6 next');
   });
 
   it('lists pulled local models', async () => {
@@ -56,20 +56,20 @@ describe('ModelSwitcher', () => {
 describe('nextTurnModel', () => {
   const conv = (c: Partial<Conversation>) => ({ currentModel: '', ...c }) as Conversation;
   it('prefers the chat, then the default, then the catalog', () => {
-    const settings = { backendDefaultModels: { claude: 'claude-sonnet-5-5' } };
+    const settings = { backendDefaultModels: { claude: 'claude-sonnet-5-6' } };
     expect(nextTurnModel(conv({ claudeModel: 'claude-haiku-5-5' }), 'claude', settings)).toBe('claude-haiku-5-5');
-    expect(nextTurnModel(conv({}), 'claude', settings)).toBe('claude-sonnet-5-5');
-    expect(nextTurnModel(conv({}), 'claude', {})).toBe('claude-opus-5-5');
+    expect(nextTurnModel(conv({}), 'claude', settings)).toBe('claude-sonnet-5-6');
+    expect(nextTurnModel(conv({}), 'claude', {})).toBe('claude-opus-5-6');
     expect(nextTurnModel(conv({}), 'ollama', {})).toBe('');
   });
 });
 
 describe('isSameModel', () => {
   it('sees through CLI decoration but not versions', () => {
-    expect(isSameModel('claude-opus-5-5[1m]', 'claude-opus-5-5')).toBe(true);
+    expect(isSameModel('claude-opus-5-6[1m]', 'claude-opus-5-6')).toBe(true);
     expect(isSameModel('claude-haiku-4-5-20251001', 'claude-haiku-4-5')).toBe(true);
-    expect(isSameModel('us.anthropic.claude-opus-5-5-v1:0', 'claude-opus-5-5')).toBe(true);
-    expect(isSameModel('claude-opus-5-5', 'claude-opus-5')).toBe(false);
+    expect(isSameModel('us.anthropic.claude-opus-5-6-v1:0', 'claude-opus-5-6')).toBe(true);
+    expect(isSameModel('claude-opus-5-6', 'claude-opus-5')).toBe(false);
     expect(isSameModel('gpt-5.4-mini', 'gpt-5.4')).toBe(false);
   });
 });

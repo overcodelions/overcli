@@ -227,6 +227,15 @@ function liftStepModels(step: FlowStep): void {
   }
 }
 
+/// A flow held outside its file (a run's snapshot) with retired models lifted
+/// the way loading the file would. Mutates it in place.
+export function liftFlowModels(flow: Pick<Flow, 'participants' | 'steps'>): void {
+  for (const p of flow.participants ?? []) {
+    if (p.backend !== 'ollama' && p.model) p.model = liftMissingModel(p.backend, p.model);
+  }
+  for (const s of flow.steps ?? []) liftStepModels(s);
+}
+
 /// Back-compat migration. If the YAML had no `participants:` block, walk
 /// the steps' legacy `model` fields and synthesize one participant per
 /// unique backend+model. Each step's `participantId` is then pointed at
@@ -328,14 +337,7 @@ export function flowFromDoc(
   // the same family, so old flows stay runnable. Do this before
   // `migrateFlowParticipants` so any participants it synthesizes from
   // legacy step-level models inherit the lifted id too.
-  for (const p of parsedParticipants) {
-    if (p.backend !== 'ollama' && p.model) {
-      p.model = liftMissingModel(p.backend, p.model);
-    }
-  }
-  for (const s of parsedSteps) {
-    liftStepModels(s);
-  }
+  liftFlowModels({ participants: parsedParticipants, steps: parsedSteps });
   const { participants, steps } = migrateFlowParticipants(parsedParticipants, parsedSteps);
   return {
     id: args.id,

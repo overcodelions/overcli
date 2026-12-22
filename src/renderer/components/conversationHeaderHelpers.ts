@@ -124,7 +124,16 @@ export function nextTurnModel(
   }[backend];
   const picked = own ?? conv.currentModel;
   if (picked || backend === 'ollama') return picked ?? '';
-  return settings.backendDefaultModels?.[backend] || premiumModelsForBackend(backend)[0] || '';
+  return defaultModelFor(backend, settings);
+}
+
+/// What an unpicked model runs on: the configured default, then the catalog's
+/// first. Empty only for Ollama with no default set.
+export function defaultModelFor(
+  backend: Backend,
+  settings: { backendDefaultModels?: Partial<Record<Backend, string>> },
+): string {
+  return settings.backendDefaultModels?.[backend] || (backend === 'ollama' ? '' : premiumModelsForBackend(backend)[0]) || '';
 }
 
 /// Whether a CLI-reported id names the picked model. CLIs decorate it:

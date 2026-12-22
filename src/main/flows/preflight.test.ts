@@ -36,7 +36,7 @@ const SETTINGS: AppSettings = {
 } as unknown as AppSettings;
 
 function participant(overrides: Partial<FlowParticipant> = {}): FlowParticipant {
-  return { id: 'primary', name: 'Primary', backend: 'claude', model: 'claude-sonnet-4-6', ...overrides };
+  return { id: 'primary', name: 'Primary', backend: 'claude', model: 'claude-sonnet-5-6', ...overrides };
 }
 
 function step(overrides: Partial<FlowStep> = {}): FlowStep {
@@ -277,7 +277,7 @@ describe('preflightRun — unsupported model id', () => {
 
   it('passes for a well-known claude model', async () => {
     const result = await preflightRun({
-      flow: flow([participant({ model: 'claude-sonnet-4-6' })], [step()]),
+      flow: flow([participant({ model: 'claude-sonnet-5-6' })], [step()]),
       projectPath: '/tmp',
       settings: SETTINGS,
     });

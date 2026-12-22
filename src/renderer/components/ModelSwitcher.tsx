@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Backend } from '@shared/types';
 import { PREMIUM_MODELS, friendlyModelLabel } from '@shared/modelCatalog';
 import { isSameModel } from './conversationHeaderHelpers';
+import { useMenuPlacement } from './useMenuPlacement';
 
 export function ModelSwitcher({
   backend,
@@ -54,6 +55,8 @@ export function ModelSwitcher({
   }, [open, backend]);
 
   const options = backend === 'ollama' ? pulled ?? [] : PREMIUM_MODELS[backend];
+  const menu = useRef<HTMLDivElement>(null);
+  const placement = useMenuPlacement(open, ref, menu, options.length);
   const changing = !!runningModel && !!model && !isSameModel(runningModel, model);
 
   return (
@@ -79,8 +82,13 @@ export function ModelSwitcher({
       </button>
       {open && (
         <div
+          ref={menu}
           role="menu"
-          className="absolute bottom-full left-0 mb-1 min-w-[200px] max-h-[60vh] overflow-y-auto bg-surface-elevated border border-card-strong rounded-lg shadow-xl z-50 py-1"
+          style={{ maxHeight: placement?.maxHeight }}
+          className={
+            'absolute left-0 min-w-[200px] max-h-[60vh] overflow-y-auto bg-surface-elevated border border-card-strong rounded-lg shadow-xl z-50 py-1 ' +
+            (placement?.side === 'below' ? 'top-full mt-1' : 'bottom-full mb-1')
+          }
         >
           {options.map((m) => {
             const current = m === model;

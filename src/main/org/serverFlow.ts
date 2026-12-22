@@ -91,6 +91,6 @@ function prWriter(flow: Flow, defaults?: FlowModelDefaults): FlowParticipant {
     id: SERVER_PR_WRITER,
     name: 'Pull request',
     backend: 'claude',
-    model: tierDefault('claude', 'fast', defaults) ?? 'claude-sonnet-5-5',
+    model: tierDefault('claude', 'fast', defaults) ?? 'claude-sonnet-5-6',
   };
 }

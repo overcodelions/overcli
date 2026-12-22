@@ -24,6 +24,7 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
   let now = new Date(2026, 9, 20, 12).getTime();
   const replies: Array<{ workerId: string; where: string; text: string; asked?: string }> = [];
   const reactions: string[] = [];
+  const configFor: Array<string | undefined> = [];
   const svc = new TriggerService({
     ...(opts.quietMs ? { quietMs: opts.quietMs } : {}),
     ...(opts.quickQuietMs ? { quickQuietMs: opts.quickQuietMs } : {}),
@@ -40,7 +41,7 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
         done: Promise.resolve(opts.fail ? { ok: false as const, error: opts.fail } : { ok: true as const, reply: reply ?? 'Triaged. Fix in https://github.com/acme/app/pull/42', launched: opts.launched ?? 0, ...(opts.launched ? { orchestrationId: 'o1' } : {}) }),
       };
     },
-    toolConfig: (name) => (name === 'jira' ? { command: 'npx' } : null),
+    toolConfig: (name, workerId) => (configFor.push(workerId), name === 'jira' ? { command: 'npx' } : null),
     callTool: async (_c, _t, args) => {
       calls.push(args);
       return { ok: true, text: JSON.stringify(toolResult), json: toolResult };
@@ -132,6 +133,7 @@ function harness(opts: { items?: unknown; paused?: boolean; reply?: string; fail
     deliverables: () => deliverables,
     triggers: () => triggers,
     setItems: (v: unknown) => (toolResult = v),
+    configFor,
     advance: (ms: number) => (now += ms),
     cards,
     setProgress: (p: unknown) => (progress = p),
@@ -187,6 +189,18 @@ describe('text from outside, inside an <untrusted-data> block', () => {
 });
 
 describe('watch triggers', () => {
+  it('asks its tool as its worker, so the tool takes the worker\'s cloud role and not the server\'s', async () => {
+    const h = harness();
+    const made = h.svc.create(watch());
+    if (!made.ok) throw new Error(made.error);
+    h.configFor.length = 0;
+    await h.svc.poll(made.trigger.id);
+    expect(h.configFor).toEqual(['triage']);
+    await h.svc.test(made.trigger.watch!, 'triage');
+    await h.svc.probe('jira', 'search', {}, 'triage');
+    expect(h.configFor).toEqual(['triage', 'triage', 'triage']);
+  });
+
   it('fires a backlog over the next polls instead of dropping it', async () => {
     const h = harness();
     const made = h.svc.create(watch());

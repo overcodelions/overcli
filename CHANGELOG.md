@@ -4,6 +4,19 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Claude Opus 5.6 and Sonnet 5.6.** Opus 5.6 is the default Claude model and Sonnet 5.6 the default fast one, in chats, built-in flows, rebound presets and the org server's own flows. Prices match 5.5. **On Bedrock (org server),** give both an id under **Setup → Models → Model ids** before upgrading, such as `us.anthropic.claude-opus-5-6`: they don't run under the default `anthropic.<id>`.
+
+### Changed
+- **Each Claude line lists its current and previous version only.** Opus 5, Opus 4.8, Sonnet 5 and Sonnet 4.6 are gone from the pickers. Flows, chats and settings on one of them move to 5.5.
+- **The new chat's model button names the model it will use** when you haven't picked one, instead of saying "Model".
+
+### Fixed
+- **The model menu no longer runs off the top of the window,** hiding the default. It opens downward when there is more room there, and scrolls when neither side fits it.
+- **Short model names show the version with a dot:** "opus 5.6", not "opus 5 6".
+- **A paused run can continue after its model is dropped.** The run's own copy of the flow still named the old model, which was refused.
+- **A worker planning on a dropped model is offered the newer one (org server)** on its Models page.
+
 ## [0.30.2] - 2026-12-17
 
 ### Added

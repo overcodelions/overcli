@@ -77,7 +77,7 @@ describe('ownsWorktree', () => {
 });
 
 describe('withClaudeFastPreset', () => {
-  it('selects Claude Sonnet 5.5 with low effort and Turbo without changing unrelated fields', () => {
+  it('selects Claude Sonnet 5.6 with low effort and Turbo without changing unrelated fields', () => {
     const conversation = {
       id: 'c1',
       name: 'Keep me',
@@ -91,8 +91,8 @@ describe('withClaudeFastPreset', () => {
     expect(withClaudeFastPreset(conversation)).toMatchObject({
       id: 'c1',
       name: 'Keep me',
-      claudeModel: 'claude-sonnet-5-5',
-      currentModel: 'claude-sonnet-5-5',
+      claudeModel: 'claude-sonnet-5-6',
+      currentModel: 'claude-sonnet-5-6',
       effortLevel: 'low',
       responseStyle: 'efficient',
       responseMode: 'warp',
@@ -147,8 +147,8 @@ describe('withResponseMode', () => {
       responseStyle: 'efficient',
       responseMode: 'warp',
       turbo: true,
-      claudeModel: 'claude-sonnet-5-5',
-      currentModel: 'claude-sonnet-5-5',
+      claudeModel: 'claude-sonnet-5-6',
+      currentModel: 'claude-sonnet-5-6',
       effortLevel: 'low',
       responseModeRestore: {
         models: { claude: 'claude-opus-5' },

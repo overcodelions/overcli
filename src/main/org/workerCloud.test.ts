@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CHECKS_TOKEN_MS,
+  WATCH_TOKEN_MS,
   checksSessionName,
   cloudRoleChoices,
   isWorkerRoleSecret,
@@ -285,6 +286,40 @@ describe('WorkerCloudBroker, for a repo\'s setup and checks', () => {
   it('names the session after the repo, in the characters STS allows', () => {
     expect(checksSessionName('acme/web app')).toBe('checks-acme-web-app');
     expect(checksSessionName('x'.repeat(80))).toHaveLength(64);
+  });
+});
+
+describe('WorkerCloudBroker, for a worker\'s watch', () => {
+  it('hands the watch its worker\'s role, under the worker\'s session', async () => {
+    const { broker, assume } = harness();
+    expect((await broker.answer(broker.watchTokenFor('w-quinn'))).body).toMatchObject({ RoleArn: QA });
+    expect(assume).toHaveBeenCalledWith(QA, sessionNameFor('Quinn QA'));
+  });
+
+  it('gives a watch whose worker is gone nothing', async () => {
+    const { broker, assume } = harness();
+    expect((await broker.answer(broker.watchTokenFor('w-retired'))).status).toBe(403);
+    expect(assume).not.toHaveBeenCalled();
+  });
+
+  it('stops honouring a watch token once it runs out', async () => {
+    const { broker, tick } = harness();
+    const token = broker.watchTokenFor('w-ada');
+    tick(WATCH_TOKEN_MS + 1);
+    const a = await broker.answer(token);
+    expect(a.status).toBe(403);
+    expect(String(a.body.message)).toContain('run out');
+  });
+
+  it('refuses a watch token changed to name another worker', async () => {
+    const { broker } = harness();
+    const [, mac] = broker.watchTokenFor('w-ada').split('.');
+    const forged = `${Buffer.from('\u0000watch\u0000{"workerId":"w-quinn","until":9e15}').toString('base64url')}.${mac}`;
+    expect((await broker.answer(forged)).status).toBe(403);
+  });
+
+  it('gives nothing before it starts', () => {
+    expect(harness().broker.envForWatch('w-ada')).toEqual({});
   });
 });
 

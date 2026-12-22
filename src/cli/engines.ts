@@ -90,6 +90,7 @@ import { guardCredentials } from '../main/org/credentialGuard';
 import { BedrockProxy, type BedrockSigner } from '../main/org/bedrockProxy';
 import { lockedCloudEnv, relayToolCloudEnv, WorkerCloudBroker, writeEmptyCloudConfig } from '../main/org/workerCloud';
 import { setRelayToolEnv } from '../main/org/runToolRelay';
+import { setWatchToolEnv } from '../main/org/mcpDirect';
 import { OVERDB_TOOL } from '../shared/overdbConnection';
 import { TEST_SYSTEMS_TOOL } from '../shared/testSystems';
 import { addCheckoutEnv, addConversationEnv, addRunEnv } from '../main/runEnv';
@@ -644,6 +645,9 @@ export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
     // Saved tools run as the server through the relay: give them the
     // worker's role too, except the server's own.
     setRelayToolEnv((ctx, env, toolEnv) => relayToolCloudEnv(ctx.tool, env, toolEnv, { serverTools: [OVERDB_TOOL, TEST_SYSTEMS_TOOL], emptyConfig, worker: broker.envFor(ctx.conversationId) }));
+    // A worker's watch (a tool asked between runs) the same way, as that
+    // worker: it would otherwise read with the server's role.
+    setWatchToolEnv((tool, workerId, env, toolEnv) => relayToolCloudEnv(tool, env, toolEnv, { serverTools: [OVERDB_TOOL, TEST_SYSTEMS_TOOL], emptyConfig, worker: broker.envForWatch(workerId) }));
     void Promise.all([broker.start(), proxy?.start()]).then(
       () => log('info', 'org.cloud', `workers get cloud roles of their own${onBedrock ? ', and Claude on Bedrock through the server' : ''}${proxy ? '; Bedrock-hosted models reach Codex through the server' : ''}`),
       (err) => log('error', 'org.cloud', `worker cloud access did not start: ${err instanceof Error ? err.message : String(err)}`),

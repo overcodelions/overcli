@@ -66,7 +66,7 @@ describe('drafterModelFor', () => {
   it('returns the strongest premium model per backend', () => {
     // claude defaults to opus-5.5 (first entry, the newest thinking model);
     // fable-5.1 is the frontier opt-in, not the drafter default.
-    expect(drafterModelFor('claude')).toBe('claude-opus-5-5');
+    expect(drafterModelFor('claude')).toBe('claude-opus-5-6');
     expect(drafterModelFor('codex')).toBe('gpt-6.2-sol');
     expect(drafterModelFor('gemini')).toBe('gemini-3.1-pro');
   });
@@ -77,11 +77,11 @@ describe('drafterModelHints', () => {
     // fable-5.1 is 'frontier' (not 'thinking'), so the thinking hint is the
     // first thinking model — opus-5.5. sonnet is classified 'fast', so claude
     // has no 'standard' model — standard degrades DOWN to the fast pick
-    // (sonnet-5-5), keeping "cheaper steps" actually cheaper.
+    // (sonnet-5-6), keeping "cheaper steps" actually cheaper.
     expect(drafterModelHints('claude')).toEqual({
-      thinking: 'claude-opus-5-5',
-      standard: 'claude-sonnet-5-5',
-      fast: 'claude-sonnet-5-5',
+      thinking: 'claude-opus-5-6',
+      standard: 'claude-sonnet-5-6',
+      fast: 'claude-sonnet-5-6',
     });
     // codex: GPT-6.1 Sol reasons, GPT-6.1 Terra is the middle tier and
     // GPT-6 Luna the cheap one — so no tier has to degrade into a
@@ -124,12 +124,12 @@ describe('drafterModelHints — user pins', () => {
 
   it('a pin on one backend does not leak into another', () => {
     const hints = drafterModelHints('claude', { codex: { fast: 'gpt-5.4-mini' } });
-    expect(hints.fast).toBe('claude-sonnet-5-5');
+    expect(hints.fast).toBe('claude-sonnet-5-6');
   });
 
   it('degrades a pinned-but-retired model back to auto', () => {
     expect(drafterModelHints('claude', { claude: { thinking: 'claude-opus-4-1' } }).thinking).toBe(
-      'claude-opus-5-5',
+      'claude-opus-5-6',
     );
   });
 
@@ -138,19 +138,19 @@ describe('drafterModelHints — user pins', () => {
     // so critic loops stay cheap.
     const hints = drafterModelHints('claude', {});
     expect(hints.standard).toBe(hints.fast);
-    expect(hints.standard).toBe('claude-sonnet-5-5');
+    expect(hints.standard).toBe('claude-sonnet-5-6');
   });
 });
 
 describe('resolveProducerModel', () => {
   it('passes through a model the backend supports', () => {
     expect(resolveProducerModel('codex', 'gpt-5.6-sol')).toBe('gpt-5.6-sol');
-    expect(resolveProducerModel('claude', 'claude-opus-5')).toBe('claude-opus-5');
+    expect(resolveProducerModel('claude', 'claude-opus-5-5')).toBe('claude-opus-5-5');
   });
 
   it("falls back to the backend's strongest model when nothing is pinned", () => {
     expect(resolveProducerModel('codex', undefined)).toBe('gpt-6.2-sol');
-    expect(resolveProducerModel('claude', '   ')).toBe('claude-opus-5-5');
+    expect(resolveProducerModel('claude', '   ')).toBe('claude-opus-5-6');
   });
 
   it('translates a cross-backend pin to the same tier', () => {
@@ -159,7 +159,7 @@ describe('resolveProducerModel', () => {
     // "Model claude-sonnet-5 is not supported for backend codex".
     expect(resolveProducerModel('codex', 'claude-sonnet-5')).toBe('gpt-6-luna');
     // ...and the reverse direction, at the tier the pin actually named.
-    expect(resolveProducerModel('claude', 'gpt-5.6-sol')).toBe('claude-opus-5-5');
+    expect(resolveProducerModel('claude', 'gpt-5.6-sol')).toBe('claude-opus-5-6');
   });
 
   it('does not silently upgrade a cheap pin into an expensive model', () => {
@@ -193,7 +193,7 @@ describe('resolveProducerModel', () => {
     // Claude ships no 'standard' model. Resolving upward put shift planning
     // on Opus — the flagship — for a turn defined as the cheap one.
     const translated = resolveProducerModel('claude', 'some-imported-model');
-    expect(translated).toBe('claude-sonnet-5-5');
+    expect(translated).toBe('claude-sonnet-5-6');
     expect(modelSpeed(translated)).toBe('fast');
   });
 
@@ -212,7 +212,7 @@ describe('modelAtTier', () => {
   it('steps a missing middle tier down to the fast model, never up to the flagship', () => {
     // Claude has no standard model. The Slack front door asked for it and,
     // getting nothing back, ran every general answer on Opus.
-    expect(modelAtTier('claude', 'standard')).toBe('claude-sonnet-5-5');
+    expect(modelAtTier('claude', 'standard')).toBe('claude-sonnet-5-6');
     expect(modelSpeed(modelAtTier('claude', 'standard'))).toBe('fast');
     expect(modelAtTier('codex', 'standard')).toBe('gpt-6.1-terra');
   });
@@ -224,13 +224,13 @@ describe('modelAtTier', () => {
 
 describe('resolveWorkerModel', () => {
   it('gives a worker with no planning model the fast tier, not the flagship', () => {
-    expect(resolveWorkerModel('claude', undefined)).toBe('claude-sonnet-5-5');
-    expect(resolveWorkerModel('claude', '  ')).toBe('claude-sonnet-5-5');
+    expect(resolveWorkerModel('claude', undefined)).toBe('claude-sonnet-5-6');
+    expect(resolveWorkerModel('claude', '  ')).toBe('claude-sonnet-5-6');
     expect(resolveWorkerModel('codex', '')).toBe('gpt-6-luna');
   });
 
   it('keeps a pinned model, and translates one from another backend', () => {
-    expect(resolveWorkerModel('claude', 'claude-opus-5-5')).toBe('claude-opus-5-5');
+    expect(resolveWorkerModel('claude', 'claude-opus-5-6')).toBe('claude-opus-5-6');
     expect(resolveWorkerModel('codex', 'claude-sonnet-5')).toBe('gpt-6-luna');
   });
 });
