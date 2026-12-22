@@ -1,7 +1,7 @@
 {
   "name": "@overcodelions/overcli",
   "productName": "Overcli",
-  "version": "0.30.2",
+  "version": "0.31.0",
   "publishConfig": {
     "registry": "https://npm.pkg.github.com",
     "access": "restricted"

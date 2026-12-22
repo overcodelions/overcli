@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-22
+
 ### Added
 - **Claude Opus 5.6 and Sonnet 5.6.** Opus 5.6 is the default Claude model and Sonnet 5.6 the default fast one, in chats, built-in flows, rebound presets and the org server's own flows. Prices match 5.5. **On Bedrock (org server),** give both an id under **Setup → Models → Model ids** before upgrading, such as `us.anthropic.claude-opus-5-6`: they don't run under the default `anthropic.<id>`.
 
@@ -16,6 +18,7 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 - **Short model names show the version with a dot:** "opus 5.6", not "opus 5 6".
 - **A paused run can continue after its model is dropped.** The run's own copy of the flow still named the old model, which was refused.
 - **A worker planning on a dropped model is offered the newer one (org server)** on its Models page.
+- **A watch trigger starts its tool as its worker (org server),** with the worker's cloud role. It used the server's own environment, so a tool that worked in the worker's runs could fail in its watch. A failure now shows the tool's real error instead of "Error executing tool".
 
 ## [0.30.2] - 2026-12-17
 
@@ -1915,7 +1918,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.30.2...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.31.0...HEAD
+[0.31.0]: https://github.com/overcodelions/overcli/compare/v0.30.2...v0.31.0
 [0.30.2]: https://github.com/overcodelions/overcli/compare/v0.30.1...v0.30.2
 [0.30.1]: https://github.com/overcodelions/overcli/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/overcodelions/overcli/compare/v0.29.1...v0.30.0
