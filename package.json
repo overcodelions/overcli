@@ -265,7 +265,7 @@
     "@aws-sdk/credential-provider-node": "^3.972.86",
     "@smithy/signature-v4": "^5.7.4",
     "@modelcontextprotocol/sdk": "^1.32.2",
-    "chokidar": "^4.0.3",
+    "chokidar": "^6.0.1",
     "electron-updater": "^6.8.3",
     "esbuild": "^0.25.12",
     "marked": "^18.1.1",
