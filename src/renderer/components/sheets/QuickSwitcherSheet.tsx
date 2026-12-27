@@ -12,6 +12,7 @@ import type { UUID } from '@shared/types';
 import { useStore } from '../../store';
 import { useFlowsStore } from '../../flowsStore';
 import { useWorkStore } from '../../workStore';
+import { useRepoSyncStore } from '../../repoSyncStore';
 import { draftFromWorker, useWorkersStore } from '../../workersStore';
 import { useRunningMap } from '../../runnersStore';
 import { findContainerPath } from '../../conversationLookup';
@@ -729,6 +730,7 @@ function explorePathFor(
 /// debug is off, no explorer entry with nothing to browse.
 function usePaletteCommands({ showDebug }: { showDebug: boolean }): PaletteCommand[] {
   const projects = useStore((s) => s.projects);
+  const workspaces = useStore((s) => s.workspaces);
   const focusedProjectId = useStore((s) => s.focusedProjectId);
   const selectedConversationId = useStore((s) => s.selectedConversationId);
 
@@ -824,7 +826,7 @@ function usePaletteCommands({ showDebug }: { showDebug: boolean }): PaletteComma
       {
         id: 'view.orchestrator',
         title: 'Orchestrator',
-        subtitle: 'The general worker — hand it a batch',
+        subtitle: 'Hand it a list of work and run it side by side',
         keywords: ['tasks', 'board', 'plan', 'batch', 'orch'],
         run: () => state().setDetailMode('orchestrator'),
       },
@@ -920,6 +922,21 @@ function usePaletteCommands({ showDebug }: { showDebug: boolean }): PaletteComma
         run: () => state().openExplorer(root),
       });
     }
+    for (const w of workspaces) {
+      const paths = projects.filter((p) => w.projectIds.includes(p.id)).map((p) => p.path);
+      if (paths.length === 0) continue;
+      list.push({
+        id: `sync.${w.id}`,
+        title: `Sync ${w.name}`,
+        subtitle: 'Fetch its repos and fast-forward the clean ones',
+        keywords: ['pull', 'fetch', 'behind', 'update repos', 'git'],
+        // Lands on the workspace's page, where the sync shows its progress.
+        run: () => {
+          state().startNewConversationInWorkspace(w.id);
+          void useRepoSyncStore.getState().fetchAndSync(paths);
+        },
+      });
+    }
     if (showDebug) {
       list.push({
         id: 'app.debug',
@@ -929,7 +946,7 @@ function usePaletteCommands({ showDebug }: { showDebug: boolean }): PaletteComma
       });
     }
     return list;
-  }, [projects, focusedProjectId, selectedConversationId, showDebug]);
+  }, [projects, workspaces, focusedProjectId, selectedConversationId, showDebug]);
 }
 
 // --------------------------------------------------------------- glyphs

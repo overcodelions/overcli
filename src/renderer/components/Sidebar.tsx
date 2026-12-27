@@ -11,6 +11,7 @@ import { useFlowsStore } from '../flowsStore';
 import { DEFAULT_CLEANUP_RULES } from '@shared/cleanupRules';
 import { estimateTidyCandidates } from './sheets/cleanupNudge';
 import { useWorkersStore } from '../workersStore';
+import { useRepoSyncPolling } from '../repoSyncStore';
 import { ActiveFlowRow, FlowRunRow, flowRunMatchesQuery, runIsLive } from './flows/FlowRunSidebarRow';
 import { SidebarMarker } from './SidebarMarker';
 import { PinButton } from './PinButton';
@@ -92,6 +93,7 @@ export function Sidebar() {
   const selectedId = detailMode === 'conversation' ? rawSelectedId : null;
   const focusedProjectId = useStore((s) => s.focusedProjectId);
   const focusedWorkspaceId = useStore((s) => s.focusedWorkspaceId);
+  useRepoSyncPolling();
   const selectConversation = useStore((s) => s.selectConversation);
   const pickProject = useStore((s) => s.pickProject);
   const openSheet = useStore((s) => s.openSheet);

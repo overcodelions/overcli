@@ -118,6 +118,7 @@ import { notifyWatch } from './watch/notify';
 // Importing this registers the bundled watch source(s) with the registry as a
 // side effect. Keep it even though the symbol isn't referenced directly.
 import './watch/generic';
+import { stepEffortFor } from '../../shared/effort';
 import type { AdoptedWorktrees, FlowRunTeam, WatchState, WatchTickLogEntry } from '../../shared/flows/schema';
 import { addCostToDay } from '../../shared/flows/costDays';
 import { addCostToHour } from '../../shared/flows/costHours';
@@ -2469,6 +2470,7 @@ export class FlowRuntimeImpl {
       allowedDirs: this.runAllowedDirs(run),
       model: effectiveParticipantModel(run, prior.participantId),
       permissionMode: 'default',
+      effortLevel: stepEffortFor(prior, participant.backend),
       flowStep: true,
       // A run with no interactive owner does not inherit the global Chrome
       // setting; only an explicit `flows:setChrome` turns it on.
@@ -3868,6 +3870,7 @@ export class FlowRuntimeImpl {
       allowedDirs: this.runAllowedDirs(run),
       model: effectiveParticipantModel(run, participantId),
       permissionMode: this.resolvePermissionMode(run, step, participant.backend),
+      effortLevel: stepEffortFor(step, participant.backend),
       chrome: this.browseFor(run, participant.backend),
       reviewBackend: null,
       reviewMode: null,
@@ -4102,6 +4105,7 @@ export class FlowRuntimeImpl {
       flowStep: true,
       chrome: this.browseFor(run, stepModel.backend),
       turbo: step.turbo,
+      effortLevel: stepEffortFor(step, stepModel.backend),
       reviewBackend: step.rebound?.critic.backend ?? null,
       reviewMode: step.rebound?.mode ?? null,
       reviewModel: step.rebound?.critic.model ?? null,
@@ -4213,6 +4217,7 @@ export class FlowRuntimeImpl {
       model: stepModel.model,
       permissionMode: this.resolvePermissionMode(run, next),
       turbo: next.turbo,
+      effortLevel: stepEffortFor(next, stepModel.backend),
       chrome: this.browseFor(run, stepModel.backend),
       reviewBackend: null,
       reviewMode: null,
@@ -4777,10 +4782,11 @@ export class FlowRuntimeImpl {
       reviewMode: null,
       reviewModel: null,
       reviewPersona: null,
-      // Launched as the step was: its turbo and its tools. Any difference is
+      // Launched as the step was: its turbo, effort and tools. Any difference is
       // a launch-param change, so the nudge would kill the step's process
       // and relaunch it, and run outside the step's allowlist and scope.
       turbo: step.turbo,
+      effortLevel: stepEffortFor(step, stepModel.backend),
       // Ollama dispatches tools itself, and this turn wants prose only —
       // a local model handed tools here tends to go back to work instead
       // of answering.

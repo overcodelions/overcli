@@ -1,18 +1,21 @@
 // Editor card for a single FlowStep. The simplified version: friendly
 // labels, grouped model picker, verb-based tool checkboxes, single
-// "Trust this step" toggle for permission, and rebound/on_fail tucked
+// "Trust this step" toggle for permission, and prompt/on_fail tucked
 // behind a "Show advanced" disclosure. The schema underneath is the
 // same — this is purely how it's surfaced.
 
 import { useEffect, useMemo, useState } from 'react';
 
-import type { Backend } from '@shared/types';
+import type { Backend, PersonaKey } from '@shared/types';
 import { resolveStepModel, type FlowStep, type FlowToolDescriptor } from '@shared/flows/schema';
 import { ROLE_PROMPTS } from '@shared/flows/roles';
 import { PREMIUM_MODELS, friendlyModelLabel, modelSpeed, modelTierLabel } from '@shared/modelCatalog';
 import { reachableInputRefs, gotoCandidateStepIds } from '@shared/flows/validation';
 import { turboSummary, turboSupported } from '@shared/turbo';
+import { effortSupported, parseStepEffort } from '@shared/effort';
+import { PERSONA_DISPLAY, PERSONA_REQUIRES_CODE_CHANGES } from '@shared/reboundPresets';
 import { useFlowsStore } from '../../flowsStore';
+import { criticModelGroups, criticPersonaChoices, criticValue } from './criticChoices';
 
 interface ModelChoice {
   /// Backend + model concatenated as `${backend}:${model}` for use as the
@@ -98,7 +101,7 @@ export function FlowStepCard({ index, step }: { index: number; step: FlowStep })
   // back). Drives both the picker value and the tool-catalog probe.
   const effective = flow ? resolveStepModel(flow, step) : { backend: 'claude' as Backend, model: '' };
   const [showAdvanced, setShowAdvanced] = useState(
-    !!step.rebound || step.onFail?.action === 'goto' || step.role === 'custom',
+    step.onFail?.action === 'goto' || step.role === 'custom',
   );
   const [tools, setTools] = useState<FlowToolDescriptor[]>([]);
   const [ollamaModels, setOllamaModels] = useState<string[]>([]);
@@ -407,7 +410,10 @@ export function FlowStepCard({ index, step }: { index: number; step: FlowStep })
         <Field label="Turbo">
           <select
             value={step.turbo ? 'on' : 'off'}
-            onChange={(e) => patch({ turbo: e.target.value === 'on' || undefined })}
+            onChange={(e) =>
+              // Turbo is always low effort, so a set effort would do nothing.
+              patch(e.target.value === 'on' ? { turbo: true, effort: undefined } : { turbo: undefined })
+            }
             className="w-full bg-card-strong rounded px-2 py-1.5 text-sm"
           >
             <option value="off">Off — full depth</option>
@@ -417,6 +423,27 @@ export function FlowStepCard({ index, step }: { index: number; step: FlowStep })
             Turbo keeps this step's model and drops its thinking depth
             {effective.backend === 'claude' ? ' and MCP servers' : ''}. Good for mechanical work;
             leave it off for anything that plans, reviews, or gates.
+          </div>
+        </Field>
+        )}
+        {effortSupported(effective.backend) && (
+        <Field label="Effort">
+          <select
+            value={step.turbo ? 'low' : (step.effort ?? '')}
+            disabled={!!step.turbo}
+            onChange={(e) => patch({ effort: parseStepEffort(e.target.value) })}
+            className="w-full bg-card-strong rounded px-2 py-1.5 text-sm disabled:opacity-60"
+          >
+            <option value="">Auto (the CLI decides)</option>
+            <option value="low">Low — quick, mechanical work</option>
+            <option value="medium">Medium</option>
+            <option value="high">High — planning, debugging, review</option>
+            <option value="max">Max — slowest and most expensive</option>
+          </select>
+          <div className="text-[11px] text-ink-faint mt-0.5">
+            {step.turbo
+              ? 'Turbo always runs at low effort. Turn it off to choose.'
+              : 'How hard the model thinks on this step. Other steps on the same model can differ.'}
           </div>
         </Field>
         )}
@@ -456,12 +483,16 @@ export function FlowStepCard({ index, step }: { index: number; step: FlowStep })
         </Field>
       </div>
 
+      <div className="mt-3 pt-3 border-t border-card">
+        <ReboundEditor step={step} ollamaModels={ollamaModels} onPatch={patch} />
+      </div>
+
       {/* Advanced disclosure */}
       <button
         onClick={() => setShowAdvanced((v) => !v)}
         className="mt-3 text-[11px] text-ink-faint hover:text-ink"
       >
-        {showAdvanced ? '▼' : '▶'} Advanced (prompt, retry, critic)
+        {showAdvanced ? '▼' : '▶'} Advanced (prompt, retry)
       </button>
 
       {showAdvanced && (
@@ -552,8 +583,6 @@ export function FlowStepCard({ index, step }: { index: number; step: FlowStep })
               </Field>
             </div>
           )}
-
-          <ReboundEditor step={step} onPatch={patch} />
         </div>
       )}
     </div>
@@ -562,12 +591,16 @@ export function FlowStepCard({ index, step }: { index: number; step: FlowStep })
 
 function ReboundEditor({
   step,
+  ollamaModels,
   onPatch,
 }: {
   step: FlowStep;
+  ollamaModels: string[];
   onPatch: (p: Partial<FlowStep>) => void;
 }) {
   const enabled = !!step.rebound;
+  const persona = step.rebound?.persona;
+  const groups = step.rebound ? criticModelGroups(step.rebound.critic, ollamaModels) : [];
   return (
     <div>
       <label className="inline-flex items-center gap-2 text-xs mb-2 cursor-pointer">
@@ -592,40 +625,48 @@ function ReboundEditor({
       </label>
       {enabled && step.rebound && (
         <div className="grid grid-cols-3 gap-2 ml-6">
-          <Field label="Critic backend">
+          <Field label="Critic model">
             <select
-              value={step.rebound.critic.backend}
+              value={criticValue(step.rebound.critic)}
+              onChange={(e) => {
+                const picked = groups.flatMap((g) => g.choices).find((c) => c.value === e.target.value);
+                if (picked) onPatch({ rebound: { ...step.rebound!, critic: picked.ref } });
+              }}
+              className="w-full bg-card-strong rounded px-2 py-1 text-xs"
+            >
+              {groups.map((g) => (
+                <optgroup key={g.label} label={g.label}>
+                  {g.choices.map((c) => (
+                    <option key={c.value} value={c.value}>{c.label}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </Field>
+          <Field label="Persona">
+            <select
+              value={persona ?? ''}
               onChange={(e) =>
                 onPatch({
                   rebound: {
                     ...step.rebound!,
-                    critic: {
-                      backend: e.target.value as Backend,
-                      model: step.rebound!.critic.model,
-                    },
+                    persona: (e.target.value || undefined) as PersonaKey | undefined,
                   },
                 })
               }
               className="w-full bg-card-strong rounded px-2 py-1 text-xs"
             >
-              {(['claude', 'codex', 'gemini', 'copilot', 'ollama'] as Backend[]).map((b) => (
-                <option key={b} value={b}>{b}</option>
+              <option value="">None (general review)</option>
+              {criticPersonaChoices(persona).map((p) => (
+                <option key={p.value} value={p.value}>{p.label}</option>
               ))}
             </select>
-          </Field>
-          <Field label="Critic model">
-            <input
-              value={step.rebound.critic.model}
-              onChange={(e) =>
-                onPatch({
-                  rebound: {
-                    ...step.rebound!,
-                    critic: { ...step.rebound!.critic, model: e.target.value },
-                  },
-                })
-              }
-              className="w-full bg-card-strong rounded px-2 py-1 text-xs"
-            />
+            {persona && PERSONA_DISPLAY[persona] && (
+              <div className="text-[11px] text-ink-faint mt-0.5">
+                {PERSONA_DISPLAY[persona].description}
+                {PERSONA_REQUIRES_CODE_CHANGES[persona] && ' Only runs when the step changes code.'}
+              </div>
+            )}
           </Field>
           <Field label="Max iterations">
             <input

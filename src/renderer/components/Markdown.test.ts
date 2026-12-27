@@ -3,7 +3,7 @@
 // renderMarkdownHtml runs marked + DOMPurify, so it needs a DOM.
 
 import { describe, expect, it } from 'vitest';
-import { localPathFromHref, renderMarkdownHtml } from './Markdown';
+import { isolateStrippedTags, localPathFromHref, renderMarkdownHtml } from './Markdown';
 
 describe('renderMarkdownHtml', () => {
   it('keeps a reply that is only disallowed raw HTML visible', () => {
@@ -38,6 +38,31 @@ describe('renderMarkdownHtml', () => {
   it('still strips genuinely dangerous HTML', () => {
     const html = renderMarkdownHtml('<script>alert(1)</script>');
     expect(html).not.toMatch(/<script/);
+  });
+});
+
+describe('tags wrapped around markdown', () => {
+  it('parses the paragraph directly under an <output> tag', () => {
+    const html = renderMarkdownHtml(
+      'Done.\n\n<output name="pr_url">\n**Branch:** https://example.com/b\n**Into:** `master`\n\n- one\n</output>\nAfter **that**.',
+    );
+    expect(html).toContain('<strong>Branch:</strong>');
+    expect(html).toContain('href="https://example.com/b"');
+    expect(html).toContain('<br>');
+    expect(html).toContain('<code>master</code>');
+    expect(html).toContain('<strong>that</strong>');
+    expect(html).not.toContain('**');
+    expect(html).not.toContain('output');
+  });
+
+  it('leaves tags inside a code fence untouched', () => {
+    const source = '```\n<output name="x">\nbody\n</output>\n```';
+    expect(isolateStrippedTags(source)).toBe(source);
+  });
+
+  it('leaves tags we render as HTML blocks', () => {
+    const source = '<div>\n**raw**\n</div>';
+    expect(isolateStrippedTags(source)).toBe(source);
   });
 });
 

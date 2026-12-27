@@ -79,13 +79,13 @@ describe('nodeHost', () => {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  it('reads registry tokens from the environment and never writes one', () => {
+  it('reads registry tokens from the environment and never writes one', async () => {
     // A CI data directory is routinely cached and uploaded as an artifact; a
     // bearer token written into it would travel with it.
     process.env.OVERCLI_REGISTRY_TOKEN_ACME_FLOWS = 'sekrit';
     const h = nodeHost({ dataDir: '/tmp/x' });
     expect(h.secrets.get('acme-flows')).toBe('sekrit');
-    expect(h.secrets.set('acme-flows', 'other')).toBe(false);
+    expect(await h.secrets.set('acme-flows', 'other')).toBe(false);
     delete process.env.OVERCLI_REGISTRY_TOKEN_ACME_FLOWS;
   });
 

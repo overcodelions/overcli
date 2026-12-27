@@ -9,6 +9,7 @@
 // If we need comment preservation later, switch to the yaml package's
 // Document AST API.
 
+import { parseStepEffort } from '../effort';
 import { parse as yamlParse, stringify as yamlStringify } from 'yaml';
 
 import { liftMissingModel } from '../modelCatalog';
@@ -54,6 +55,7 @@ interface YamlStep {
   pause_before?: unknown;
   only_if_changed?: unknown;
   turbo?: unknown;
+  effort?: unknown;
   hands_off?: unknown;
   output?: unknown;
 }
@@ -197,6 +199,7 @@ function parseStep(raw: unknown, idx: number): FlowStep {
     pauseBefore: asBoolean(r.pause_before),
     onlyIfChanged: r.only_if_changed === true ? true : undefined,
     turbo: asBoolean(r.turbo),
+    effort: parseStepEffort(r.effort),
     handsOff: parseHandsOff(r.hands_off),
     output: asString(r.output),
   };
@@ -410,6 +413,7 @@ function serializeStep(s: FlowStep): Record<string, unknown> {
   if (s.pauseBefore) out.pause_before = true;
   if (s.onlyIfChanged) out.only_if_changed = true;
   if (s.turbo) out.turbo = true;
+  if (s.effort) out.effort = s.effort;
   if (s.handsOff?.length) out.hands_off = s.handsOff;
   out.output = s.output;
   return out;

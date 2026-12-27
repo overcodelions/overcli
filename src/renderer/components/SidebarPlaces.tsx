@@ -14,6 +14,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
+import { useShallow } from 'zustand/react/shallow';
 
 import { useStore } from '../store';
 import { useRunningMap } from '../runnersStore';
@@ -30,6 +31,8 @@ import { conversationActivityAt, conversationPromptAt } from '../conversationLoo
 import { partitionSleeping } from '../sidebarSleep';
 import { starredFlowsForPlace } from '../placeFlows';
 import { ConversationRow } from './ConversationRow';
+import { RepoSyncPopover } from './RepoSyncPopover';
+import { useRepoSyncStore } from '../repoSyncStore';
 import { RUNNING_MARKER_COLOR, SidebarMarker } from './SidebarMarker';
 import { byLatestPrompt, flowRunPromptedAt, isAgentConversation } from './sidebarItems';
 import { useFlip } from './useFlip';
@@ -117,12 +120,18 @@ interface PlaceRowProps {
 export function PlaceRow(props: PlaceRowProps) {
   const { ref_, kind, expanded, status, activityAt, now, pinned, actions, current, nested } = props;
   const name = placeName(ref_);
-  const [menu, setMenu] = useState<'add' | 'more' | 'context' | null>(null);
+  const [menu, setMenu] = useState<'add' | 'more' | 'context' | 'sync' | null>(null);
+  const row = useRef<HTMLDivElement>(null);
   const [contextAt, setContextAt] = useState<{ x: number; y: number } | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
   const addAnchor = useRef<HTMLButtonElement>(null);
   const moreAnchor = useRef<HTMLButtonElement>(null);
   const path = ref_.kind === 'project' ? ref_.project.path : ref_.workspace.rootPath;
+  const syncable = (ref_.kind === 'project' ? [ref_.project] : ref_.members).filter((p) => !isEverydayProject(p));
+  const behindEach = useRepoSyncStore(useShallow((s) => syncable.map((p) => s.repos[p.path]?.status?.behind ?? 0)));
+  const behind = behindEach.reduce((n, b) => n + b, 0);
+  const behindRepos = syncable.flatMap((p, i) => (behindEach[i] > 0 ? [`${p.name} ${behindEach[i]}`] : []));
+  const canSync = kind === 'workspace' ? syncable.length > 0 : kind === 'repo';
   const flowItems = usePlaceFlowItems(ref_, menu === 'add' || menu === 'context');
 
   // Hints say what you get, not what kind of thing it is. The one instant
@@ -154,6 +163,7 @@ export function PlaceRow(props: PlaceRowProps) {
         ]
       : []),
     ...(actions.onEdit ? [{ label: 'Edit member projects…', onSelect: actions.onEdit }] : []),
+    ...(canSync ? [{ label: kind === 'workspace' ? 'Sync repos…' : 'Sync repo…', onSelect: () => setMenu('sync') }] : []),
     ...(actions.onExplore ? [{ label: 'Explore files', onSelect: actions.onExplore }] : []),
     ...(path ? [{ label: 'Show in Finder', onSelect: () => void window.overcli.invoke('fs:openInFinder', path) }] : []),
     ...(actions.onDocuments ? [{ label: actions.onDocuments.label, onSelect: actions.onDocuments.run }] : []),
@@ -165,6 +175,7 @@ export function PlaceRow(props: PlaceRowProps) {
   return (
     <div className={nested ? '' : 'mt-px'}>
       <div
+        ref={row}
         className={
           'group relative flex h-7 items-center gap-1.5 rounded pl-1 pr-1 ' +
           (current ? 'bg-card-strong/70 ' : 'hover:bg-card-strong ') +
@@ -205,32 +216,76 @@ export function PlaceRow(props: PlaceRowProps) {
           </span>
           {props.workerLive && <RunningIndicator activityLabel="A worker is working here" />}
         </button>
-        <span className={'flex flex-shrink-0 items-center gap-1.5 ' + (menu ? 'hidden' : 'group-hover:hidden group-focus-within:hidden')}>
-          <StatusSummary status={status} ago={agoLabel(activityAt, now)} />
-        </span>
-        <span className={'flex-shrink-0 items-center gap-0.5 ' + (menu ? 'flex' : 'hidden group-hover:flex group-focus-within:flex')}>
+        {/* Outside the hover swap, so it's still there to click. */}
+        {behind > 0 && (
           <button
-            ref={addAnchor}
-            onClick={() => setMenu((m) => (m === 'add' ? null : 'add'))}
-            className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-elevated hover:text-ink"
-            title={`New in ${name}`}
-            aria-label={`New in ${name}`}
-            aria-haspopup="menu"
-            aria-expanded={menu === 'add'}
+            data-sync-toggle
+            onClick={() => setMenu((m) => (m === 'sync' ? null : 'sync'))}
+            className={
+              'flex h-4 flex-shrink-0 items-center rounded-full px-1.5 text-[10px] tabular-nums hover:bg-accent/20 hover:text-accent ' +
+              // The workspace speaks for its repos; theirs repeat it quietly.
+              (kind === 'workspace' ? 'bg-accent/10 text-accent' : 'text-ink-faint')
+            }
+            title={
+              kind === 'workspace'
+                ? `${behindRepos.length} of ${syncable.length} repos behind: ${behindRepos.join(', ')}. Click to sync.`
+                : `${behind} commit${behind === 1 ? '' : 's'} behind upstream. Click to sync.`
+            }
+            aria-label={`${name} is ${behind} commit${behind === 1 ? '' : 's'} behind. Sync`}
+            aria-haspopup="dialog"
+            aria-expanded={menu === 'sync'}
           >
-            <PlusIcon />
+            ↓{behind}
           </button>
-          <button
-            ref={moreAnchor}
-            onClick={() => setMenu((m) => (m === 'more' ? null : 'more'))}
-            className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-elevated hover:text-ink"
-            title={`More for ${name}`}
-            aria-label={`More for ${name}`}
-            aria-haspopup="menu"
-            aria-expanded={menu === 'more'}
+        )}
+        {/* Beside a count, status and buttons share one slot as wide as the
+            wider of them, so hovering can't move the count from under you. */}
+        <span className={behind > 0 ? 'grid flex-shrink-0 items-center justify-items-end' : 'contents'}>
+          <span
+            className={
+              'flex flex-shrink-0 items-center gap-1.5 ' +
+              (behind > 0
+                ? `col-start-1 row-start-1 ${menu ? 'invisible' : 'group-hover:invisible group-focus-within:invisible'}`
+                : menu
+                  ? 'hidden'
+                  : 'group-hover:hidden group-focus-within:hidden')
+            }
           >
-            <DotsIcon />
-          </button>
+            <StatusSummary status={status} ago={agoLabel(activityAt, now)} />
+          </span>
+          <span
+            className={
+              'flex-shrink-0 items-center gap-0.5 ' +
+              (behind > 0
+                ? `col-start-1 row-start-1 flex ${menu ? '' : 'invisible group-hover:visible group-focus-within:visible'}`
+                : menu
+                  ? 'flex'
+                  : 'hidden group-hover:flex group-focus-within:flex')
+            }
+          >
+            <button
+              ref={addAnchor}
+              onClick={() => setMenu((m) => (m === 'add' ? null : 'add'))}
+              className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-elevated hover:text-ink"
+              title={`New in ${name}`}
+              aria-label={`New in ${name}`}
+              aria-haspopup="menu"
+              aria-expanded={menu === 'add'}
+            >
+              <PlusIcon />
+            </button>
+            <button
+              ref={moreAnchor}
+              onClick={() => setMenu((m) => (m === 'more' ? null : 'more'))}
+              className="flex h-6 w-6 items-center justify-center rounded text-ink-muted hover:bg-surface-elevated hover:text-ink"
+              title={`More for ${name}`}
+              aria-label={`More for ${name}`}
+              aria-haspopup="menu"
+              aria-expanded={menu === 'more'}
+            >
+              <DotsIcon />
+            </button>
+          </span>
         </span>
       </div>
       {menu === 'add' && (
@@ -245,6 +300,7 @@ export function PlaceRow(props: PlaceRowProps) {
         />
       )}
       {menu === 'more' && <PopMenu anchor={moreAnchor} items={moreItems} onClose={() => setMenu(null)} />}
+      {menu === 'sync' && <RepoSyncPopover anchor={row} name={name} projects={syncable} onClose={() => setMenu(null)} />}
       {menu === 'context' && contextAt && (
         <PopMenu
           anchor={moreAnchor}

@@ -295,6 +295,14 @@ describe('lintFlow — artifact named but not readable', () => {
   });
 });
 
+describe('lintFlow — turbo over effort', () => {
+  it('flags only an effort turbo would lower', () => {
+    expect(rules(flow([step({ turbo: true, effort: 'high' })]))).toEqual(['turbo-overrides-effort']);
+    expect(rules(flow([step({ turbo: true, effort: 'low' })]))).toEqual([]);
+    expect(rules(flow([step({ effort: 'high' })]))).toEqual([]);
+  });
+});
+
 describe('lintFlow — edge cases', () => {
   it('returns nothing for a flow with no steps', () => {
     expect(lintFlow(flow([]))).toEqual([]);

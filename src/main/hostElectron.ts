@@ -13,7 +13,8 @@ import { app, Notification, safeStorage } from 'electron';
 import { log } from './diagnostics';
 import { setHost, type HostEnv, type HostSecrets } from './host';
 import { withWebhookNotify } from './webhookNotify';
-import type { SecretCipher } from './services/machineSecrets';
+import { Keychain, inOrder } from './keychain';
+import { loadSecretCiphertext, type SecretCipher } from './services/machineSecrets';
 
 function authFilePath(): string {
   return path.join(app.getPath('userData'), 'flows-registry-auth.json');
@@ -40,39 +41,64 @@ function writeStore(s: Stored): void {
   fs.renameSync(tmp, p);
 }
 
+const keychain = new Keychain(safeStorage);
+const secretWrites = inOrder();
+
 const electronSecrets: HostSecrets = {
   get(key) {
     const enc = readStore().entries[key];
     if (!enc) return null;
-    const buf = Buffer.from(enc, 'base64');
     try {
-      return safeStorage.isEncryptionAvailable() ? safeStorage.decryptString(buf) : buf.toString('utf-8');
+      return keychain.missing() ? Buffer.from(enc, 'base64').toString('utf-8') : keychain.decrypt(enc);
     } catch {
       return null;
     }
   },
   set(key, value) {
-    const s = readStore();
-    if (value == null || value === '') {
-      delete s.entries[key];
-    } else if (safeStorage.isEncryptionAvailable()) {
-      s.entries[key] = safeStorage.encryptString(value).toString('base64');
-    } else {
-      s.entries[key] = Buffer.from(value, 'utf-8').toString('base64');
-    }
-    writeStore(s);
-    return true;
+    return secretWrites(async () => {
+      let entry: string | undefined;
+      if (value) {
+        await keychain.unlock();
+        entry = keychain.available() ? await keychain.encrypt(value) : Buffer.from(value, 'utf-8').toString('base64');
+      }
+      const s = readStore();
+      if (entry) s.entries[key] = entry;
+      else delete s.entries[key];
+      writeStore(s);
+      return true;
+    });
   },
 };
 
 /// The keychain, for callers that must NOT fall back to plain text when it is
 /// unavailable — the services pane's secret machine values. `electronSecrets`
 /// above degrades to base64 on purpose; this does not.
-export const electronSecretCipher: SecretCipher = {
-  available: () => safeStorage.isEncryptionAvailable(),
-  encrypt: (plain) => safeStorage.encryptString(plain).toString('base64'),
-  decrypt: (cipher) => safeStorage.decryptString(Buffer.from(cipher, 'base64')),
-};
+export const electronSecretCipher: SecretCipher = keychain;
+
+/// Long enough to answer a keychain prompt, short enough that ignoring one
+/// doesn't keep the app from opening. The unlock carries on regardless.
+const UNLOCK_WAIT_MS = 15_000;
+
+/// Open everything stored, before anything can ask for it. Leaves the keychain
+/// alone when nothing is.
+export async function unlockStoredSecrets(): Promise<void> {
+  const stored = [
+    ...Object.values(readStore().entries),
+    ...Object.values(loadSecretCiphertext(app.getPath('userData'))),
+  ];
+  if (stored.length === 0) return;
+  let timer: NodeJS.Timeout | undefined;
+  await Promise.race([
+    keychain.unlock(stored),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        log('warn', 'host.secrets', 'The keychain has not answered; opening without the stored secrets for now.');
+        resolve();
+      }, UNLOCK_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+}
 
 /// Build the Electron host. `onNotifyClick` is how index.ts brings its window
 /// forward when the user clicks the notification — the host cannot know about

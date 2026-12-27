@@ -37,7 +37,7 @@ export function useTestHost(dataDir: string | (() => string)): TestHostHandle {
     dataDir: () => (typeof dataDir === 'function' ? dataDir() : dataDir),
     secrets: {
       get: (key) => handle.secrets.get(key) ?? null,
-      set: (key, value) => {
+      set: async (key, value) => {
         if (value == null || value === '') handle.secrets.delete(key);
         else handle.secrets.set(key, value);
         return true;

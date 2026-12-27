@@ -60,13 +60,13 @@ function run(): FlowRun {
 }
 
 function harness(pending: { value: boolean }) {
-  const sends: Array<{ prompt: string; turbo?: boolean; enabledTools?: string[] }> = [];
+  const sends: Array<{ prompt: string; turbo?: boolean; effortLevel?: string; enabledTools?: string[] }> = [];
   const runner = {
     prewarm: () => {},
     dropIfPrewarmed: () => {},
     isTurnPending: () => pending.value,
-    send: (args: { prompt: string; turbo?: boolean; enabledTools?: string[] }) => {
-      sends.push({ prompt: args.prompt, turbo: args.turbo, enabledTools: args.enabledTools });
+    send: (args: { prompt: string; turbo?: boolean; effortLevel?: string; enabledTools?: string[] }) => {
+      sends.push({ prompt: args.prompt, turbo: args.turbo, effortLevel: args.effortLevel, enabledTools: args.enabledTools });
       return { ok: true as const };
     },
   };
@@ -131,6 +131,18 @@ describe('the missing-output nudge', () => {
     // the nudge outside the step's tools.
     expect(h.sends[0].turbo).toBe(true);
     expect(h.sends[0].enabledTools).toEqual(['Read']);
+  });
+
+  it("carries the step's effort, and none to a backend without the setting", async () => {
+    for (const [backend, sent] of [['claude', 'high'], ['gemini', undefined]] as const) {
+      const h = harness({ value: false });
+      h.r.flowSnapshot.participants[0].backend = backend;
+      h.r.flowSnapshot.steps[0].effort = 'high';
+      h.rt.observeEvent(idle);
+      await flush();
+      expect(h.sends).toHaveLength(1);
+      expect(h.sends[0].effortLevel).toBe(sent);
+    }
   });
 });
 

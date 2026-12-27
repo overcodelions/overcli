@@ -16,6 +16,7 @@ const { handlers, storeStateRef } = vi.hoisted(() => ({
 }));
 
 vi.mock('electron', () => ({
+  safeStorage: { isAsyncEncryptionAvailable: async () => false },
   app: {
     getPath: vi.fn(() => os.tmpdir()),
     getName: vi.fn(() => 'overcli'),

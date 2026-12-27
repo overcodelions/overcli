@@ -688,6 +688,43 @@ export interface Colosseum {
 /// already shell out to git for the diff.
 export type RemoteKind = 'github' | 'other' | 'none';
 
+/// A checkout against its upstream branch, as of the last fetch.
+export interface RepoSyncStatus {
+  isRepo: boolean;
+  /// Top folder of the checkout; a project can be a folder inside a repo.
+  root: string;
+  /// Empty on a detached HEAD.
+  branch: string;
+  /// Null when none is set, or the remote branch is gone.
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  /// The branch the remote calls its own: main, master, whatever it is.
+  defaultBranch?: string;
+  /// Tracked files with uncommitted changes. Untracked ones don't count.
+  changed: number;
+  /// Edits stashed here to get them out of a sync's way, not put back yet.
+  setAside?: { stash: string; branch: string };
+  fetchError?: string;
+}
+
+/// One uncommitted change that is keeping a checkout from moving.
+export interface RepoEdit {
+  /// From the top of the repo.
+  path: string;
+  /// Not in HEAD, so there is no earlier version to go back to.
+  added: boolean;
+  /// Null for a binary file.
+  additions: number | null;
+  deletions: number | null;
+  /// The commits waiting upstream change this file too.
+  incoming: boolean;
+}
+
+export type RepoSwitchResult = { ok: true; from: string; moved: number } | { ok: false; error: string };
+
+export type RepoFastForwardResult = { ok: true; moved: number } | { ok: false; error: string };
+
 /// Why an init did not happen. The renderer picks its wording from this
 /// rather than from the error string: "couldn't start a history" has several
 /// causes with completely different remedies (install something / pick a
@@ -2303,6 +2340,21 @@ export interface IPCInvokeMap {
     /// here means "unknown", not "not a repo" — don't record it as fact.
     probeFailed?: boolean;
   };
+  /// Where a checkout stands against its upstream, fetching first if asked.
+  'git:repoSyncStatus': (args: { cwd: string; fetch?: boolean }) => RepoSyncStatus;
+  /// Fast-forward a checkout to its upstream as last fetched. One with edits
+  /// is refused unless `keepEdits`, and then git still refuses to touch them.
+  'git:fastForwardRepo': (args: { cwd: string; keepEdits?: boolean }) => RepoFastForwardResult;
+  /// The edits holding a checkout back, and one of them as a diff.
+  'git:repoEdits': (args: { cwd: string }) => RepoEdit[];
+  'git:repoEditDiff': (args: { cwd: string; path: string }) => string;
+  /// Stash the edits, then pull or go to the default branch. If that second
+  /// step fails the edits are put straight back.
+  'git:stashAndMove': (args: { cwd: string; to: 'upstream' | 'default' }) => RepoSwitchResult;
+  /// Return stashed edits to the branch they came from.
+  'git:putBackEdits': (args: { cwd: string; stash: string }) => { ok: true } | { ok: false; error: string };
+  /// Put a clean checkout on its default branch, then fast-forward that.
+  'git:switchToDefault': (args: { cwd: string }) => RepoSwitchResult;
   'git:workspaceCommitStatus': (args: {
     projects: Array<{
       name: string;

@@ -40,7 +40,7 @@ const envSecrets: HostSecrets = {
   // dies with the job) or persist it to disk (which is the thing we are
   // avoiding). Reported rather than thrown so `flows:setRegistryAuth` can say
   // "set $OVERCLI_REGISTRY_TOKEN_X instead" rather than crashing the run.
-  set() {
+  async set() {
     return false;
   },
 };

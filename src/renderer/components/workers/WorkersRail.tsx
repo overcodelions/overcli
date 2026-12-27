@@ -31,7 +31,6 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useFlowsStore } from "../../flowsStore";
 import { useOrchestratorStore } from "../../orchestratorStore";
-import { liveOrchestratorBatches, movingLine, tallyOf } from "../../orchestratorTally";
 import { useRunningMap } from "../../runnersStore";
 import { useTickingNow } from "../../hooks";
 import { isYours, othersLabel, STATE_LABEL, useOrgTab, useOthersOpen, type OrgSelection, type OrgWorker } from "./org/orgTabStore";
@@ -99,13 +98,7 @@ export function WorkersRail({
   const runsLoaded = useFlowsStore((s) => s.runsLoaded);
   const runners = useRunningMap();
   const orchestrations = useOrchestratorStore((s) => s.orchestrations);
-  // The Orchestrator lives here too, pinned above the crew: it is the general
-  // worker — no persona, no schedule, runs whatever batch you hand it. While
-  // it is open the rail stays, and nothing below it reads as selected.
-  const detailMode = useStore((s) => s.detailMode);
-  const onWorkers = detailMode === "workers";
   const labs = useStore((s) => s.settings.labs);
-  const showOrchestrator = labOn(labs, "orchestrator") || detailMode === "orchestrator";
 
   // Search lives in the expanded rail only: a query needs somewhere to show
   // its results, and 64px is not it. Collapsing drops the query so the faces
@@ -205,8 +198,7 @@ export function WorkersRail({
   // lands on the decision without special-casing: the inbox opens the oldest
   // one first.
   const onScreen = (id: string) =>
-    onWorkers &&
-    ((view === "today" && inboxWorkerId === id) || (view === "worker" && selectedWorkerId === id));
+    (view === "today" && inboxWorkerId === id) || (view === "worker" && selectedWorkerId === id);
 
   // A team holding the worker on screen shows its members, so that worker
   // is never hidden inside a closed team.
@@ -246,7 +238,7 @@ export function WorkersRail({
       label="Processes"
       title="Processes · work that moves through several teams and your decisions, stage by stage"
       expanded={expanded}
-      active={onWorkers && view === "processes"}
+      active={view === "processes"}
       onClick={() => showProcesses(null)}
       icon={<ProcessesIcon />}
     />
@@ -264,69 +256,21 @@ export function WorkersRail({
     />
   );
 
+  // The Org tab: the org servers' workers take the rail's place, whether or
+  // not anyone is hired on this Mac.
+  if (view === "orgServers") return <OrgRail expanded={expanded} toggle={toggle} />;
+
   // Nobody hired: Today, Queue, Shifts and Report all have nothing to show
   // (the pane is the hiring page whichever you pick), and search has nothing
   // to search. So the rail is only the empty chair, in the slot the first
   // face will take — and the navigation arrives with the first hire.
-  // Batches you launched yourself never reach the Workers queue, so this row
-  // is the only place on the rail that says they are still going — or that
-  // one stopped and is waiting on you.
-  const orchTally = tallyOf(liveOrchestratorBatches(orchestrations));
-  const orchMoving = movingLine(orchTally);
-  const orchestratorButton = showOrchestrator && (
-    <RailButton
-      label="Orchestrator"
-      detail={
-        !expanded
-          ? undefined
-          : orchTally.needsYou > 0
-            ? `${orchTally.needsYou} need${orchTally.needsYou === 1 ? "s" : ""} you${orchMoving ? ` · ${orchMoving}` : ""}`
-            : orchMoving || "Runs any batch you hand it"
-      }
-      badge={
-        orchTally.needsYou > 0 ? (
-          <span className="absolute -right-1 -top-1 min-w-[14px] rounded-full bg-amber-400 px-[3px] text-center text-[9px] font-bold leading-[14px] text-black">
-            {orchTally.needsYou}
-          </span>
-        ) : orchTally.running > 0 ? (
-          <span
-            title={orchMoving}
-            className="absolute right-0 top-0 h-1.5 w-1.5 animate-pulse rounded-full bg-accent"
-          />
-        ) : null
-      }
-      title="The general worker: hand it a list and a flow, and it runs them side by side"
-      expanded={expanded}
-      active={detailMode === "orchestrator"}
-      onClick={() => useStore.getState().setDetailMode("orchestrator")}
-      icon={<OrchestratorIcon />}
-    />
-  );
-
-  // Every other control on the rail is a Workers view. From the Orchestrator,
-  // a click on one of them has to come back to the Workers tab first — the
-  // capture phase does that once here instead of in every handler.
-  const leaveOrchestrator = (e: React.MouseEvent) => {
-    if (detailMode !== "orchestrator") return;
-    const target = e.target as HTMLElement;
-    if (target.closest("[data-orchestrator-button]")) return;
-    if (!target.closest("button, a")) return;
-    useStore.getState().setDetailMode("workers");
-  };
-
-  // The Org tab: the org servers' workers take the rail's place, whether or
-  // not anyone is hired on this Mac.
-  if (onWorkers && view === "orgServers") return <OrgRail expanded={expanded} toggle={toggle} />;
-
   if (noCrew) {
     return (
       <nav
         aria-label="Workers"
-        onClickCapture={leaveOrchestrator}
         className="flex h-full flex-col border-r border-card bg-surface-muted py-2"
       >
         <div className="flex flex-col gap-0.5 px-2">
-          {orchestratorButton && <div data-orchestrator-button>{orchestratorButton}</div>}
           {/* A team hires its own members, so New offers one with nobody hired. */}
           <NewButton expanded={expanded} first />
           {processesButton}
@@ -340,22 +284,15 @@ export function WorkersRail({
   return (
     <nav
       aria-label="Workers"
-      onClickCapture={leaveOrchestrator}
       className="flex h-full flex-col border-r border-card bg-surface-muted py-2"
     >
       <div className="flex flex-col gap-0.5 px-2">
-        {orchestratorButton && (
-          <>
-            <div data-orchestrator-button>{orchestratorButton}</div>
-            <div className="mx-1 my-1 h-px shrink-0 bg-card" />
-          </>
-        )}
         <RailButton
           label="Today"
           detail={needsYou > 0 ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : undefined}
           title="Where the crew is right now, and what it has done today"
           expanded={expanded}
-          active={onWorkers && view === "today" && !inboxWorkerId}
+          active={view === "today" && !inboxWorkerId}
           onClick={showToday}
           icon={<TodayIcon />}
           badge={
@@ -375,7 +312,7 @@ export function WorkersRail({
           label="Queue"
           title="Every job the crew has run — filter it, find it, act on it"
           expanded={expanded}
-          active={onWorkers && view === "queue"}
+          active={view === "queue"}
           onClick={showQueue}
           icon={<QueueIcon />}
         />
@@ -1043,9 +980,7 @@ function NewMenuItem({
 /// a number on screen; Away is a strip of its own only while you are away,
 /// the one time it matters.
 function RailFooter({ expanded, onToggleExpanded }: { expanded: boolean; onToggleExpanded: () => void }) {
-  const onWorkers = useStore((s) => s.detailMode === "workers");
-  const storeView = useWorkersStore((s) => s.view);
-  const view = onWorkers ? storeView : null;
+  const view = useWorkersStore((s) => s.view);
   const showCalendar = useWorkersStore((s) => s.showCalendar);
   const showFunds = useWorkersStore((s) => s.showFunds);
   const showReport = useWorkersStore((s) => s.showReport);
@@ -1484,19 +1419,6 @@ function PotIcon() {
       <path d="M2.4 4.3h9.2l-1 6.4a1.4 1.4 0 0 1-1.4 1.2H4.8a1.4 1.4 0 0 1-1.4-1.2z" />
       <path d="M1.6 4.3h10.8" />
       <path d="M4 8.4h6" opacity="0.55" />
-    </svg>
-  );
-}
-
-/// One node fanning out to three — a batch run side by side.
-function OrchestratorIcon() {
-  return (
-    <svg viewBox="0 0 14 14" aria-hidden className={ICON} fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round">
-      <circle cx="7" cy="2.6" r="1.3" />
-      <circle cx="2.4" cy="11.4" r="1.3" />
-      <circle cx="7" cy="11.4" r="1.3" />
-      <circle cx="11.6" cy="11.4" r="1.3" />
-      <path d="M7 3.9v6.2M7 6.6H2.4v3.5M7 6.6h4.6v3.5" />
     </svg>
   );
 }

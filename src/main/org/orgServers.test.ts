@@ -79,12 +79,12 @@ describe('ids and chat names', () => {
 });
 
 describe('signing in, out and removing', () => {
-  it('adds a second server with its own token, and signs in to a known one in place', () => {
+  it('adds a second server with its own token, and signs in to a known one in place', async () => {
     const told: AppSettings[] = [];
     onOrgServersChanged((s) => told.push(s));
-    expect(rememberSignIn('https://overgo.acme.example', 'ocli_one', { org: 'Acme', name: 'Pat' })).toMatchObject({ ok: true, entry: { id: 'primary' } });
-    expect(rememberSignIn('http://localhost:7420', 'ocli_two', { org: 'Acme Labs' })).toMatchObject({ ok: true, entry: { id: 'localhost-7420' } });
-    expect(rememberSignIn('https://overgo.acme.example/', 'ocli_three')).toMatchObject({ ok: true, entry: { id: 'primary', name: 'Acme', who: 'Pat' } });
+    expect(await rememberSignIn('https://overgo.acme.example', 'ocli_one', { org: 'Acme', name: 'Pat' })).toMatchObject({ ok: true, entry: { id: 'primary' } });
+    expect(await rememberSignIn('http://localhost:7420', 'ocli_two', { org: 'Acme Labs' })).toMatchObject({ ok: true, entry: { id: 'localhost-7420' } });
+    expect(await rememberSignIn('https://overgo.acme.example/', 'ocli_three')).toMatchObject({ ok: true, entry: { id: 'primary', name: 'Acme', who: 'Pat' } });
     expect(listOrgServers().map((e) => e.id)).toEqual(['primary', 'localhost-7420']);
     expect(orgTokenFor('primary')).toBe('ocli_three');
     expect(orgTokenFor('localhost-7420')).toBe('ocli_two');
@@ -94,29 +94,29 @@ describe('signing in, out and removing', () => {
     expect(told.length).toBe(3);
   });
 
-  it('refuses an address that would send the token in the clear', () => {
-    expect(rememberSignIn('http://overgo.acme.example', 'ocli_x')).toMatchObject({ ok: false });
+  it('refuses an address that would send the token in the clear', async () => {
+    expect(await rememberSignIn('http://overgo.acme.example', 'ocli_x')).toMatchObject({ ok: false });
     expect(listOrgServers()).toEqual([]);
   });
 
-  it('signs out keeping the server (its chat switch off), and removes it with its token', () => {
-    rememberSignIn('https://a.example', 'ocli_a', { org: 'A' });
-    rememberSignIn('https://b.example', 'ocli_b', { org: 'B' });
+  it('signs out keeping the server (its chat switch off), and removes it with its token', async () => {
+    await rememberSignIn('https://a.example', 'ocli_a', { org: 'A' });
+    await rememberSignIn('https://b.example', 'ocli_b', { org: 'B' });
     updateOrgServer('b-example', { inChats: true });
     saveOrgServers(listOrgServers(), 'b-example');
     expect(settings.orgServerUrl).toBe('https://b.example');
-    forgetOrgServer('b-example');
+    await forgetOrgServer('b-example');
     expect(listOrgServers().find((e) => e.id === 'b-example')).toMatchObject({ inChats: false });
     expect(orgServerAccess('b-example')).toMatchObject({ ok: false, signIn: true, error: expect.stringContaining('Sign in to B again') });
-    forgetOrgServer('b-example', true);
+    await forgetOrgServer('b-example', true);
     expect(listOrgServers().map((e) => e.id)).toEqual(['primary']);
     expect(settings.orgServerUrl).toBe('https://a.example');
     expect(orgServerAccess('b-example')).toMatchObject({ ok: false, error: expect.stringContaining('no longer on your list') });
   });
 
-  it('uses $OVERCLI_ORG_TOKEN for the default server only', () => {
-    rememberSignIn('https://a.example', 'ocli_a');
-    rememberSignIn('https://b.example', 'ocli_b');
+  it('uses $OVERCLI_ORG_TOKEN for the default server only', async () => {
+    await rememberSignIn('https://a.example', 'ocli_a');
+    await rememberSignIn('https://b.example', 'ocli_b');
     process.env.OVERCLI_ORG_TOKEN = 'ocli_env';
     expect(orgTokenFor('primary')).toBe('ocli_env');
     expect(orgTokenFor('b-example')).toBe('ocli_b');

@@ -324,8 +324,8 @@ export function installNavHistory(): () => void {
 /// otherwise) also meant the button did different things depending on state
 /// you can't see.
 ///
-/// Generic tab clicks open their roots. Chat is the exception: after Services
-/// or Workers, it may resume the content those tabs interrupted.
+/// Generic tab clicks open their roots. Chat is the exception: after Services,
+/// Workers or the Orchestrator, it may resume the content those tabs interrupted.
 ///
 /// `toRoot` stays owned by the title bar, which is where each tab's idea of
 /// its front page belongs.
@@ -342,6 +342,7 @@ export function navigateToTab(
     // A worker-owned run is different: it belongs to Workers, not Chat, so
     // leaving one for Services must clear any older Chat destination.
     const continuingDetour = departure.detailMode === 'services' ||
+      departure.detailMode === 'orchestrator' ||
       (departure.detailMode === 'workers' && departure.activeRunId === null);
     if (!continuingDetour) {
       useNavHistory.setState({
@@ -352,12 +353,16 @@ export function navigateToTab(
   toRoot();
 }
 
-/// Resume the conversation or Flows-owned run interrupted by Services or
-/// Workers. Worker-owned runs stay owned by the Workers tab.
+/// Resume the conversation or Flows-owned run interrupted by Services,
+/// Workers or the Orchestrator. Worker-owned runs stay owned by the Workers tab.
 export function navigateToChat(toRoot: () => void): void {
   flushPending();
   const { back, chatReturn, current } = useNavHistory.getState();
-  if (current?.detailMode !== 'services' && current?.detailMode !== 'workers') {
+  if (
+    current?.detailMode !== 'services' &&
+    current?.detailMode !== 'workers' &&
+    current?.detailMode !== 'orchestrator'
+  ) {
     toRoot();
     return;
   }

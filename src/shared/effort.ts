@@ -13,6 +13,22 @@ import type { AppSettings, Backend, EffortLevel } from './types';
 /// `turboSupported`.
 export const EFFORT_BACKENDS: readonly Backend[] = ['claude', 'codex'];
 
+/// The tiers a flow step can name. Auto isn't one: a step that wants it says
+/// nothing.
+export type StepEffort = Exclude<EffortLevel, ''>;
+export const STEP_EFFORTS: readonly StepEffort[] = ['low', 'medium', 'high', 'max'];
+
+/// A hand-written or drafted value, or undefined (Auto) when it isn't a tier.
+export function parseStepEffort(raw: unknown): StepEffort | undefined {
+  return STEP_EFFORTS.find((e) => e === raw);
+}
+
+/// The effort a step's turns are sent with. Dropped on a backend with no such
+/// setting, where a change between steps would relaunch the CLI for nothing.
+export function stepEffortFor(step: { effort?: StepEffort } | undefined, backend: Backend): StepEffort | undefined {
+  return effortSupported(backend) ? step?.effort : undefined;
+}
+
 export function effortSupported(backend: Backend): boolean {
   return EFFORT_BACKENDS.includes(backend);
 }
