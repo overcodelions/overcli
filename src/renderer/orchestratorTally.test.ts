@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Orchestration, OrchestrationItem } from '@shared/flows/orchestration';
-import { liveOrchestratorBatches, movingLine, tallyOf } from './orchestratorTally';
+import { liveOrchestratorBatches, movingLine, orchestratorBadge, tallyOf } from './orchestratorTally';
 
 const item = (status: OrchestrationItem['status']) =>
   ({ candidate: { id: status, title: status, prompt: '' }, flowId: 'f', status }) as OrchestrationItem;
@@ -17,6 +17,15 @@ describe('liveOrchestratorBatches', () => {
       b4: batch('b4', [item('running')], { origin: { kind: 'worker', workerId: 'w', workerName: 'W' } }),
     });
     expect(live.map((b) => b.id)).toEqual(['b2', 'b1']);
+  });
+
+  it('badges what needs you ahead of what is running, and nothing for queued alone', () => {
+    const running = batch('b1', [item('running'), item('queued')]);
+    const paused = batch('b2', [item('paused'), item('failed')]);
+    expect(orchestratorBadge([running, paused])).toEqual({ count: 2, tone: 'waiting' });
+    expect(orchestratorBadge([running])).toEqual({ count: 1, tone: 'running' });
+    expect(orchestratorBadge([batch('b3', [item('queued')])])).toBeUndefined();
+    expect(orchestratorBadge([])).toBeUndefined();
   });
 
   it('says what is moving', () => {

@@ -1,5 +1,5 @@
 // Counting batch items by who they wait on — shared by the Orchestrator
-// ledger, its rail row, and Today's line for batches you launched yourself.
+// ledger, its tab badge, and Today's line for batches you launched yourself.
 
 import type { Orchestration } from '@shared/flows/orchestration';
 
@@ -54,7 +54,18 @@ export function liveOrchestratorBatches(orchestrations: Record<string, Orchestra
     .sort((a, b) => b.createdAt - a.createdAt);
 }
 
-/// "1 running · 30 queued" — what is moving, for a rail row or a list line.
+/// The Orchestrator tab's count: what is waiting on you, else what is running.
+/// Queued items alone say nothing here; nothing is happening and nothing is
+/// asked of you.
+export function orchestratorBadge(
+  live: Orchestration[],
+): { count: number; tone: 'waiting' | 'running' } | undefined {
+  const t = tallyOf(live);
+  if (t.needsYou > 0) return { count: t.needsYou, tone: 'waiting' };
+  return t.running > 0 ? { count: t.running, tone: 'running' } : undefined;
+}
+
+/// "1 running · 30 queued" — what is moving, for a list line.
 export function movingLine(t: BatchTally): string {
   return [t.running > 0 && `${t.running} running`, t.queued > 0 && `${t.queued} queued`]
     .filter(Boolean)

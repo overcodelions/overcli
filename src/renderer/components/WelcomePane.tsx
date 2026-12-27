@@ -23,6 +23,7 @@ import { ResumeRow } from './ResumeRow';
 import { isEverydayProject } from '@shared/everydayProjects';
 import { LabsHint } from './LabsHint';
 import { ServicesHint } from './ServicesHint';
+import { RepoSyncPillRow } from './RepoSyncPillRow';
 import { HandoffCard } from './HandoffCard';
 import { handoffSettledBy, useHandoffsStore } from '../handoffsStore';
 import {
@@ -951,7 +952,19 @@ export function WelcomePane() {
         )}
         {!isEverydayFolder && <LabsHint />}
         {startHere}
-        <div className="mt-3 flex items-center gap-2 text-xs text-ink-muted justify-center flex-wrap">
+        <RepoSyncPillRow
+          className="mt-3"
+          always={!!focusedWorkspace}
+          paths={
+            focusedWorkspace
+              ? projects.filter((p) => focusedWorkspace.projectIds.includes(p.id)).map((p) => p.path)
+              : // The other modes fork their own tree, so what's on disk here
+                // isn't what they read.
+                selectedProject && !isNonGitProject && runMode === 'local'
+                ? [selectedProject.path]
+                : []
+          }
+        >
           <ContextPill
             label={focusedWorkspace?.name ?? selectedProject?.name ?? 'Pick project'}
             projects={projects}
@@ -1026,7 +1039,7 @@ export function WelcomePane() {
               />
             )
           )}
-        </div>
+        </RepoSyncPillRow>
         {agentProgress && (
           <div className="mt-2 text-[11px] text-ink-muted text-center">{agentProgress}</div>
         )}

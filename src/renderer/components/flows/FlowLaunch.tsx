@@ -12,6 +12,7 @@ import { useStore } from '../../store';
 import { useFlowsStore } from '../../flowsStore';
 import { flowStarKey } from '@shared/flows/schema';
 import { isEverydayProject } from '@shared/everydayProjects';
+import { RepoSyncPillRow } from '../RepoSyncPillRow';
 import { Composer } from '../Composer';
 import { BaseBranchSelect } from '../sheets/BaseBranchSelect';
 import { BranchCombobox } from '../sheets/BranchCombobox';
@@ -149,6 +150,11 @@ export function RunPanel({
             built for the editor's wide column and wraps into dangling
             arrows at this width. */}
         {isDraft && <FlowSpine flow={flow} />}
+
+        {/* Only the main tree can be behind: a worktree forks from origin. */}
+        {canUseWorktree && runIn === 'cwd' && (
+          <RepoSyncPillRow paths={baseBranchRepoPaths} className="mb-3" />
+        )}
 
         {/* Multi-line prompt with image attach / paste / drag-drop — the
             same Composer the chat uses, so a flow can be launched from a

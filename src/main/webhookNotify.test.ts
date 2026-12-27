@@ -38,7 +38,7 @@ vi.mock('./host', () => ({
         if (secrets.throws) throw new Error('keychain locked');
         return secrets.token;
       },
-      set: () => true,
+      set: async () => true,
     },
   }),
 }));

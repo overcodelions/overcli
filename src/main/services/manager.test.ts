@@ -58,7 +58,8 @@ const spec: ServiceSpec = {
 /// Stands in for the keychain: reversible, and visibly not the plain text.
 const fakeCipher = {
   available: () => true,
-  encrypt: (plain: string) => Buffer.from(`enc:${plain}`).toString('base64'),
+  unlock: async () => {},
+  encrypt: async (plain: string) => Buffer.from(`enc:${plain}`).toString('base64'),
   decrypt: (cipher: string) => Buffer.from(cipher, 'base64').toString('utf8').replace(/^enc:/, ''),
 };
 
@@ -66,16 +67,16 @@ describe('ServicesManager machine values', () => {
   const secretsFile = () => path.join(dataDir, 'services', 'machine-secrets.json');
   const plainFile = () => path.join(dataDir, 'services', 'machine.json');
 
-  it('keeps secrets out of the plain file and out of what the pane sees', () => {
+  it('keeps secrets out of the plain file and out of what the pane sees', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([
+    await mgr.saveMachineValues([
       { name: 'DB_PASSWORD', secret: true, value: 'hunter2hunter2' },
       { name: 'SQS_PREFIX', secret: false, value: 'lionel' },
     ]);
 
     expect(fs.readFileSync(plainFile(), 'utf8')).not.toContain('hunter2');
     expect(fs.readFileSync(secretsFile(), 'utf8')).not.toContain('hunter2');
-    expect(mgr.machineValues()).toEqual({
+    expect((await mgr.machineValues())).toEqual({
       entries: [
         { name: 'DB_PASSWORD', secret: true, stored: true },
         { name: 'SQS_PREFIX', secret: false, value: 'lionel' },
@@ -84,14 +85,14 @@ describe('ServicesManager machine values', () => {
     });
   });
 
-  it('keeps a stored secret when it comes back without a value', () => {
+  it('keeps a stored secret when it comes back without a value', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([{ name: 'API_TOKEN', secret: true, value: 'abcdefgh1234' }]);
-    mgr.saveMachineValues([{ name: 'API_TOKEN', secret: false }]);
-    expect(mgr.machineValues().entries).toEqual([{ name: 'API_TOKEN', secret: true, stored: true }]);
+    await mgr.saveMachineValues([{ name: 'API_TOKEN', secret: true, value: 'abcdefgh1234' }]);
+    await mgr.saveMachineValues([{ name: 'API_TOKEN', secret: false }]);
+    expect((await mgr.machineValues()).entries).toEqual([{ name: 'API_TOKEN', secret: true, stored: true }]);
   });
 
-  it('moves credentials saved before encryption out of the plain file', () => {
+  it('moves credentials saved before encryption out of the plain file', async () => {
     fs.mkdirSync(path.join(dataDir, 'services'), { recursive: true });
     fs.writeFileSync(
       plainFile(),
@@ -104,7 +105,7 @@ describe('ServicesManager machine values', () => {
       }),
     );
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    expect(mgr.machineValues().entries.map((e) => [e.name, e.secret])).toEqual([
+    expect((await mgr.machineValues()).entries.map((e) => [e.name, e.secret])).toEqual([
       ['AWS_SECRETKEY', true],
       ['REGION', false],
       ['SSH_KEY_PATH', false],
@@ -112,11 +113,11 @@ describe('ServicesManager machine values', () => {
     expect(fs.readFileSync(plainFile(), 'utf8')).not.toContain('ytENUo9');
   });
 
-  it('backs up machine.json before migrating secrets out of it, so a rollback has a copy', () => {
+  it('backs up machine.json before migrating secrets out of it, so a rollback has a copy', async () => {
     fs.mkdirSync(path.join(dataDir, 'services'), { recursive: true });
     fs.writeFileSync(plainFile(), JSON.stringify({ DB_PASSWORD: 'hunter2', SQS_PREFIX: 'acme-dev' }));
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    const view = mgr.machineValues();
+    const view = (await mgr.machineValues());
 
     const plain = fs.readFileSync(plainFile(), 'utf8');
     expect(plain).not.toContain('DB_PASSWORD');
@@ -133,17 +134,17 @@ describe('ServicesManager machine values', () => {
 
   // The banner is the only disclosure that a cleartext copy exists. Held in
   // memory it lasted one launch; the file lasted until someone found it.
-  it('still discloses the backup after a restart', () => {
+  it('still discloses the backup after a restart', async () => {
     fs.mkdirSync(path.join(dataDir, 'services'), { recursive: true });
     fs.writeFileSync(plainFile(), JSON.stringify({ DB_PASSWORD: 'hunter2' }));
-    const first = new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues().backupPaths;
+    const first = (await new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues()).backupPaths;
     expect(first).toHaveLength(1);
 
-    const again = new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues();
+    const again = (await new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues());
     expect(again.backupPaths).toEqual(first);
   });
 
-  it('writes a new backup per migration rather than reusing an existing one', () => {
+  it('writes a new backup per migration rather than reusing an existing one', async () => {
     fs.mkdirSync(path.join(dataDir, 'services'), { recursive: true });
     // What an earlier version left: the untimestamped name, from before the
     // value being moved now existed. Reusing it left that value in no backup.
@@ -151,7 +152,7 @@ describe('ServicesManager machine values', () => {
     fs.writeFileSync(legacy, JSON.stringify({ DB_PASSWORD: 'old-password' }), { mode: 0o600 });
     fs.writeFileSync(plainFile(), JSON.stringify({ STRIPE_KEY: 'sk_test_acme_12345' }));
 
-    const first = new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues();
+    const first = (await new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues());
     expect(first.migrationError).toBeUndefined();
     expect(fs.readFileSync(legacy, 'utf8')).toContain('old-password');
     expect(first.backupPaths).toHaveLength(2);
@@ -161,19 +162,19 @@ describe('ServicesManager machine values', () => {
 
     // A second migration on a later launch gets its own copy too.
     fs.writeFileSync(plainFile(), JSON.stringify({ JWT_SIGNING_KEY: 'acme-signing-67890' }));
-    const second = new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues();
+    const second = (await new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues());
     expect(second.backupPaths).toHaveLength(3);
     expect(second.backupPaths!.some((p) => fs.readFileSync(p, 'utf8').includes('acme-signing-67890'))).toBe(true);
     expect(fs.readFileSync(fresh, 'utf8')).toContain('sk_test_acme_12345');
   });
 
-  it('leaves the plain file alone when no backup can be written', () => {
+  it('leaves the plain file alone when no backup can be written', async () => {
     const services = path.join(dataDir, 'services');
     fs.mkdirSync(services, { recursive: true });
     fs.writeFileSync(plainFile(), JSON.stringify({ DB_PASSWORD: 'hunter2' }));
     fs.chmodSync(services, 0o500);
     try {
-      const view = new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues();
+      const view = (await new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues());
       expect(view.migrationError).toBeTruthy();
       expect(view.backupPaths).toBeUndefined();
       expect(fs.readFileSync(plainFile(), 'utf8')).toContain('hunter2');
@@ -182,31 +183,31 @@ describe('ServicesManager machine values', () => {
     }
   });
 
-  it('deletes every backup, and the banner goes with them', () => {
+  it('deletes every backup, and the banner goes with them', async () => {
     fs.mkdirSync(path.join(dataDir, 'services'), { recursive: true });
     fs.writeFileSync(`${plainFile()}.pre-secrets.bak`, '{}');
     fs.writeFileSync(plainFile(), JSON.stringify({ DB_PASSWORD: 'hunter2' }));
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    const backups = mgr.machineValues().backupPaths!;
+    const backups = (await mgr.machineValues()).backupPaths!;
     expect(backups).toHaveLength(2);
 
     mgr.deleteMachineBackup();
     for (const b of backups) expect(fs.existsSync(b)).toBe(false);
-    expect(mgr.machineValues().backupPaths).toBeUndefined();
+    expect((await mgr.machineValues()).backupPaths).toBeUndefined();
     // Nothing left to delete is not an error.
     expect(() => mgr.deleteMachineBackup()).not.toThrow();
     // The values themselves are untouched.
-    expect(mgr.machineValues().entries).toEqual([{ name: 'DB_PASSWORD', secret: true, stored: true }]);
+    expect((await mgr.machineValues()).entries).toEqual([{ name: 'DB_PASSWORD', secret: true, stored: true }]);
   });
 
-  it('keeps a value the user made plain out of the next launch\'s migration', () => {
+  it('keeps a value the user made plain out of the next launch\'s migration', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([
+    await mgr.saveMachineValues([
       { name: 'CACHE_SECRET', secret: false, value: 'not-really-a-secret', keepPlain: true },
       { name: 'STRIPE_KEY', secret: false, value: 'sk_test_acme_12345' },
     ]);
 
-    const next = new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues();
+    const next = (await new ServicesManager(dataDir, () => {}, [], fakeCipher).machineValues());
     expect(next.entries).toEqual([
       { name: 'CACHE_SECRET', secret: false, value: 'not-really-a-secret', keepPlain: true },
       // No choice recorded: a secret-named plain value is still moved.
@@ -216,36 +217,36 @@ describe('ServicesManager machine values', () => {
 
     // Marking it secret again forgets the choice.
     const again = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    again.saveMachineValues([
+    await again.saveMachineValues([
       { name: 'CACHE_SECRET', secret: true, value: 'not-really-a-secret' },
       { name: 'STRIPE_KEY', secret: true },
     ]);
     expect(fs.existsSync(path.join(dataDir, 'services', 'machine-plain.json'))).toBe(false);
   });
 
-  it('flags a stored secret this keychain cannot open, rather than calling it stored', () => {
+  it('flags a stored secret this keychain cannot open, rather than calling it stored', async () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([{ name: 'DB_PASSWORD', secret: true, value: 'hunter2hunter2' }]);
+    await mgr.saveMachineValues([{ name: 'DB_PASSWORD', secret: true, value: 'hunter2hunter2' }]);
     const refusing = { ...fakeCipher, decrypt: () => { throw new Error('different keychain'); } };
     const other = new ServicesManager(dataDir, () => {}, [], refusing);
-    expect(other.machineValues().entries).toEqual([
+    expect((await other.machineValues()).entries).toEqual([
       { name: 'DB_PASSWORD', secret: true, stored: true, unreadable: true },
     ]);
     vi.restoreAllMocks();
   });
 
-  it('refuses to store a secret without a keychain rather than writing it in plain text', () => {
+  it('refuses to store a secret without a keychain rather than writing it in plain text', async () => {
     const mgr = new ServicesManager(dataDir, () => {});
-    expect(() =>
+    await expect(
       mgr.saveMachineValues([{ name: 'DB_PASSWORD', secret: true, value: 'hunter2hunter2' }]),
-    ).toThrow(/no keychain/);
+    ).rejects.toThrow(/no keychain/);
     expect(fs.existsSync(plainFile())).toBe(false);
   });
 
-  it('lists the values services refer to that are not set, and who needs them', () => {
+  it('lists the values services refer to that are not set, and who needs them', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([{ name: 'DB_USER', secret: false, value: 'root' }]);
+    await mgr.saveMachineValues([{ name: 'DB_USER', secret: false, value: 'root' }]);
     mgr.addService(
       'ws1',
       {
@@ -264,7 +265,7 @@ describe('ServicesManager machine values', () => {
     ]);
   });
 
-  it('moves a value typed into several services into the machine values', () => {
+  it('moves a value typed into several services into the machine values', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
     const typed = { inject: { DB_HOST: 'db.acme.test', DB_PASSWORD: 'hunter2hunter2' } };
     mgr.addService('ws1', { ...spec, id: 'a', name: 'billing-rest', config: typed }, { ref: 'master', path: repo });
@@ -277,8 +278,8 @@ describe('ServicesManager machine values', () => {
       ['DB_PASSWORD', undefined, true],
     ]);
 
-    expect(mgr.consolidateSharedValues(['ws1'], view.candidates.map((c) => c.id))).toEqual({ values: 2, services: 2 });
-    expect(mgr.machineValues().entries).toEqual([
+    expect(await mgr.consolidateSharedValues(['ws1'], view.candidates.map((c) => c.id))).toEqual({ values: 2, services: 2 });
+    expect((await mgr.machineValues()).entries).toEqual([
       { name: 'DB_HOST', secret: false, value: 'db.acme.test' },
       { name: 'DB_PASSWORD', secret: true, stored: true },
     ]);
@@ -288,9 +289,9 @@ describe('ServicesManager machine values', () => {
     expect(mgr.sharedValues(['ws1']).candidates).toEqual([]);
   });
 
-  it('injects a machine value into exactly the chosen services', () => {
+  it('injects a machine value into exactly the chosen services', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([{ name: 'DB_HOST', secret: false, value: 'db.acme.test' }]);
+    await mgr.saveMachineValues([{ name: 'DB_HOST', secret: false, value: 'db.acme.test' }]);
     mgr.addService('ws1', { ...spec, id: 'a', name: 'billing-rest' }, { ref: 'master', path: repo });
     mgr.addService('ws1', { ...spec, id: 'b', name: 'orders-rest' }, { ref: 'master', path: repo });
     const injected = () =>
@@ -303,9 +304,9 @@ describe('ServicesManager machine values', () => {
     expect(injected()).toEqual({ a: undefined, b: '${DB_HOST}' });
   });
 
-  it('hands a machine value to chosen services as an option', () => {
+  it('hands a machine value to chosen services as an option', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([{ name: 'DATABASE_PORT', secret: false, value: '5433' }]);
+    await mgr.saveMachineValues([{ name: 'DATABASE_PORT', secret: false, value: '5433' }]);
     mgr.addService('ws1', { ...spec, id: 'a', name: 'billing-rest' }, { ref: 'master', path: repo });
 
     mgr.setMachineValueUsers('DATABASE_PORT', ['ws1'], [{ workspaceId: 'ws1', serviceId: 'a' }], {
@@ -322,9 +323,9 @@ describe('ServicesManager machine values', () => {
     ).toThrow(/not an option key/);
   });
 
-  it('masks secrets in the resolved options sent to the pane', () => {
+  it('masks secrets in the resolved options sent to the pane', async () => {
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    mgr.saveMachineValues([{ name: 'DB_PASSWORD', secret: true, value: 'hunter2hunter2' }]);
+    await mgr.saveMachineValues([{ name: 'DB_PASSWORD', secret: true, value: 'hunter2hunter2' }]);
     mgr.addService(
       'ws1',
       { ...spec, options: [{ key: '-Ddb.password', value: '${DB_PASSWORD}' }] },
@@ -770,11 +771,11 @@ describe('importing services that live in another project', () => {
     return dir;
   }
 
-  it('finds the module in a sibling project and binds the service there', () => {
+  it('finds the module in a sibling project and binds the service there', async () => {
     const sibling = siblingRepo();
     try {
       const { mgr } = manager();
-      const outcome = mgr.importServices('ws1', {
+      const outcome = await mgr.importServices('ws1', {
         projectId: 'tilt',
         projectPath: repo,
         projectName: 'acme-local-dev',
@@ -795,9 +796,9 @@ describe('importing services that live in another project', () => {
     }
   });
 
-  it('reports what nothing can start instead of saving it broken', () => {
+  it('reports what nothing can start instead of saving it broken', async () => {
     const { mgr } = manager();
-    const outcome = mgr.importServices('ws1', {
+    const outcome = await mgr.importServices('ws1', {
       projectId: 'tilt',
       projectPath: repo,
       projectName: 'acme-local-dev',
@@ -814,9 +815,9 @@ describe('importing services that live in another project', () => {
     expect(mgr.view('ws1').services).toEqual([]);
   });
 
-  it('names the repo when the one a Tiltfile points at is not in the workspace', () => {
+  it('names the repo when the one a Tiltfile points at is not in the workspace', async () => {
     const { mgr } = manager();
-    const outcome = mgr.importServices('ws1', {
+    const outcome = await mgr.importServices('ws1', {
       projectId: 'tilt',
       projectPath: repo,
       projectName: 'acme-local-dev',
@@ -829,7 +830,7 @@ describe('importing services that live in another project', () => {
     ]);
   });
 
-  it("keeps the file's probe and restart globs over detection's uvicorn defaults", () => {
+  it("keeps the file's probe and restart globs over detection's uvicorn defaults", async () => {
     // A FastAPI repo: detection would say `uvicorn --reload`, ready on :8000,
     // reloads itself. The Tiltfile runs it on :8002, checks /healthz, and
     // restarts it when src/ changes.
@@ -837,7 +838,7 @@ describe('importing services that live in another project', () => {
     try {
       fs.writeFileSync(path.join(home, 'requirements.txt'), 'fastapi\nuvicorn\n');
       const { mgr } = manager();
-      mgr.importServices('ws1', {
+      await mgr.importServices('ws1', {
         projectId: 'tilt',
         projectPath: repo,
         projectName: 'acme-local-dev',
@@ -880,7 +881,7 @@ describe('importing services that live in another project', () => {
     }
   });
 
-  it("runs the start line a Tiltfile hands its helper, not detection's guess", () => {
+  it("runs the start line a Tiltfile hands its helper, not detection's guess", async () => {
     // admin-console: detection reads `npm run start` out of package.json, which
     // serves plain http. The Tiltfile's own line carries --ssl and a styles
     // prep, and the app is useless without them.
@@ -906,11 +907,11 @@ describe('importing services that live in another project', () => {
       });
 
       // What an import before start lines were read saved.
-      mgr.importServices('ws1', args());
+      await mgr.importServices('ws1', args());
       expect(mgr.view('ws1').services[0].command[2]).toContain('nvm use v12.22.5 && exec npm run start');
 
       // Importing again replaces it: nobody typed that.
-      mgr.importServices('ws1', args(['sh', '-c', 'npm run styles && ng serve --ssl']));
+      await mgr.importServices('ws1', args(['sh', '-c', 'npm run styles && ng serve --ssl']));
       const [svc] = mgr.view('ws1').services;
       expect(svc.command).toEqual([
         'sh',
@@ -925,12 +926,12 @@ describe('importing services that live in another project', () => {
     }
   });
 
-  it('falls back to the Tiltfile helper command when nothing is detected', () => {
+  it('falls back to the Tiltfile helper command when nothing is detected', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-portal-'));
     try {
       const { mgr } = manager();
       const tail = ['sh', '-c', 'exec tail -F /var/log/apache2/error_log'];
-      const outcome = mgr.importServices('ws1', {
+      const outcome = await mgr.importServices('ws1', {
         projectId: 'tilt',
         projectPath: repo,
         projectName: 'acme-local-dev',
@@ -954,14 +955,14 @@ describe('importing services that live in another project', () => {
     }
   });
 
-  it('adds what it knows the home of but not the command, bound there', () => {
+  it('adds what it knows the home of but not the command, bound there', async () => {
     // legacy-portal: the Tiltfile names the repo, but what it runs is Apache, and
     // nothing in the repo is detectable. Recreating it by hand was the only way
     // out; now only the command is left to type.
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-portal-'));
     try {
       const { mgr } = manager();
-      const outcome = mgr.importServices('ws1', {
+      const outcome = await mgr.importServices('ws1', {
         projectId: 'tilt',
         projectPath: repo,
         projectName: 'acme-local-dev',
@@ -981,7 +982,7 @@ describe('importing services that live in another project', () => {
       expect(mgr.view('ws1').services[0].command[0]).toBe('sh');
 
       // Importing again keeps what was typed rather than wiping it.
-      mgr.importServices('ws1', {
+      await mgr.importServices('ws1', {
         projectId: 'tilt',
         projectPath: repo,
         projectName: 'acme-local-dev',
@@ -1028,12 +1029,12 @@ describe('importing a run configuration for a Gradle module', () => {
     ...over,
   });
 
-  it('runs the detected wrapper from the repo root, not the module directory', () => {
+  it('runs the detected wrapper from the repo root, not the module directory', async () => {
     // `spawn ./gradlew ENOENT`: the wrapper is at the root, so a service that
     // inherited the run config's module directory could never start.
     gradleRoot();
     const { mgr } = manager();
-    const outcome = mgr.importServices('ws1', {
+    const outcome = await mgr.importServices('ws1', {
       projectId: 'p1',
       projectPath: repo,
       projectName: 'acme-platform',
@@ -1047,12 +1048,12 @@ describe('importing a run configuration for a Gradle module', () => {
     expect(service.subpath).toBeUndefined();
   });
 
-  it('keeps the run config directory when the command is the file own', () => {
+  it('keeps the run config directory when the command is the file own', async () => {
     // Nothing detected the command, so nothing knows better than the file
     // about where it runs.
     gradleRoot();
     const { mgr } = manager();
-    mgr.importServices('ws1', {
+    await mgr.importServices('ws1', {
       projectId: 'p1',
       projectPath: repo,
       projectName: 'acme-platform',
@@ -1063,12 +1064,12 @@ describe('importing a run configuration for a Gradle module', () => {
     expect(mgr.view('ws1').services[0].subpath).toBe('content-service');
   });
 
-  it('lifts the credentials of a single configuration, which shares nothing', () => {
+  it('lifts the credentials of a single configuration, which shares nothing', async () => {
     // Factoring finds nothing in common in a group of one, so the options
     // used to go to disk exactly as IntelliJ held them: passwords included.
     gradleRoot();
     const mgr = new ServicesManager(dataDir, () => {}, [], fakeCipher);
-    const outcome = mgr.importServices('ws1', {
+    const outcome = await mgr.importServices('ws1', {
       projectId: 'p1',
       projectPath: repo,
       projectName: 'acme-platform',
@@ -1093,7 +1094,7 @@ describe('importing a run configuration for a Gradle module', () => {
     expect(JSON.stringify(loadStack(dataDir, 'ws1'))).not.toContain('hunter2');
   });
 
-  it('lifts a credential that only one of several configurations sets', () => {
+  it('lifts a credential that only one of several configurations sets', async () => {
     // Factored out as the difference between the two configurations, which is
     // exactly the half that was never scanned.
     gradleRoot();
@@ -1106,7 +1107,7 @@ describe('importing a run configuration for a Gradle module', () => {
           { key: '-Dmart.database.password', value },
         ],
       });
-    const outcome = mgr.importServices('ws1', {
+    const outcome = await mgr.importServices('ws1', {
       projectId: 'p1',
       projectPath: repo,
       projectName: 'acme-platform',

@@ -123,26 +123,28 @@ export function tokenFromEnv(id: string): boolean {
 
 /// Keep a sign-in: the token in the keychain, the server on the list (the
 /// same entry again for an address already there). Returns the entry, or why not.
-export function rememberSignIn(rawUrl: string, token: string, about: { org?: string; name?: string } = {}): { ok: true; entry: OrgServerEntry } | { ok: false; error: string } {
+export async function rememberSignIn(rawUrl: string, token: string, about: { org?: string; name?: string } = {}): Promise<{ ok: true; entry: OrgServerEntry } | { ok: false; error: string }> {
   const url = normalizeOrgUrl(rawUrl);
   if (!url.ok) return url;
   const list = listOrgServers();
   const existing = list.find((e) => e.url === url.url);
   const entry: OrgServerEntry = { ...(existing ?? { id: newServerId(list, url.url), url: url.url }), ...(about.org ? { name: about.org } : {}), ...(about.name ? { who: about.name } : {}) };
   try {
-    if (!host().secrets.set(orgTokenKey(entry.id), token)) return { ok: false, error: 'This build cannot store the sign-in — set $OVERCLI_ORG_TOKEN instead.' };
+    if (!(await host().secrets.set(orgTokenKey(entry.id), token))) return { ok: false, error: 'This build cannot store the sign-in — set $OVERCLI_ORG_TOKEN instead.' };
   } catch (err) {
     return { ok: false, error: `Could not save the sign-in: ${String(err)}` };
   }
-  saveOrgServers(existing ? list.map((e) => (e.id === entry.id ? entry : e)) : [...list, entry]);
+  // Read again: the list may have changed while the token was being stored.
+  const now = listOrgServers();
+  saveOrgServers(now.some((e) => e.id === entry.id) ? now.map((e) => (e.id === entry.id ? entry : e)) : [...now, entry]);
   return { ok: true, entry };
 }
 
 /// Forget a server's token (signed out); with `remove`, the entry too.
-export function forgetOrgServer(id: string, remove = false): boolean {
+export async function forgetOrgServer(id: string, remove = false): Promise<boolean> {
   let ok = true;
   try {
-    ok = host().secrets.set(orgTokenKey(id), null);
+    ok = await host().secrets.set(orgTokenKey(id), null);
   } catch {
     ok = false;
   }

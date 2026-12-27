@@ -11,6 +11,7 @@
 
 import { isSamePath } from '../pathScope';
 import type { Backend, ModelUsage, PermissionMode, PersonaKey, UUID } from '../types';
+import type { StepEffort } from '../effort';
 import type { RunChange } from './runChanges';
 
 /// Built-in role presets surface as a friendly picker in the builder UI and
@@ -127,6 +128,11 @@ export interface FlowStep {
   /// flow can opt individual steps in (or leave scaffolding steps fast and
   /// review steps deep) without touching the app-wide toggle.
   turbo?: boolean;
+  /// Reasoning effort for this step, on backends that take one (claude,
+  /// codex). On the step rather than the model, so one model can plan at
+  /// `high` and write up at `low`. Absent is Auto: the CLI decides. `turbo`
+  /// wins over it, since turbo always runs at low.
+  effort?: StepEffort;
   /// What kind of side effect this step is allowed to produce. `local`
   /// covers edits and commands inside the run's cwd; `external` covers
   /// pushes, deploys, messages, tickets, PRs, and other writes outside it.

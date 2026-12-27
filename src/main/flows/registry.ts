@@ -15,7 +15,7 @@ import {
   type InstallKeptLocal,
 } from '../../shared/flows/installAdapt';
 import type { TemplateResolveContext } from '../../shared/flows/templateResolver';
-import { getAuthHeader } from './registryAuth';
+import { getAuthHeader, removeAuthHeader, setAuthHeader } from './registryAuth';
 import { readLocalEntry, scanLocalRegistry, sha256Of } from './localRegistry';
 
 const CACHE_TTL_MS = 60 * 60 * 1000;
@@ -216,7 +216,7 @@ export async function installFromRegistry(
   return { ok: true as const, filePath, risks, adapted, keptLocal };
 }
 
-export function upsertRegistry(args: { registry: FlowRegistry; authHeader?: string | null }) {
+export async function upsertRegistry(args: { registry: FlowRegistry; authHeader?: string | null }) {
   const { id, name, indexUrl, dir } = args.registry;
   if (!SLUG_RE.test(id)) return { ok: false as const, error: 'Invalid registry id.' };
   if (!!indexUrl === !!dir) {
@@ -242,19 +242,19 @@ export function upsertRegistry(args: { registry: FlowRegistry; authHeader?: stri
   Store.saveSettings({ ...settings, flowRegistries: list });
   // Local registries never send a request, so there's nothing to authenticate.
   if (dir) {
-    require('./registryAuth').removeAuthHeader(id);
+    await removeAuthHeader(id);
   } else if (args.authHeader !== undefined) {
-    require('./registryAuth').setAuthHeader(id, args.authHeader);
+    await setAuthHeader(id, args.authHeader);
   }
   return { ok: true as const };
 }
 
-export function removeRegistry(args: { registryId: string }) {
+export async function removeRegistry(args: { registryId: string }) {
   if (args.registryId === 'official') return { ok: false as const, error: 'Cannot remove the default registry.' };
   const settings = Store.load().settings;
   const list = (settings.flowRegistries ?? []).filter((r) => r.id !== args.registryId);
   Store.saveSettings({ ...settings, flowRegistries: list });
-  require('./registryAuth').removeAuthHeader(args.registryId);
+  await removeAuthHeader(args.registryId);
   return { ok: true as const };
 }
 

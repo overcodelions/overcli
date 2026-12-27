@@ -16,7 +16,7 @@ import { host } from '../host';
 /// Returns false when the host cannot persist secrets — headless, where the
 /// environment is the store — so the caller can tell the user where to put it
 /// rather than reporting a save that did not happen.
-export function setAuthHeader(registryId: string, value: string | null): boolean {
+export function setAuthHeader(registryId: string, value: string | null): Promise<boolean> {
   return host().secrets.set(registryId, value);
 }
 
@@ -24,6 +24,6 @@ export function getAuthHeader(registryId: string): string | undefined {
   return host().secrets.get(registryId) ?? undefined;
 }
 
-export function removeAuthHeader(registryId: string): boolean {
+export function removeAuthHeader(registryId: string): Promise<boolean> {
   return setAuthHeader(registryId, null);
 }

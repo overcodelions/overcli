@@ -19,18 +19,19 @@ afterEach(() => {
 /// Opens what it wrote, and refuses anything another keychain wrote.
 const cipher = {
   available: () => true,
-  encrypt: (plain: string) => Buffer.from(`enc:${plain}`).toString('base64'),
+  unlock: async () => {},
+  encrypt: async (plain: string) => Buffer.from(`enc:${plain}`).toString('base64'),
   decrypt: (enc: string) => {
     const text = Buffer.from(enc, 'base64').toString('utf8');
-    if (!text.startsWith('enc:')) throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptString.');
+    if (!text.startsWith('enc:')) throw new Error('Error while decrypting the ciphertext provided to safeStorage.decryptStringAsync.');
     return text.slice(4);
   },
 };
 
 describe('machine secrets the keychain will not open', () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     saveSecretCiphertext(dataDir, {
-      DB_PASSWORD: cipher.encrypt('hunter2hunter2'),
+      DB_PASSWORD: await cipher.encrypt('hunter2hunter2'),
       // Written by another build of the app: same file, different key.
       REDSHIFT_PASSWORD: Buffer.from('another-keychain').toString('base64'),
     });

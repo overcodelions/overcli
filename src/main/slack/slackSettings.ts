@@ -40,7 +40,7 @@ export function configuredSlackToken(kind: SlackTokenKind): string | null {
   }
 }
 
-export function storeSlackToken(kind: SlackTokenKind, token: string | null): boolean {
+export function storeSlackToken(kind: SlackTokenKind, token: string | null): Promise<boolean> {
   return host().secrets.set(KEY[kind], token?.trim() || null);
 }
 

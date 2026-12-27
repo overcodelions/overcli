@@ -361,6 +361,22 @@ function PageHeader({
 }) {
   const projectPath = useOrchestratorStore((s) => s.projectPath);
   const setProjectPath = useOrchestratorStore((s) => s.setProjectPath);
+  const resetDraft = useOrchestratorStore((s) => s.resetDraft);
+  const unlaunched = useOrchestratorStore((s) => s.candidates.length);
+  const hasDraft = useOrchestratorStore((s) => s.turns.length > 0 || s.candidates.length > 0);
+  // Launched asks leave the candidate list, so whatever is left in it would
+  // be lost.
+  const newBatch = () => {
+    if (
+      unlaunched > 0 &&
+      !window.confirm(
+        `Start a new batch? ${unlaunched} ask${unlaunched === 1 ? '' : 's'} you haven't launched will be cleared.`,
+      )
+    ) {
+      return;
+    }
+    resetDraft();
+  };
   return (
     <header className={'flex-none flex items-center gap-3 pt-6 pb-6 ' + IDLE_PAD}>
       <div>
@@ -393,6 +409,17 @@ function PageHeader({
           label="Project or workspace everything on this page runs against"
           size="sm"
         />
+      )}
+      {/* Only while a batch is being put together. Otherwise the ask box is
+          already on screen and focused, and this would do nothing. */}
+      {hasDraft && (
+        <button
+          onClick={newBatch}
+          className="rounded-md bg-accent-600 px-3 py-1.5 text-xs font-medium text-white hover:opacity-90"
+          title="Clear this conversation and its asks to start a fresh batch"
+        >
+          ＋ New batch
+        </button>
       )}
     </header>
   );
@@ -474,7 +501,6 @@ function ProducerPane({
 }) {
   const projectPath = useOrchestratorStore((s) => s.projectPath);
   const setProjectPath = useOrchestratorStore((s) => s.setProjectPath);
-  const resetDraft = useOrchestratorStore((s) => s.resetDraft);
   const candidateCount = useOrchestratorStore((s) => s.candidates.length);
   const hasDraft = useOrchestratorStore((s) => s.turns.length > 0 || s.candidates.length > 0);
   const projectTargets = targets.filter((t) => t.kind === 'project');
@@ -583,16 +609,6 @@ function ProducerPane({
             </span>
           )}
         </button>
-        <div className="flex-1" />
-        {hasDraft && (
-          <button
-            onClick={resetDraft}
-            className="text-xs font-medium px-2.5 py-1 rounded-md text-ink-muted hover:text-ink bg-card hover:bg-card-strong"
-            title="Clear this conversation and candidates to start a fresh batch"
-          >
-            ＋ New batch
-          </button>
-        )}
       </div>
       {expanded && (
         <ProducerBody
@@ -680,6 +696,7 @@ function AskBar({
     <div className="flex items-center gap-2 rounded-lg bg-card-strong px-3 py-2 transition-colors focus-within:bg-surface-elevated">
       <span className="text-ink-faint">▸</span>
       <input
+        autoFocus
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {

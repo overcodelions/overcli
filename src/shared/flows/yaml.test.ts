@@ -145,6 +145,24 @@ steps:
     expect((parse(serializeFlow(off)) as any).steps[0]).not.toHaveProperty('turbo');
   });
 
+  it('round-trips effort per step, on one shared model', () => {
+    const flow = parseInline(`
+name: Effort
+participants:
+  - { id: lead, name: Lead, backend: claude, model: claude-opus-5-6 }
+steps:
+  - { id: plan, participant: lead, role: planner, effort: high, output: a.md }
+  - { id: write, participant: lead, role: custom, effort: low, output: b.md }
+  - { id: plain, participant: lead, role: custom, output: c.md }
+  - { id: typo, participant: lead, role: custom, effort: enormous, output: d.md }
+`);
+    expect(flow?.participants).toHaveLength(1);
+    expect(flow?.steps.map((s) => s.effort)).toEqual(['high', 'low', undefined, undefined]);
+    const out = (parse(serializeFlow(flow!)) as any).steps;
+    expect(out[0].effort).toBe('high');
+    expect(out[2]).not.toHaveProperty('effort');
+  });
+
   it('maps hands_off to the colleagues a step may hand work to', () => {
     const flow = parseInline(`
 name: Hands off

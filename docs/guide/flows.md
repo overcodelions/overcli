@@ -48,10 +48,12 @@ Each step card is a handful of choices:
 | **Reads from** / **Produces** | What it takes in (`user_prompt` or earlier outputs) and what it hands on (`plan.md`, `diff`, `review.md`, `pr_url`…). |
 | **Allowed actions** | Which tools it may use — e.g. Read/Grep only for a planner. |
 | **Permission mode** | Same modes as chat. |
+| **Turbo** | Low effort, and no MCP servers on Claude. For mechanical steps. |
+| **Effort** | How hard the model thinks on this step (Claude and Codex): *Auto*, *Low*, *Medium*, *High*, *Max*. One model can plan at High and write up at Low. In YAML: `effort: high`. |
 | **Pause before this step** | *Wait for me before running this step.* |
 | **Verdict gate** | *This step must approve before continuing.* |
 | **If the step fails** | Pause for me · Retry a different step (e.g. send a failed review back to **build**, up to N times) · Stop the whole run. |
-| **Have another model critique this step** | A [rebound](chats-and-agents.md#rebound-a-second-model-reviews-each-turn) reviewer on just this step. |
+| **Have another model critique this step** | A [rebound](chats-and-agents.md#rebound-a-second-model-reviews-each-turn) reviewer on just this step. Pick its model from the list, and a persona if you want it to look for something specific. |
 
 Save to **User** (available everywhere) or **Project** (`.overcli/flows/`, so it's checked in with the repo and shared with your team).
 

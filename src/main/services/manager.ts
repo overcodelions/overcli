@@ -75,6 +75,7 @@ import {
   unreadableSecretNames,
   type SecretCipher,
 } from './machineSecrets';
+import { inOrder } from '../keychain';
 import { isOptionKey, isSecretName, SECRET_MASK, type MachineValueForm } from '../../shared/machineValues';
 import { createLogSink } from './logFile';
 import { MATCHES_TOTAL, readTail, toMatches } from './logSearch';
@@ -1175,8 +1176,9 @@ export class ServicesManager {
 
   /// Values shared by every service on this machine, as the pane may see them:
   /// a secret's name and that it is stored, never its value.
-  machineValues(): MachineValuesView {
-    this.migratePlainSecrets();
+  async machineValues(): Promise<MachineValuesView> {
+    await this.secretWrites(() => this.migratePlainSecrets());
+    await this.cipher?.unlock(Object.values(loadSecretCiphertext(this.dataDir)));
     const secret = loadSecretCiphertext(this.dataDir);
     const keptPlain = loadKeptPlain(this.dataDir);
     // Decrypting, not just listing: "Stored in Keychain" next to a value the
@@ -1207,8 +1209,25 @@ export class ServicesManager {
 
   /// Replace the machine values. A secret arriving without a value keeps the
   /// one already in the keychain — the pane never had it to send back.
-  saveMachineValues(entries: readonly MachineEntry[]): void {
+  saveMachineValues(entries: readonly MachineEntry[]): Promise<void> {
+    return this.secretWrites(() => this.writeMachineValues(entries));
+  }
+
+  private async writeMachineValues(entries: readonly MachineEntry[]): Promise<void> {
     if (!Array.isArray(entries)) throw new Error('Expected a list of machine values');
+    // Encrypted before anything is read or written, so the rest is one step.
+    const sealed = new Map<string, string>();
+    for (const entry of entries) {
+      const name = String(entry?.name ?? '').trim();
+      if (!MACHINE_NAME_RE.test(name) || !entry.secret || entry.value === undefined) continue;
+      await this.cipher?.unlock([]);
+      if (!this.cipher?.available()) {
+        throw new Error(
+          `This machine has no keychain, so ${name} cannot be stored as a secret. Nothing was saved.`,
+        );
+      }
+      sealed.set(name, await this.cipher.encrypt(String(entry.value)));
+    }
     const previous = loadSecretCiphertext(this.dataDir);
     const plain: MachineValues = {};
     const secret: Record<string, string> = {};
@@ -1229,12 +1248,7 @@ export class ServicesManager {
         if (entry.keepPlain && isSecretName(name)) keptPlain.add(name);
         continue;
       }
-      if (!this.cipher?.available()) {
-        throw new Error(
-          `This machine has no keychain, so ${name} cannot be stored as a secret. Nothing was saved.`,
-        );
-      }
-      secret[name] = this.cipher.encrypt(String(entry.value));
+      secret[name] = sealed.get(name)!;
     }
 
     // Secrets first: a crash between the two writes then leaves a value in
@@ -1301,7 +1315,10 @@ export class ServicesManager {
   /// service that had one typed in at it. Re-scanned rather than trusting what
   /// the pane sent: only ids cross, and a value edited since the sheet opened
   /// is no longer the one that was chosen.
-  consolidateSharedValues(workspaceIds: readonly string[], ids: readonly string[]): { values: number; services: number } {
+  async consolidateSharedValues(
+    workspaceIds: readonly string[],
+    ids: readonly string[],
+  ): Promise<{ values: number; services: number }> {
     const stacks = workspaceIds.map((id) => ({ workspaceId: id, services: this.stack(id).services }));
     const wanted = new Set(ids);
     const chosen = findSharedValues(stacks, this.allMachineValues()).filter(
@@ -1311,10 +1328,10 @@ export class ServicesManager {
 
     // The values first: a service pointed at a name with no value cannot
     // start, a value nobody refers to yet harms nothing.
-    const current = this.machineValues();
+    const current = await this.machineValues();
     const fresh = chosen.filter((c) => c.existing !== 'same');
     if (fresh.length > 0) {
-      this.saveMachineValues([
+      await this.saveMachineValues([
         ...current.entries,
         ...fresh.map((c) => ({ name: c.name, secret: c.secret && current.secureStorage, value: c.value })),
       ]);
@@ -1363,10 +1380,11 @@ export class ServicesManager {
   /// Every machine value, secrets decrypted. For launching and for the
   /// scrubber — this must never be handed to the renderer.
   private allMachineValues(): MachineValues {
-    this.migratePlainSecrets();
     return { ...loadMachineValues(this.dataDir), ...loadSecretValues(this.dataDir, this.cipher) };
   }
 
+  /// Saves and the migration rewrite the same two files, so one at a time.
+  private readonly secretWrites = inOrder();
   private migrated = false;
   private migrationError: string | undefined;
 
@@ -1377,8 +1395,10 @@ export class ServicesManager {
   /// "A path" means one that exists: an AWS secret key can start with `/`,
   /// and judging by the first character alone left exactly that one in plain
   /// text.
-  private migratePlainSecrets(): void {
-    if (this.migrated || !this.cipher?.available()) return;
+  private async migratePlainSecrets(): Promise<void> {
+    if (this.migrated) return;
+    await this.cipher?.unlock([]);
+    if (!this.cipher?.available()) return;
     const plain = loadMachineValues(this.dataDir);
     // Made plain on purpose in the pane — encrypting it again is overruling
     // the user, and they would have to notice to undo it every launch.
@@ -1396,7 +1416,8 @@ export class ServicesManager {
       this.migrated = true;
       return;
     }
-    const secret = loadSecretCiphertext(this.dataDir);
+    const sealed: Record<string, string> = {};
+    for (const [name, value] of moving) sealed[name] = await this.cipher.encrypt(value);
     // One-way and irreversible otherwise: safeStorage ciphertext is bound to
     // this login keychain, so a restored backup or a rollback would have no
     // copy of these values at all. A new one per migration: an older backup
@@ -1410,11 +1431,8 @@ export class ServicesManager {
       this.migrated = true;
       return;
     }
-    for (const [name, value] of moving) {
-      secret[name] = this.cipher.encrypt(value);
-      delete plain[name];
-    }
-    saveSecretCiphertext(this.dataDir, secret);
+    for (const [name] of moving) delete plain[name];
+    saveSecretCiphertext(this.dataDir, { ...loadSecretCiphertext(this.dataDir), ...sealed });
     saveMachineValues(this.dataDir, plain);
     this.secretsChanged();
     this.migrated = true;
@@ -1479,7 +1497,7 @@ export class ServicesManager {
   /// configs does not produce eleven copies of the same database password. Any
   /// credential in the shared set is lifted into the machine values, where it
   /// lives once.
-  importServices(
+  async importServices(
     workspaceId: string,
     args: {
       projectId: string;
@@ -1490,12 +1508,12 @@ export class ServicesManager {
       /// repo of its own and describes services that live in others.
       siblings?: readonly { id: string; name: string; path: string }[];
     },
-  ): {
+  ): Promise<{
     added: string[];
     lifted: string[];
     skipped: { name: string; reason: string }[];
     needsCommand: string[];
-  } {
+  }> {
     const added: string[] = [];
     const lifted: string[] = [];
     const skipped: { name: string; reason: string }[] = [];
@@ -1599,7 +1617,7 @@ export class ServicesManager {
       // thing left is typing the command, not recreating the service by hand.
       if (command.length === 0) needsCommand.push(...names);
 
-      const current = this.machineValues();
+      const current = await this.machineValues();
       // Every option, not only the shared ones: a module with a single
       // configuration shares nothing at all, and a password that differs
       // between two configurations is still a password.
@@ -1611,7 +1629,7 @@ export class ServicesManager {
       if (fresh.length > 0) {
         // Lifted because they look like credentials, so they go straight into
         // the keychain. Only a machine without one keeps the old plain file.
-        this.saveMachineValues([
+        await this.saveMachineValues([
           ...current.entries,
           ...fresh.map((s) => ({ name: s.name, secret: current.secureStorage, value: s.value })),
         ]);

@@ -74,8 +74,9 @@ export interface NotifyArgs {
 export interface HostSecrets {
   get(key: string): string | null;
   /// Returns false when this host cannot persist secrets, so a caller can
-  /// tell "saved" from "we dropped it on the floor".
-  set(key: string, value: string | null): boolean;
+  /// tell "saved" from "we dropped it on the floor". `get` sees the new value
+  /// once this resolves.
+  set(key: string, value: string | null): Promise<boolean>;
 }
 
 // Kept on `globalThis` rather than in a module-level `let`, because the host

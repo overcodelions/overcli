@@ -23,6 +23,7 @@ import { useFlowsStore } from '../flowsStore';
 import { flowsLandingSegment, runAttentionBadge } from './flows/runTriage';
 import { useSchedulesStore } from '../schedulesStore';
 import { useOrchestratorStore } from '../orchestratorStore';
+import { liveOrchestratorBatches, orchestratorBadge } from '../orchestratorTally';
 import { useWorkersStore } from '../workersStore';
 import { useOrgTab } from './workers/org/orgTabStore';
 import { OvergoGlyph, OvergoPill, openOvergo, useOvergoNeedsYou } from './workers/org/OvergoPill';
@@ -165,6 +166,10 @@ export function TitleBar() {
       : hireRunning
         ? { count: 1, tone: 'running' }
         : undefined;
+
+  // Batches you launched yourself. Any still open keep the tab on the bar even
+  // with the lab off, so a running batch is never unreachable.
+  const liveBatches = useMemo(() => liveOrchestratorBatches(orchestrations), [orchestrations]);
 
   function openAttention(item: AttentionItem): void {
     switch (item.kind) {
@@ -341,7 +346,7 @@ export function TitleBar() {
       <HistoryArrows />
       <div className="flex items-center gap-1 no-drag">
         {/* Generic tabs take you to their front pages. Chat may instead resume
-            the conversation or flow run interrupted by Services or Workers;
+            the conversation or flow run interrupted by another tab;
             the Back arrow still retraces every step. */}
         <NavButton
           label="Chat"
@@ -358,28 +363,23 @@ export function TitleBar() {
           onClick={() => navigateToTab(flowsRoot)}
           badge={flowsBadge}
         />
-        {/* The Orchestrator is the general worker, so it lives in the Workers
-            tab (pinned atop the rail) rather than on a tab of its own. With
-            only the Orchestrator switched on, the tab is named for it. */}
-        {(labOn(labs, 'workers') || (detailMode === 'workers' && !onOvergo) || !!workersBadge || showLab('orchestrator', 'orchestrator')) && (
+        {/* A tab of its own, not a row on the Workers rail: you arrive here
+            with a list of work to start, and nobody looks for that under the
+            crew that runs on a schedule. */}
+        {showLab('orchestrator', 'orchestrator', liveBatches.length > 0) && (
           <NavButton
-            label={labOn(labs, 'workers') || (detailMode === 'workers' && !onOvergo) || !!workersBadge ? 'Workers' : 'Orchestrator'}
-            active={(detailMode === 'workers' && !onOvergo) || detailMode === 'orchestrator'}
-            onClick={() =>
-              labOn(labs, 'workers') || workersBadge
-                ? navigateToTab(workersRoot, { rememberForChat: true })
-                : navigateToTab(orchestratorRoot)
-            }
-            badge={workersBadge}
+            label="Orchestrator"
+            active={detailMode === 'orchestrator'}
+            onClick={() => navigateToTab(orchestratorRoot, { rememberForChat: true })}
+            badge={orchestratorBadge(liveBatches)}
           />
         )}
-        {hasOrg && (
+        {(labOn(labs, 'workers') || (detailMode === 'workers' && !onOvergo) || !!workersBadge) && (
           <NavButton
-            label="overgo"
-            icon={<OvergoGlyph />}
-            active={onOvergo}
-            onClick={() => openOvergo()}
-            badge={overgoNeeds > 0 ? { count: overgoNeeds, tone: 'waiting' } : undefined}
+            label="Workers"
+            active={detailMode === 'workers' && !onOvergo}
+            onClick={() => navigateToTab(workersRoot, { rememberForChat: true })}
+            badge={workersBadge}
           />
         )}
         {/* Hidden unless asked for. Most projects have nothing to run, and a
@@ -395,6 +395,16 @@ export function TitleBar() {
               { rememberForChat: true },
             )}
             badge={servicesBadge}
+          />
+        )}
+        {/* Last: every tab before it is this Mac, and overgo is a server. */}
+        {hasOrg && (
+          <NavButton
+            label="overgo"
+            icon={<OvergoGlyph />}
+            active={onOvergo}
+            onClick={() => openOvergo()}
+            badge={overgoNeeds > 0 ? { count: overgoNeeds, tone: 'waiting' } : undefined}
           />
         )}
       </div>

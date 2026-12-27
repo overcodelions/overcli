@@ -23,10 +23,13 @@ import { servicesRoot } from './store';
 export interface SecretCipher {
   /// False when this machine has no usable keychain.
   available(): boolean;
+  /// Look for a keychain and open these, so `available` and `decrypt` can
+  /// answer without waiting.
+  unlock(ciphertexts: readonly string[]): Promise<void>;
   /// Plain text in, base64 ciphertext out.
-  encrypt(plain: string): string;
+  encrypt(plain: string): Promise<string>;
   /// Throws when the ciphertext cannot be read — a different user's keychain,
-  /// a corrupted file.
+  /// a corrupted file — or was never unlocked.
   decrypt(cipher: string): string;
 }
 

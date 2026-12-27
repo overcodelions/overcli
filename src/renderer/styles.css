@@ -1294,3 +1294,21 @@ body.dragging-divider iframe {
 @media (prefers-reduced-motion: reduce) {
   .conversation-renamed { animation: none; }
 }
+
+/* The Sync button's one-time "there's something new to pull". */
+.sync-ring {
+  animation: sync-ring 1.1s ease-out 1 both;
+}
+@keyframes sync-ring {
+  from {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--c-accent) 60%, transparent);
+  }
+  to {
+    box-shadow: 0 0 0 10px transparent;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sync-ring {
+    animation: none;
+  }
+}

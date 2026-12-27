@@ -445,6 +445,29 @@ describe('nav history', () => {
     expect(readLocation()).toMatchObject({ detailMode: 'flows', activeRunId: 'run-9' });
   });
 
+  it('resumes a flow run past the Orchestrator and Workers', () => {
+    useFlowsStore.setState({ runs: { 'run-9': makeRun() } as never });
+    useFlowsStore.getState().setActiveRun('run-9');
+    useStore.getState().setDetailMode('flows');
+    settle();
+    const toOrchestrator = () => {
+      useFlowsStore.getState().setActiveRun(null);
+      useStore.getState().setDetailMode('orchestrator');
+    };
+    navigateToTab(toOrchestrator, { rememberForChat: true });
+    settle();
+    navigateToTab(() => useStore.getState().setDetailMode('workers'), { rememberForChat: true });
+    settle();
+    navigateToTab(toOrchestrator, { rememberForChat: true });
+    settle();
+    expect(useNavHistory.getState().chatReturn).toMatchObject({ activeRunId: 'run-9' });
+
+    const fallback = vi.fn();
+    navigateToChat(fallback);
+    expect(fallback).not.toHaveBeenCalled();
+    expect(readLocation()).toMatchObject({ detailMode: 'flows', activeRunId: 'run-9' });
+  });
+
   it('finds a flow run past Services and Workers', () => {
     useFlowsStore.setState({ runs: { 'run-9': makeRun() } as never });
     useFlowsStore.getState().setActiveRun('run-9');

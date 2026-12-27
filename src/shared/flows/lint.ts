@@ -25,7 +25,7 @@ import { resolveStepModel, type Flow } from './schema';
 
 export interface FlowLintWarning {
   /// Stable rule id, so the renderer can group or suppress by kind.
-  rule: 'discarded-output' | 'all-steps-top-tier' | 'mechanical-step-top-tier' | 'unreadable-artifact-named';
+  rule: 'discarded-output' | 'all-steps-top-tier' | 'mechanical-step-top-tier' | 'unreadable-artifact-named' | 'turbo-overrides-effort';
   /// Dotted path to the offending field, matching FlowValidationError.path
   /// so the editor can highlight with the same machinery.
   path: string;
@@ -50,6 +50,7 @@ export function lintFlow(flow: Flow): FlowLintWarning[] {
   flagDiscardedOutputs(flow, warnings);
   flagTopTierOveruse(flow, warnings);
   flagUnreadableArtifactNames(flow, warnings);
+  flagTurboOverridesEffort(flow, warnings);
   return warnings;
 }
 
@@ -162,6 +163,19 @@ function flagUnreadableArtifactNames(flow: Flow, warnings: FlowLintWarning[]): v
     }
     if (step.output) producedEarlier.add(step.output);
   }
+}
+
+/// Turbo always runs at low effort, so a higher `effort` beside it does nothing.
+function flagTurboOverridesEffort(flow: Flow, warnings: FlowLintWarning[]): void {
+  flow.steps.forEach((step, i) => {
+    if (!step.turbo || !step.effort || step.effort === 'low') return;
+    warnings.push({
+      rule: 'turbo-overrides-effort',
+      path: `steps[${i}].effort`,
+      message: `Step "${step.id}" asks for ${step.effort} effort, but turbo runs it at low.`,
+      hint: `Turn turbo off to get ${step.effort} effort, or remove the effort.`,
+    });
+  });
 }
 
 /// Turn lint warnings into an instruction for the AI flow editor.

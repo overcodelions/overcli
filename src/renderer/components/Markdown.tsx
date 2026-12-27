@@ -92,6 +92,36 @@ export function rewriteCodexFileCitations(source: string): string {
   });
 }
 
+/// A tag alone on its line opens a CommonMark HTML block that runs to the next
+/// blank line, so in `<output name="pr_url">\n**Branch:** …` the first paragraph
+/// is never parsed as markdown. DOMPurify then drops the tag, leaving literal
+/// asterisks with no visible cause. Pad tags we'd strip anyway with blank lines
+/// so the text around them parses. Tags we render keep their HTML-block meaning,
+/// and fenced code is left alone.
+const LONE_TAG_RE = /^ {0,3}<\/?([a-z][\w-]*)(?:\s[^<>]*)?\/?>[ \t]*$/i;
+
+export function isolateStrippedTags(source: string): string {
+  if (!source.includes('<')) return source;
+  const out: string[] = [];
+  let fence: string | null = null;
+  for (const line of source.split(/\r?\n/)) {
+    const marker = line.match(/^\s*(?:(?:[-*+]|\d+[.)])\s+)*(`{3,}|~{3,})(.*)$/);
+    if (fence) {
+      if (marker && marker[1].startsWith(fence) && !marker[2].trim()) fence = null;
+    } else if (marker && !(marker[1][0] === '`' && marker[2].includes('`'))) {
+      fence = marker[1];
+    } else {
+      const tag = line.match(LONE_TAG_RE);
+      if (tag && !SANITIZE_CONFIG.ALLOWED_TAGS.includes(tag[1].toLowerCase())) {
+        out.push('', line, '');
+        continue;
+      }
+    }
+    out.push(line);
+  }
+  return out.join('\n');
+}
+
 interface RenderMarkdownOptions {
   enableFilePathLinks?: boolean;
   escapeRawHtml?: boolean;
@@ -203,9 +233,10 @@ function renderMarkdownHtmlUncached(
       block ? `<pre><code>${escapeHtml(text)}</code></pre>` : escapeHtml(text);
   }
 
-  const prepared = enableFilePathLinks
-    ? rewriteCodexFileCitations(fenceStrayDiffs(source ?? ''))
-    : fenceStrayDiffs(source ?? '');
+  const fenced = fenceStrayDiffs(source ?? '');
+  // Escaped tags are shown, not stripped, so they stay with their content.
+  const isolated = escapeRawHtml ? fenced : isolateStrippedTags(fenced);
+  const prepared = enableFilePathLinks ? rewriteCodexFileCitations(isolated) : isolated;
   const raw = marked.parse(prepared, { async: false, renderer }) as string;
   const clean = DOMPurify.sanitize(raw, SANITIZE_CONFIG) as string;
 

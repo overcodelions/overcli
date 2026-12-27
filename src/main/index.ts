@@ -67,6 +67,7 @@ import {
   forgetGitAvailability,
   originRemote,
 } from './git';
+import { fastForwardRepo, putBackEdits, repoEditDiff, repoEdits, repoSyncStatus, stashAndMove, switchToDefault } from './repoSync';
 import { copyIntoProject, createEverydayProject, setEverydayMarker, syncProjectMarkers } from './everydayProject';
 import { inspectFolder } from './childRepos';
 import { ensureScratchFolder } from './scratchFolder';
@@ -151,7 +152,7 @@ import { parseSharedStack } from './services/stackShare';
 import { clearCache, controlMachineService, listMachineServices } from './services/machineServices';
 import { splitSuggestedCommand, tidySuggestion } from './services/askModel';
 import { shellEnv } from './services/shellEnv';
-import { electronSecretCipher, installElectronHost } from './hostElectron';
+import { electronSecretCipher, installElectronHost, unlockStoredSecrets } from './hostElectron';
 import {
   configuredWebhookAuthHeader,
   configuredWebhookToken,
@@ -1154,21 +1155,21 @@ export function registerIpc(): void {
     configured: configuredWebhookToken() !== null,
     fromEnv: Boolean(process.env[WEBHOOK_TOKEN_ENV]?.trim()),
   }));
-  ipcMain.handle('notify:setWebhookToken', (_e, token) => {
+  ipcMain.handle('notify:setWebhookToken', async (_e, token) => {
     const trimmed = token?.trim();
     try {
-      return { ok: host().secrets.set(WEBHOOK_TOKEN_KEY, trimmed ? trimmed : null) };
+      return { ok: await host().secrets.set(WEBHOOK_TOKEN_KEY, trimmed ? trimmed : null) };
     } catch (err) {
       log('warn', 'webhook.notify', `Could not store the webhook auth token: ${String(err)}`);
       return { ok: false };
     }
   });
   ipcMain.handle('slack:status', () => slackStatus());
-  ipcMain.handle('slack:setToken', (_e, { kind, token }) => {
+  ipcMain.handle('slack:setToken', async (_e, { kind, token }) => {
     const invalid = validateSlackToken(kind, token ?? '');
     if (invalid) return { ok: false, error: invalid };
     try {
-      const ok = storeSlackToken(kind, token);
+      const ok = await storeSlackToken(kind, token);
       // A running bridge holds the old token: reconnect so the new one is used.
       if (ok && slackBridge?.running && slackEnabled()) void slackBridge.start();
       emitToRenderer({ type: 'slackStatus', status: slackStatus() });
@@ -1211,12 +1212,12 @@ export function registerIpc(): void {
       }),
     );
   });
-  ipcMain.handle('org:setToken', (_e, token) => {
+  ipcMain.handle('org:setToken', async (_e, token) => {
     // The default server's token, pasted (or cleared).
     const id = defaultServerId();
     if (!id) return { ok: false, error: 'Add the org server first: paste its address and the token together.' };
     try {
-      const ok = host().secrets.set(orgTokenKey(id), token?.trim() || null);
+      const ok = await host().secrets.set(orgTokenKey(id), token?.trim() || null);
       // A pasted token is a sign-in like the others: send what was waiting on one.
       if (ok && token?.trim()) {
         void connectionsInbox?.retry();
@@ -1236,7 +1237,7 @@ export function registerIpc(): void {
     if (!base.ok) return base;
     const who = await whoamiAt(base.url, t);
     if (!who.ok) return { ok: false, error: who.error };
-    const kept = rememberSignIn(base.url, t, { org: who.data.org, name: who.data.name });
+    const kept = await rememberSignIn(base.url, t, { org: who.data.org, name: who.data.name });
     if (!kept.ok) return kept;
     void connectionsInbox?.retry();
     void apisInbox?.retry();
@@ -1245,7 +1246,7 @@ export function registerIpc(): void {
   ipcMain.handle('org:removeServer', async (_e, { serverId }) => {
     const at = orgServerAccess(serverId);
     if (at.ok) await signOutAt(at.url, at.token);
-    return { ok: forgetOrgServer(serverId, true) };
+    return { ok: await forgetOrgServer(serverId, true) };
   });
   ipcMain.handle('org:setDefaultServer', (_e, { serverId }) => {
     const list = listOrgServers();
@@ -1287,8 +1288,8 @@ export function registerIpc(): void {
     pollTimer = null;
   };
   const deviceName = `overcli app on ${os.hostname().replace(/\.local$/, '')}`;
-  const keepOrg = (base: string, token: string, about: { org?: string; name?: string } = {}): string | null => {
-    const kept = rememberSignIn(base, token, about);
+  const keepOrg = async (base: string, token: string, about: { org?: string; name?: string } = {}): Promise<string | null> => {
+    const kept = await rememberSignIn(base, token, about);
     return kept.ok ? null : kept.error;
   };
   ipcMain.handle('org:signIn', async (_e, { url }) => {
@@ -1300,7 +1301,7 @@ export function registerIpc(): void {
       if (!base.ok) return base;
       const res = await redeemInvite(base.url, invite.code, deviceName);
       if (!res.ok) return res;
-      const failed = keepOrg(base.url, res.data.token, { org: res.data.org, name: res.data.name });
+      const failed = await keepOrg(base.url, res.data.token, { org: res.data.org, name: res.data.name });
       if (failed) return { ok: false, error: failed };
       emitToRenderer({ type: 'orgSignIn', outcome: 'signedIn', org: res.data.org, name: res.data.name, orgServerUrl: base.url });
       void connectionsInbox?.retry();
@@ -1366,7 +1367,7 @@ export function registerIpc(): void {
       }
       stopSignIn();
       if (res.data.status === 'signedIn') {
-        const failed = keepOrg(base.url, res.data.token, { org: res.data.org, name: res.data.name });
+        const failed = await keepOrg(base.url, res.data.token, { org: res.data.org, name: res.data.name });
         emitToRenderer(
           failed
             ? { type: 'orgSignIn', outcome: 'failed', error: failed }
@@ -1396,7 +1397,7 @@ export function registerIpc(): void {
     if (!id) return { ok: true };
     const at = orgServerAccess(id);
     if (at.ok) await signOutAt(at.url, at.token);
-    const ok = forgetOrgServer(id);
+    const ok = await forgetOrgServer(id);
     // A sign-out need not change the list, so it is told here too.
     connectionsInbox?.refreshStatus();
     return { ok };
@@ -2117,6 +2118,44 @@ export function registerIpc(): void {
     return restoreFileToHead({ cwd, path });
   });
   ipcMain.handle('git:workspaceCommitStatus', (_e, { projects }) => workspaceCommitStatus(projects));
+  ipcMain.handle('git:repoSyncStatus', async (_e, args) => {
+    if (typeof args?.cwd !== 'string' || !isPathUnderRegisteredRoot(args.cwd)) {
+      return { isRepo: false, root: '', branch: '', upstream: null, ahead: 0, behind: 0, changed: 0 };
+    }
+    return repoSyncStatus({ cwd: args.cwd, fetch: args.fetch === true });
+  });
+  ipcMain.handle('git:fastForwardRepo', async (_e, args) => {
+    if (typeof args?.cwd !== 'string' || !isPathUnderRegisteredRoot(args.cwd)) {
+      return { ok: false as const, error: 'Refused: path outside a registered project root.' };
+    }
+    return fastForwardRepo(args.cwd, args.keepEdits === true);
+  });
+  ipcMain.handle('git:repoEdits', async (_e, args) => {
+    if (typeof args?.cwd !== 'string' || !isPathUnderRegisteredRoot(args.cwd)) return [];
+    return repoEdits(args.cwd);
+  });
+  ipcMain.handle('git:repoEditDiff', async (_e, args) => {
+    if (typeof args?.cwd !== 'string' || typeof args.path !== 'string' || !isPathUnderRegisteredRoot(args.cwd)) return '';
+    return repoEditDiff(args.cwd, args.path);
+  });
+  ipcMain.handle('git:stashAndMove', async (_e, args) => {
+    if (typeof args?.cwd !== 'string' || !isPathUnderRegisteredRoot(args.cwd)) {
+      return { ok: false as const, error: 'Refused: path outside a registered project root.' };
+    }
+    return stashAndMove(args.cwd, args.to === 'default' ? 'default' : 'upstream');
+  });
+  ipcMain.handle('git:putBackEdits', async (_e, args) => {
+    if (typeof args?.cwd !== 'string' || typeof args.stash !== 'string' || !isPathUnderRegisteredRoot(args.cwd)) {
+      return { ok: false as const, error: 'Refused: path outside a registered project root.' };
+    }
+    return putBackEdits(args.cwd, args.stash);
+  });
+  ipcMain.handle('git:switchToDefault', async (_e, args) => {
+    if (typeof args?.cwd !== 'string' || !isPathUnderRegisteredRoot(args.cwd)) {
+      return { ok: false as const, error: 'Refused: path outside a registered project root.' };
+    }
+    return switchToDefault(args.cwd);
+  });
   ipcMain.handle('git:commitAll', (_e, args) => commitAll(args));
   ipcMain.handle('git:workspaceCommitAll', (_e, args) => workspaceCommitAll(args));
   ipcMain.handle('git:initRepo', async (_e, args) => {
@@ -5009,7 +5048,7 @@ app.on('open-file', (event, filePath) => {
   else filesToOpen.push(filePath);
 });
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   nativeTheme.themeSource = 'dark';
   handlePreviewProtocol();
   void clearDevHttpCache();
@@ -5033,6 +5072,8 @@ app.whenReady().then(() => {
       if (isSafeExternalUrl(url)) shell.openExternal(url);
     });
   });
+  // Before anything below can read one: sign-ins, webhook token, services.
+  await unlockStoredSecrets();
   registerIpc();
   startHandoffInbox();
   startConnectionsInbox();

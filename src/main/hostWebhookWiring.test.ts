@@ -26,7 +26,7 @@ vi.mock('./diagnostics', () => ({ log: () => {} }));
 const shown = vi.hoisted(() => ({ titles: [] as string[] }));
 vi.mock('electron', () => ({
   app: { getPath: () => '/tmp/overcli-webhook-wiring' },
-  safeStorage: { isEncryptionAvailable: () => false },
+  safeStorage: { isAsyncEncryptionAvailable: async () => false },
   Notification: Object.assign(
     class {
       constructor(opts: { title: string; body: string }) {
