@@ -256,6 +256,9 @@ export function buildCacheDirs(home: string): string[] {
   ];
 }
 
+/// The Docker image puts overapi here; anywhere else says so in OVERAPI_CLI.
+const overapiCli = () => process.env.OVERAPI_CLI?.trim() || '/opt/overapi/dist/cli/index.js';
+
 export function createOrgService(
   engines: OrgEngines,
   hooks: Pick<OrgServiceDeps, 'onHireAwaitingApproval' | 'onHireDecided' | 'onToolsWanted' | 'onAskDone' | 'onToolRequest' | 'onToolRequestDecided'> & {
@@ -549,10 +552,13 @@ export function createOrgService(
     overapiOffers: jsonOrgStore<{ offers: OverapiOffer[] }>('overapi-offers.json', () => ({ offers: [] })),
     overapiApis: jsonOrgStore<{ apis: OverapiLive[] }>('overapi-apis.json', () => ({ apis: [] })),
     overapi: {
-      // The Docker image puts overapi here; anywhere else says so in OVERAPI_CLI.
       cliPath: () => {
-        const at = process.env.OVERAPI_CLI?.trim() || '/opt/overapi/dist/cli/index.js';
+        const at = overapiCli();
         return fs.existsSync(at) ? at : null;
+      },
+      publicOnly: () => {
+        const at = overapiCli();
+        return fs.existsSync(path.join(path.dirname(at), '..', 'core', 'publicOnly.js'));
       },
       projectFile: (name) => path.join(orgDir(), OVERAPI_DIR, `${name}.json`),
       // Throws, unlike the org stores: approving must not install a tool on a file that isn't there.

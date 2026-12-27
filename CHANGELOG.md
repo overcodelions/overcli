@@ -4,6 +4,16 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Text files list Overcli under Open With (macOS):** Markdown, source code, JSON, YAML, CSV, logs and other text files. It's offered as an alternate, so your default editor stays.
+
+### Changed
+- **The org server's image includes overapi 0.2.0,** so Setup → APIs works without building from an overapi checkout.
+- **The AWS MCP tool uses version 2.0.3 of AWS's proxy,** up from 1.8.0, in the MCP catalog and the worker tool. An install on an older version is flagged so it can be reinstalled.
+
+### Security
+- **APIs from overapi only reach public addresses (org server).** A published API, or a redirect from it, can no longer reach the server's private network, the server itself or a cloud metadata address. It is always on, for APIs already set up too, so **one on a private address stops working.** Setting up an API now needs overapi 0.2.0 or later.
+
 ## [0.32.0] - 2026-12-25
 
 ### Security

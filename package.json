@@ -142,6 +142,30 @@
         "NSAppleEventsUsageDescription": "Overcli opens Terminal.app to run commands you asked for — CLI logins and Ollama install/update — so you can watch them and answer any prompts.",
         "CFBundleDocumentTypes": [
           {
+            "CFBundleTypeName": "Text document",
+            "CFBundleTypeRole": "Editor",
+            "LSHandlerRank": "Alternate",
+            "LSItemContentTypes": [
+              "net.daringfireball.markdown",
+              "public.text",
+              "public.plain-text",
+              "public.utf8-plain-text",
+              "public.source-code",
+              "public.script",
+              "public.shell-script",
+              "public.python-script",
+              "com.netscape.javascript-source",
+              "com.microsoft.typescript",
+              "public.json",
+              "public.yaml",
+              "public.xml",
+              "public.html",
+              "public.css",
+              "public.comma-separated-values-text",
+              "com.apple.log"
+            ]
+          },
+          {
             "CFBundleTypeName": "Any file",
             "CFBundleTypeRole": "Editor",
             "LSHandlerRank": "Alternate",

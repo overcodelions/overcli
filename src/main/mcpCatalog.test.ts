@@ -115,6 +115,18 @@ describe('catalog listing: legacy detection', () => {
     expect(listMcpCatalog(paths).find((e) => e.id === 'aws')!.legacy.claude).toBe(true);
   });
 
+  it.each([
+    ['1.8.0', true],
+    ['2.0.2', true],
+    ['2.0.3', false],
+    ['2.0.10', false],
+    ['10.0.0', false],
+    ['latest', false],
+  ])('proxy pinned to %s: legacy is %s', (version, expected) => {
+    writeMcpServer('claude', 'aws', { command: 'uvx', args: [`mcp-proxy-for-aws-cli@${version}`, 'https://aws-mcp.us-east-1.api.aws/mcp'] }, paths);
+    expect(listMcpCatalog(paths).find((e) => e.id === 'aws')!.legacy.claude).toBe(expected);
+  });
+
   it('survives a hand-edited config with a non-array args', () => {
     writeMcpServer('claude', 'aws', { command: 'uvx', args: 'awslabs.aws-api-mcp-server' } as any, paths);
     expect(() => listMcpCatalog(paths)).not.toThrow();

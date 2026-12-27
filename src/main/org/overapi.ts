@@ -54,6 +54,13 @@ export interface OverapiToolSummary {
 
 export const OVERAPI_DIR = 'overapi';
 
+/// Makes overapi (0.2.0 and later) refuse every address that isn't public,
+/// checked as each connection opens. Someone else picked an API's base URL,
+/// and it runs inside this server's network. Always on: there is no setting
+/// to turn it off. Set on each API's tool here, and on the server's own
+/// environment (cli/engines.ts) for tools installed before this was.
+export const OVERAPI_PUBLIC_ONLY = 'OVERAPI_PUBLIC_ONLY';
+
 /// What an API's secrets are sent with. A project published again with any
 /// of these changed must not take the kept secrets there unasked.
 export function overapiChanges(live: OverapiEnv, next: OverapiEnv): string[] {
@@ -76,6 +83,8 @@ export interface OverapiDeps {
   /// only the tool's own config holds.
   overapi?: {
     cliPath(): string | null;
+    /// Whether that overapi knows OVERAPI_PUBLIC_ONLY; an older one ignores it.
+    publicOnly(): boolean;
     projectFile(name: string): string;
     writeProject(name: string, project: OverapiProject): void;
     removeProject(name: string): void;
@@ -238,6 +247,7 @@ export class OverapiOrg {
     if (!overapi || !tools) return { ok: false, error: 'APIs cannot be managed on this server.' };
     const cli = overapi.cliPath();
     if (!cli) return { ok: false, error: "overapi isn't installed on this server. Set OVERAPI_CLI to the path of overapi's dist/cli/index.js." };
+    if (!overapi.publicOnly()) return { ok: false, error: "The overapi on this server can't keep APIs off its private network. Update it to 0.2.0 or later." };
 
     const allowWrites = published.allowWrites && input.allowWrites === true;
     // Only the served environment is written: it is all the tool reads.
@@ -252,7 +262,8 @@ export class OverapiOrg {
       kind: 'command',
       command: 'node',
       args: [cli, 'serve', overapi.projectFile(name), '--env', published.name],
-      env,
+      // Last, so no variable a project names can turn it off.
+      env: { ...env, [OVERAPI_PUBLIC_ONLY]: '1' },
     });
     if (!installed.ok) {
       // Put the file back as the tool still serves it.

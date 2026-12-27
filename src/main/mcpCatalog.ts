@@ -61,6 +61,21 @@ function asArgs(config: McpServerConfig): string[] {
   return raw.map((a) => String(a));
 }
 
+/// True when `arg` is `<pkg>@X.Y.Z` with a version lower than `version`.
+/// `@latest`, unpinned and newer versions are the user's own choice.
+function isPinnedBelow(arg: string, pkg: string, version: string): boolean {
+  if (!arg.startsWith(`${pkg}@`)) return false;
+  const pinned = arg.slice(pkg.length + 1);
+  if (!/^\d+\.\d+\.\d+$/.test(pinned)) return false;
+  const a = pinned.split('.').map(Number);
+  const b = version.split('.').map(Number);
+  const i = a.findIndex((n, idx) => n !== b[idx]);
+  return i !== -1 && a[i] < b[i];
+}
+
+/// Keep in step with the worker tool's pin in `org/toolCatalog.ts`.
+const AWS_PROXY_VERSION = '2.0.3';
+
 const OAUTH_NOTE =
   'Hosted server — overcli writes the endpoint. Claude prompts for OAuth on first use; on Codex, use the "Log in (Codex)" button below (or run `codex mcp login <name>`).';
 
@@ -280,20 +295,24 @@ const CATALOG: CatalogEntry[] = [
     config: {
       command: 'uvx',
       args: [
-        'mcp-proxy-for-aws-cli@1.8.0',
+        `mcp-proxy-for-aws-cli@${AWS_PROXY_VERSION}`,
         'https://aws-mcp.us-east-1.api.aws/mcp',
         '--metadata',
         'AWS_REGION=${AWS_REGION}',
       ],
     },
-    // The retired server, or the proxy run from its library package (what
-    // this entry installed before AWS shipped the `-cli` distribution).
+    // The retired server, the proxy run from its library package (what this
+    // entry installed before AWS shipped the `-cli` distribution), or the
+    // `-cli` proxy pinned to an older version than ours.
     legacy: (config) =>
       asArgs(config).some(
-        (a) => a.startsWith('awslabs.aws-api-mcp-server') || a.startsWith('mcp-proxy-for-aws@'),
+        (a) =>
+          a.startsWith('awslabs.aws-api-mcp-server') ||
+          a.startsWith('mcp-proxy-for-aws@') ||
+          isPinnedBelow(a, 'mcp-proxy-for-aws-cli', AWS_PROXY_VERSION),
       ),
     legacyNote:
-      'This is an older AWS MCP setup (the retired AWS API MCP server, or the proxy\'s library package). Reinstall to switch to the Agent Toolkit\'s AWS MCP Server setup.',
+      'This is an older AWS MCP setup (the retired AWS API MCP server, or an earlier version of the proxy). Reinstall to switch to the current setup for AWS\'s MCP Server.',
     authNote:
       'No keys to paste — the proxy uses your machine\'s AWS credentials via the standard SDK chain (env vars, `~/.aws/credentials`/`config`, SSO, or an IAM role). Static keys come from `aws configure`; SSO profiles can be signed in below.',
     secrets: [

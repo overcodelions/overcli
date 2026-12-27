@@ -344,9 +344,11 @@ Each one waits under **Waiting** until you finish it. The row lists its tools by
 
 **Set up** writes the project to `org/overapi/<name>.json` and installs a tool of its own, **overapi-&lt;name&gt;**, which runs overapi's MCP server on that file. Then add that tool to the workers that should call this API, as with any tool.
 
+**Public addresses only.** An API can only be called at a public internet address. Calls to a private address, this machine or a cloud's metadata address are refused, including when a public name or a redirect leads there, and the worker sees "isn't a public address". This is always on, for APIs set up before it too, so an API that is only on your private network can't be served from here. It needs overapi 0.2.0 or later; with an older one, **Set up** is refused.
+
 Published again, an API shows **Update**. Its secrets are kept, unless its base URL or the way it signs in changed: then they must be typed again, so a kept secret is never sent somewhere you didn't send it.
 
-The server needs overapi's built `dist` folder. The Docker image keeps it at `/opt/overapi` when it was built with an overapi checkout (`--build-context overapi-src=../overapi`); anywhere else, set `OVERAPI_CLI` to its `dist/cli/index.js`. Until then the tab says so and nothing can be set up.
+The server needs overapi's built `dist` folder, from 0.2.0 or later. The Docker image has it at `/opt/overapi`; anywhere else, set `OVERAPI_CLI` to its `dist/cli/index.js`. Until then the tab says so and nothing can be set up.
 
 **Remove** takes an API away from workers: its tool, its secrets and its project file.
 

@@ -11,6 +11,9 @@
 # this ref. To build against a checkout instead (CI, or the two changing
 # together): --build-context overdb-src=../overdb
 ARG OVERDB_REF=master
+# overapi's CLI, for Setup → APIs. 0.2.0 is the first that can be held to
+# public addresses, which the server requires (src/main/org/overapi.ts).
+ARG OVERAPI_REF=v0.2.0
 # A Debian mirror to use instead of deb.debian.org, for networks that cannot
 # reach it: --build-arg DEBIAN_MIRROR=mirrors.edge.kernel.org. Security
 # updates then come straight from security.debian.org, which few mirrors carry.
@@ -47,32 +50,31 @@ COPY --from=overdb-src src ./src
 RUN npx tsc -p tsconfig.main.json && npm prune --omit=dev && rm -rf src
 
 # ---- overapi: its CLI and core, compiled; no Electron, no UI ---------------
-# overapi's CLI serves each API published to Setup → APIs. It has no public
-# repo yet, so nothing is cloned: build with a checkout,
-#   --build-context overapi-src=../overapi
-# and without one the image builds with an empty /opt/overapi (the APIs tab
-# then says overapi isn't installed). The empty stage below is what that
-# checkout stands in for; the globs let each COPY match nothing.
+# overapi's CLI serves each API published to Setup → APIs. Built from GitHub
+# at OVERAPI_REF, or from a checkout with --build-context overapi-src=../overapi.
+FROM node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d AS overapi-clone
+ARG OVERAPI_REF
+ARG DEBIAN_MIRROR
+RUN if [ -n "$DEBIAN_MIRROR" ]; then sed -i -e "s#deb.debian.org/debian-security#security.debian.org/debian-security#" -e "s#deb.debian.org/debian\$#${DEBIAN_MIRROR}/debian#" /etc/apt/sources.list.d/debian.sources; fi
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends git ca-certificates \
+ && rm -rf /var/lib/apt/lists/* \
+ && git clone --depth 1 --branch "${OVERAPI_REF}" https://github.com/overcodelions/overapi.git /overapi
 FROM scratch AS overapi-src
+COPY --from=overapi-clone /overapi/ /
 
 FROM node:22-bookworm-slim@sha256:5ec23b7c622b00547753bc6ffd78085dd868a68aeb41c8e0a1418f033e13d96d AS overapi
 WORKDIR /overapi
 # Electron is a dev dependency for its types; its 100 MB binary is never run.
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1
-COPY --from=overapi-src package.jso[n] package-lock.jso[n] tsconfig.jso[n] tsconfig.main.jso[n] ./
-COPY --from=overapi-src sr[c] ./src/
+COPY --from=overapi-src package.json package-lock.json tsconfig.json tsconfig.main.json ./
+COPY --from=overapi-src src ./src
 # As for overdb: electron-builder only packages the desktop app, and its
 # platform-specific peers leave a Mac-made lock file unusable by `npm ci`.
 # The compiled CLI needs only the runtime dependencies (the MCP SDK, js-yaml).
-RUN if [ -f package.json ]; then \
-      npm pkg delete devDependencies.electron-builder \
-      && npm install --ignore-scripts --no-audit --no-fund \
-      && npx tsc -p tsconfig.main.json \
-      && npm prune --omit=dev \
-      && rm -rf src; \
-    else \
-      rm -rf src; \
-    fi
+RUN npm pkg delete devDependencies.electron-builder \
+ && npm install --ignore-scripts --no-audit --no-fund \
+ && npx tsc -p tsconfig.main.json && npm prune --omit=dev && rm -rf src
 
 # ---- playwright-mcp: the browser tool behind Apps to test, from its lockfile -
 # Vendored so a run never resolves Playwright MCP or anything under it from
@@ -177,8 +179,7 @@ COPY deploy/codex/codex-hook.sh /opt/overcli/codex-hook
 RUN chmod 755 /etc/codex /opt/overcli && chmod 644 /etc/codex/requirements.toml && chmod 755 /opt/overcli/codex-hook
 # overdb's headless MCP server; Setup → Databases installs the overdb tool on it.
 COPY --from=overdb /overdb /opt/overdb
-# overapi's CLI, when the build was given a checkout; Setup → APIs installs a
-# tool on it per published API.
+# overapi's CLI; Setup → APIs installs a tool on it per published API.
 COPY --from=overapi /overapi /opt/overapi
 RUN ln -s /app/dist/cli/index.js /usr/local/bin/overcli && chmod +x /app/dist/cli/index.js
 # Starts the server as node whichever user the container starts as; started
