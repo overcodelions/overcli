@@ -95,6 +95,7 @@ import { OVERDB_TOOL } from '../shared/overdbConnection';
 import { TEST_SYSTEMS_TOOL } from '../shared/testSystems';
 import { addCheckoutEnv, addConversationEnv, addRunEnv } from '../main/runEnv';
 import { closeToolGateway, openToolGateway, type ToolGateway } from '../main/org/toolGateway';
+import { OVERAPI_PUBLIC_ONLY } from '../main/org/overapi';
 import { ToolEnvVault, toolEnvVaultExists } from '../main/org/toolEnvVault';
 import { activeWorkerUser } from '../main/org/workerUser';
 import { useRemoteToolVault } from '../main/org/tools';
@@ -495,6 +496,9 @@ export function buildEngines(options: EngineOptions): HeadlessEngines {
 /// behaviour is untouched by construction: a one-shot run must NOT arm a
 /// scheduler and start firing unrelated saved schedules underneath itself.
 export function buildDaemonEngines(options: EngineOptions): DaemonEngines {
+  // Every overapi this server starts inherits this, so APIs set up before
+  // their tools carried it stay on public addresses too (org/overapi.ts).
+  process.env[OVERAPI_PUBLIC_ONLY] = '1';
   // Research without asking, unless the org's rules say to ask. Before the
   // engines: restoring runs at startup already decides which steps ask.
   // A step that fetches pages needn't stop first unless the rules say ask;

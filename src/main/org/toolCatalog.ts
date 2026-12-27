@@ -253,7 +253,7 @@ export const TOOL_CATALOG: CatalogTool[] = [
   // chain, so a worker's run gives it the worker's own role (workerCloud.ts).
   // The endpoint picks the server; `--metadata AWS_REGION=` is the region
   // calls go to when a worker doesn't name one.
-  command('aws', ['uvx', 'mcp-proxy-for-aws-cli@1.8.0', 'https://aws-mcp.us-east-1.api.aws/mcp', '--metadata', 'AWS_REGION=us-east-1'], [], {
+  command('aws', ['uvx', 'mcp-proxy-for-aws-cli@2.0.3', 'https://aws-mcp.us-east-1.api.aws/mcp', '--metadata', 'AWS_REGION=us-east-1'], [], {
     title: 'AWS',
     blurb: 'AWS’s own MCP server: call any AWS API, search the docs and use AWS’s skills, as the worker’s role. Change AWS_REGION=us-east-1 in the command to default to another region.',
     category: 'Cloud and data',

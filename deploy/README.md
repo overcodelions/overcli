@@ -62,7 +62,7 @@ cosign verify ghcr.io/overcodelions/overcli-server:0.22 \
 
 To build it yourself instead (to change the code, say): `docker build -f deploy/Dockerfile -t overcli-org .` (add `--build-arg INSTALL_CODEX=1` for Codex), and point `image:` in `docker-compose.yml` at `overcli-org`.
 
-To serve APIs published from overapi (Setup → APIs), build with an overapi checkout beside this repo: add `--build-context overapi-src=../overapi`. overapi has no public repo yet, so a build without it still succeeds, with no overapi in the image; the APIs tab then says so.
+The image includes overapi 0.2.0, which serves APIs published from overapi (Setup → APIs). Build another version with `--build-arg OVERAPI_REF=<tag>`, or from a checkout beside this repo with `--build-context overapi-src=../overapi`.
 
 In `deploy/.env`:
 

@@ -41,7 +41,7 @@ const push = (over: Parameters<typeof project>[0] & { id?: string; secrets?: str
 
 const both = { ACME_USER: 'agent', ACME_PASS: 'pw-1' };
 
-function harness(opts: { cli?: string | null } = {}) {
+function harness(opts: { cli?: string | null; publicOnly?: boolean } = {}) {
   const audit: string[] = [];
   const installs: ToolInput[] = [];
   const uninstalls: string[] = [];
@@ -68,6 +68,7 @@ function harness(opts: { cli?: string | null } = {}) {
     },
     overapi: {
       cliPath: () => (opts.cli === undefined ? '/opt/overapi/dist/cli/index.js' : opts.cli),
+      publicOnly: () => opts.publicOnly ?? true,
       projectFile: (name: string) => `/data/org/overapi/${name}.json`,
       writeProject: (name: string, p: OverapiProject) => files.set(name, structuredClone(p)),
       removeProject: (name: string) => files.delete(name),
@@ -122,7 +123,7 @@ describe('APIs from overapi', () => {
       kind: 'command',
       command: 'node',
       args: ['/opt/overapi/dist/cli/index.js', 'serve', '/data/org/overapi/acme-orders.json', '--env', 'staging'],
-      env: both,
+      env: { ...both, OVERAPI_PUBLIC_ONLY: '1' },
     });
     // Read-only by default, whatever the publisher allowed.
     expect(h.files.get('acme-orders')!.envs).toEqual([{ ...project().envs[0], allowWrites: false }]);
@@ -154,7 +155,7 @@ describe('APIs from overapi', () => {
     const o = h.list().offers[0];
     expect([o.replaces, o.moved, o.kept]).toEqual([true, [], ['ACME_USER', 'ACME_PASS']]);
     expect(h.svc.apis.approve(admin, o.id, { allowWrites: false, secrets: {} }, true)).toEqual({ ok: true });
-    expect(h.installs.at(-1)!.env).toEqual(both);
+    expect(h.installs.at(-1)!.env).toEqual({ ...both, OVERAPI_PUBLIC_ONLY: '1' });
   });
 
   it('never sends kept secrets to a base URL an update changed', () => {
@@ -171,7 +172,7 @@ describe('APIs from overapi', () => {
 
     // Typed again, the admin chose to send them there.
     expect(h.svc.apis.approve(admin, o.id, { allowWrites: false, secrets: { ACME_USER: 'agent', ACME_PASS: 'pw-2' } }, true)).toEqual({ ok: true });
-    expect(h.installs.at(-1)!.env).toEqual({ ACME_USER: 'agent', ACME_PASS: 'pw-2' });
+    expect(h.installs.at(-1)!.env).toEqual({ ACME_USER: 'agent', ACME_PASS: 'pw-2', OVERAPI_PUBLIC_ONLY: '1' });
   });
 
   it('removes an API: its tool, its secrets and its file', () => {
@@ -191,6 +192,21 @@ describe('APIs from overapi', () => {
     h.svc.apis.publish(pat, { push: push() });
     expect(h.svc.apis.dismissOffer(admin, h.offerId())).toEqual({ ok: true });
     expect(h.list().offers).toEqual([]);
+    expect(h.installs).toEqual([]);
+  });
+
+  it('keeps every API on public addresses, whatever its project names', () => {
+    const h = harness();
+    h.svc.apis.publish(pat, { push: push({ auth: { type: 'bearer', tokenVar: 'OVERAPI_PUBLIC_ONLY' }, secrets: ['OVERAPI_PUBLIC_ONLY'] }) });
+    expect(h.svc.apis.approve(admin, h.offerId(), { allowWrites: false, secrets: { OVERAPI_PUBLIC_ONLY: '0' } }, true)).toEqual({ ok: true });
+    expect(h.installs.at(-1)!.env).toEqual({ OVERAPI_PUBLIC_ONLY: '1' });
+  });
+
+  it('refuses an overapi too old to stay on public addresses', () => {
+    const h = harness({ publicOnly: false });
+    h.svc.apis.publish(pat, { push: push() });
+    expect(h.svc.apis.approve(admin, h.offerId(), { allowWrites: false, secrets: both }, true)).toMatchObject({ ok: false, error: expect.stringMatching(/0\.2\.0/) });
+    expect([...h.files.keys()]).toEqual([]);
     expect(h.installs).toEqual([]);
   });
 
