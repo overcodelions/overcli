@@ -82,18 +82,18 @@ describe('isOldNews', () => {
   });
 });
 
-it('sorts the board by who it waits on, last finished first, keeping empty columns', () => {
+it('runs the board from queued to done, last finished first, keeping empty columns', () => {
   const a = batch({ id: 'a', items: [item('done', { finishedAt: 5 }), item('failed'), item('proposed')] });
   const b = batch({ id: 'b', items: [item('paused'), item('done', { finishedAt: 9 }), item('cancelled')] });
   const cols = boardColumns([a, b]).map((c) => [c.key, c.entries.map((e) => `${e.batch.id}${e.index}`)]);
   expect(cols).toEqual([
-    ['needsYou', ['a1', 'b0']],
-    ['running', []],
     ['queued', []],
+    ['running', []],
+    ['needsYou', ['a1', 'b0']],
     ['done', ['b1', 'a0']],
     ['cancelled', ['b2']],
   ]);
-  expect(boardColumns([]).map((c) => c.key)).toEqual(['needsYou', 'running', 'queued', 'done']);
+  expect(boardColumns([]).map((c) => c.key)).toEqual(['queued', 'running', 'needsYou', 'done']);
 });
 
 it('names a batch by its tickets, the first three', () => {

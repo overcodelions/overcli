@@ -13,10 +13,11 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 - **A flow step's critic is picked from lists.** Its model is a dropdown instead of a text field, there is a persona picker, and both are on the step card instead of under Advanced. Critics in existing flows are kept as they are.
 - **The Orchestrator is now called Batches and has its own tab,** between Flows and Workers, with a count of what needs you or is running. It is no longer on the Workers rail. The ask box is focused when you arrive, and **New batch** is a button in the page header that asks before clearing work you haven't launched.
 - **The Batches page says what happened.** Each batch is headed by what you asked, with when it ran, how long it took and a progress bar, next to its asks. Each ask shows what it was about or how it ended, the step it is on, or why it stopped. The ask box takes a pasted list with its line breaks, and earlier asks are in a menu you can read instead of a row of cut-off chips. Batches that finished cleanly more than a day ago fold to one line.
-- **Batches can be shown as a board.** **List / Board** on the Batches page switches between batch by batch and every ask in columns: Needs you, Running, Queued and Done. An empty column stays and says so. Your choice is kept when you restart.
+- **Batches can be shown as a board.** **List / Board** on the Batches page switches between batch by batch and every ask in columns: Queued, Running, Needs you and Done. An empty column stays and says so. Your choice is kept when you restart.
 - **overgo is the last tab,** after Services, since it is the one that isn't on your Mac.
 
 ### Fixed
+- **Launch goes straight to your batches.** The page stayed on the launch screen until the first flows had started, worktrees included.
 - **Space and Enter work on the controls inside a Batches row.** With the keyboard, pressing either on an ask's checkbox, **Retry** or **Continue** opened the ask's details instead.
 - **No more `safeStorage` deprecation warnings at launch.** Saved tokens and secret machine values use Electron's new encryption calls. Existing ones are read as they are; nothing needs re-entering.
 - **The first paragraph of a flow step's handoff is formatted.** Text right under an `<output>` tag showed raw `**` and backticks, on one line, with links that couldn't be clicked.

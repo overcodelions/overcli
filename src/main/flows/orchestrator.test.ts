@@ -288,6 +288,19 @@ function items(n: number) {
   }));
 }
 
+describe('startBatch in the background', () => {
+  it('answers with the batch recorded, before its runs have started', async () => {
+    const h = makeHarness();
+    const args = { title: 'a', projectPath: '/proj', maxConcurrent: 2, items: items(2) };
+    const res = await h.engine.startBatch(args, { background: true });
+    expect(res.ok).toBe(true);
+    expect(h.started).toHaveLength(0);
+    const id = res.ok ? res.orchestrationId : '';
+    expect(h.engine.get(id)?.items.map((i) => i.status)).toEqual(['queued', 'queued']);
+    await vi.waitFor(() => expect(h.engine.get(id)?.items.map((i) => i.runId)).toEqual(['run-1', 'run-2']));
+  });
+});
+
 describe('the server\'s limit on code runs', () => {
   it('holds code runs across batches to the limit, oldest batch first, and lets runs in place by', async () => {
     const h = makeHarness();

@@ -3118,7 +3118,7 @@ export function registerIpc(): void {
     orchestrator ? orchestrator.propose(args) : ({ ok: false, error: 'Orchestrator not initialized.' } as const),
   );
   ipcMain.handle('orchestrator:startBatch', (_e, args) =>
-    orchestrator ? orchestrator.startBatch(args) : ({ ok: false, error: 'Orchestrator not initialized.' } as const),
+    orchestrator ? orchestrator.startBatch(args, { background: true }) : ({ ok: false, error: 'Orchestrator not initialized.' } as const),
   );
   ipcMain.handle('orchestrator:list', () => (orchestrator ? orchestrator.list() : []));
   ipcMain.handle('orchestrator:get', (_e, { id }) => (orchestrator ? orchestrator.get(id) : null));
