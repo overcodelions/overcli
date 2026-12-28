@@ -82,5 +82,5 @@ Still stuck? **Help → Report an Issue**.
 | **Flows** | Worktree by default, sandbox writes, cost ceiling, model tiers, registries |
 | **Services** | Stop everything on quit |
 | **Your org** | Org server and Slack *(alpha)* |
-| **Labs** | Workers, Compare models, Services, Local models, Orchestrator, Org workers |
+| **Labs** | Workers, Compare models, Services, Local models, Batches, Org workers |
 | **Advanced** | Auto-downgrade, idle session release, webhook notifications, update channel |

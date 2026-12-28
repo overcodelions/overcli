@@ -97,7 +97,14 @@ import { addMcpServerToTargets, isMcpCli, readMcpServer, writeMcpServer } from '
 import { listMcpCatalog, installMcpCatalogEntry, uninstallMcpCatalogEntry } from './mcpCatalog';
 import { loginCodexMcp } from './mcpLogin';
 import { isSafeAwsName, readAwsAuthOverview } from './awsProfiles';
-import { awsEnv, awsSsoLoginCommand, resolveAwsBinary, runAwsSsoLogin } from './awsSsoLogin';
+import {
+  awsEnv,
+  awsSsoLoginCommand,
+  awsSsoLogoutCommand,
+  resolveAwsBinary,
+  runAwsSsoLogin,
+  runAwsSsoLogout,
+} from './awsSsoLogin';
 import { backendNeedsShell, buildBackendEnv } from './backendPaths';
 import { resolveFilePath as resolveFilePathIn, resolveWriteTarget } from './resolveFilePath';
 import { isLaunchableFile } from './externalOpen';
@@ -1664,6 +1671,18 @@ export function registerIpc(): void {
     // A failure carries the command so the panel can offer it as a copyable
     // block — same convention as TerminalLaunchResult.
     return res.ok ? res : { ...res, command };
+  });
+
+  ipcMain.handle('aws:ssoLogout', async () => {
+    const binary = resolveAwsBinary();
+    if (!binary) {
+      return {
+        ok: false as const,
+        error: 'AWS CLI not found. Install aws-cli v2, then reopen this panel.',
+      };
+    }
+    const res = await runAwsSsoLogout({ binary, env: awsEnv() });
+    return res.ok ? res : { ...res, command: awsSsoLogoutCommand(binary) };
   });
 
   ipcMain.handle('fs:pickDirectory', async () => {
@@ -5073,7 +5092,10 @@ app.whenReady().then(async () => {
     });
   });
   // Before anything below can read one: sign-ins, webhook token, services.
-  await unlockStoredSecrets();
+  await unlockStoredSecrets(() => {
+    // Slack found no tokens and stopped; it has them now.
+    if (slackBridge && !slackBridge.running && slackEnabled()) void slackBridge.start();
+  });
   registerIpc();
   startHandoffInbox();
   startConnectionsInbox();

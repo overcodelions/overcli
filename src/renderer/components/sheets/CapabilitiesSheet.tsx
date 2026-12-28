@@ -847,7 +847,8 @@ function McpCatalog() {
       {[...byCategory.keys()].map((cat) => (
         <section key={cat} className="mb-7">
           <SectionHeader title={cat} count={byCategory.get(cat)!.length} />
-          <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-2.5">
+          {/* An open card is tall; don't stretch the one beside it to match. */}
+          <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-2.5 has-[[data-open]]:items-start">
             {byCategory.get(cat)!.map((item) => (
               <McpCatalogCard key={item.id} item={item} />
             ))}
@@ -973,6 +974,7 @@ function McpCatalogCard({ item }: { item: McpCatalogItem }) {
 
   return (
     <div
+      data-open={open || undefined}
       className={
         'flex flex-col rounded-lg border p-3 transition-colors ' +
         (anyInstalled ? 'border-accent/30 bg-accent/[0.04]' : 'border-card bg-card/30 hover:border-card-strong')
@@ -1078,7 +1080,18 @@ function McpCatalogCard({ item }: { item: McpCatalogItem }) {
       {open && (
         <div className="mt-3 rounded-lg border border-accent/30 bg-accent/[0.04] p-3">
           {item.authNote && (
-            <div className="mb-2.5 text-[11px] text-ink-muted leading-snug">{item.authNote}</div>
+            <div className="mb-3 text-[11px] text-ink-muted leading-relaxed">
+              {/* Odd pieces are what sat between backticks. */}
+              {item.authNote.split('`').map((part, i) =>
+                i % 2 ? (
+                  <code key={i} className="whitespace-nowrap rounded bg-ink/[0.07] px-1 py-px text-[10.5px] text-ink">
+                    {part}
+                  </code>
+                ) : (
+                  part
+                ),
+              )}
+            </div>
           )}
 
           {item.id === 'aws' && <AwsSsoLoginPanel />}
@@ -1168,6 +1181,14 @@ function AwsSsoLoginPanel() {
   const [rows, setRows] = useState<
     Record<string, { busy?: boolean; msg?: string; error?: string; command?: string }>
   >({});
+  const ssoLogout = useStore((s) => s.awsSsoLogout);
+  const [signOut, setSignOut] = useState<{
+    busy?: boolean;
+    msg?: string;
+    error?: string;
+    command?: string;
+  }>({});
+  const anyRowBusy = Object.values(rows).some((r) => r.busy);
 
   useEffect(() => {
     let live = true;
@@ -1184,6 +1205,7 @@ function AwsSsoLoginPanel() {
   }, [listTargets]);
 
   const doLogin = async (t: AwsSsoTarget, mode: 'app' | 'terminal') => {
+    setSignOut({});
     setRows((r) => ({ ...r, [t.name]: { busy: true } }));
     const res = await ssoLogin(t.name, t.kind, mode);
     setRows((r) => ({
@@ -1192,6 +1214,28 @@ function AwsSsoLoginPanel() {
         ? { msg: mode === 'terminal' ? 'Running in the terminal…' : 'Signed in ✓' }
         : { error: res.error, ...(res.command ? { command: res.command } : {}) },
     }));
+  };
+
+  // One button for the lot, because `aws sso logout` can't do less.
+  const doLogout = async () => {
+    if (
+      !window.confirm(
+        'Sign out of every AWS SSO profile?\n\nThis covers all profiles on this computer, including in your terminal and other apps. Profiles with static keys are not affected.',
+      )
+    ) {
+      return;
+    }
+    setSignOut({ busy: true });
+    const res = await ssoLogout();
+    if (res.ok) {
+      // Any "Signed in ✓" left on a row is no longer true.
+      setRows({});
+      setSignOut({
+        msg: 'Signed out. Open sessions can keep their AWS access until it expires; restart them to be sure.',
+      });
+    } else {
+      setSignOut({ error: res.error, ...(res.command ? { command: res.command } : {}) });
+    }
   };
 
   const label = (
@@ -1227,8 +1271,20 @@ function AwsSsoLoginPanel() {
     ) : null;
 
   return (
-    <div className="mb-3 pb-3 border-b border-card-strong/60">
-      {label}
+    <div className="mb-3.5 pb-3.5 border-b border-ink/10">
+      <div className="flex items-center justify-between gap-2">
+        {label}
+        {overview.cliPath && overview.ssoTargets.length > 0 && (
+          <button
+            disabled={signOut.busy || anyRowBusy}
+            onClick={() => void doLogout()}
+            title="Run aws sso logout, which signs out every SSO profile"
+            className="shrink-0 text-[10.5px] px-2 py-1 rounded border border-ink/15 bg-ink/[0.04] text-ink-muted transition-colors hover:border-red-500/40 hover:bg-red-500/10 hover:text-red-400 disabled:opacity-50"
+          >
+            {signOut.busy ? 'Signing out…' : 'Sign out of all'}
+          </button>
+        )}
+      </div>
 
       {!overview.cliPath ? (
         <div className="mt-1 text-[11px] text-ink-muted leading-snug">
@@ -1243,7 +1299,18 @@ function AwsSsoLoginPanel() {
         </>
       ) : (
         <>
-          <div className="mt-1.5 flex flex-col gap-1.5">
+          {signOut.msg && (
+            <div className="mt-2 rounded-md border border-ink/10 bg-ink/[0.04] px-2.5 py-1.5 text-[10.5px] text-ink-muted leading-snug">
+              {signOut.msg}
+            </div>
+          )}
+          {signOut.error && (
+            <div className="mt-2 rounded-md border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-[10.5px] text-red-300 font-mono break-words">
+              {signOut.error}
+              {signOut.command && <div className="mt-1 text-ink-faint">{signOut.command}</div>}
+            </div>
+          )}
+          <div className="mt-2 overflow-hidden rounded-md border border-ink/10 bg-surface/40 divide-y divide-ink/[0.07]">
             {overview.ssoTargets.map((t) => {
               const state = rows[t.name] ?? {};
               // A `sso_session` name and a profile name can collide, so the
@@ -1255,9 +1322,14 @@ function AwsSsoLoginPanel() {
                 .filter(Boolean)
                 .join(' · ');
               return (
-                <div key={`${t.kind}:${t.name}`} className="flex items-start gap-2">
+                <div
+                  key={`${t.kind}:${t.name}`}
+                  className="flex items-center gap-1.5 px-2.5 py-2 transition-colors hover:bg-ink/[0.03]"
+                >
                   <div className="min-w-0 flex-1">
-                    <div className="text-[11.5px] text-ink truncate font-mono">{t.name}</div>
+                    <div className="text-[11.5px] text-ink truncate font-mono" title={t.name}>
+                      {t.name}
+                    </div>
                     {sub && <div className="text-[10px] text-ink-faint truncate">{sub}</div>}
                     {state.msg && (
                       <div className="mt-0.5 text-[10.5px] text-ink-muted font-mono break-words">
@@ -1272,20 +1344,20 @@ function AwsSsoLoginPanel() {
                     )}
                   </div>
                   <button
-                    disabled={state.busy}
-                    onClick={() => void doLogin(t, 'app')}
-                    title={`Run aws sso login for ${t.name} and approve it in your browser`}
-                    className="shrink-0 text-[10.5px] px-2 py-1 rounded border border-accent/40 bg-accent/10 text-accent hover:bg-accent/15 disabled:opacity-50"
-                  >
-                    {state.busy ? 'Opening browser…' : 'Log in'}
-                  </button>
-                  <button
-                    disabled={state.busy}
+                    disabled={state.busy || signOut.busy}
                     onClick={() => void doLogin(t, 'terminal')}
-                    title="Run the same command in a terminal instead"
-                    className="shrink-0 text-[10.5px] px-2 py-1 rounded border border-card-strong text-ink-faint hover:text-ink hover:bg-card-strong disabled:opacity-50"
+                    title="Sign in from a terminal instead"
+                    className="shrink-0 text-[10.5px] px-2 py-1 rounded text-ink-muted transition-colors hover:text-ink hover:bg-ink/[0.06] disabled:opacity-50"
                   >
                     Terminal
+                  </button>
+                  <button
+                    disabled={state.busy || signOut.busy}
+                    onClick={() => void doLogin(t, 'app')}
+                    title={`Run aws sso login for ${t.name} and approve it in your browser`}
+                    className="shrink-0 text-[10.5px] px-2 py-1 rounded border border-accent/40 bg-accent/10 text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
+                  >
+                    {state.busy ? 'Opening browser…' : 'Sign in'}
                   </button>
                 </div>
               );

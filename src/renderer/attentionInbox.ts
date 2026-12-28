@@ -206,7 +206,7 @@ export function attentionInbox(src: AttentionSources, now: number = Date.now()):
         ? o.origin.workerName
         : o.origin?.kind === 'schedule'
           ? o.origin.scheduleName
-          : 'Orchestrator';
+          : 'Batches';
     items.push({
       kind: 'approval',
       key: `approval:${o.id}`,

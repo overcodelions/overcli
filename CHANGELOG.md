@@ -5,17 +5,25 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 ## [Unreleased]
 
 ### Added
-- **Sync a workspace's repos.** The sidebar and the workspace's start page show how many commits its repos are behind, and **Sync** fast-forwards the clean ones. A repo with uncommitted changes, commits of its own or an agent running in it is left alone and says so. A single repo, or a flow set to run in the main tree, offers the same when it is behind. Repos on another branch are listed too, with a button to **switch them back to main or master**; their branches and commits stay as they are. Click a held-back repo to see its edits and choose: pull underneath them, stash them first and put them back later, discard one, or ask about them in a chat. Also in ⌘K as **Sync** and the workspace's name. Repos are fetched in the background every five minutes while the window is showing.
+- **Sync a workspace's repos.** The sidebar and the workspace's start page show how many commits its repos are behind, and **Sync** fast-forwards the clean ones. A repo with uncommitted changes, commits of its own or an agent running in it is left alone and says so. A single repo, or a flow set to run in the main tree, offers the same when it is behind. Repos on another branch are listed too, with a button to **switch them back to their default branch**; their branches and commits stay as they are. Click a held-back repo to see its edits and choose: pull underneath them, stash them first and put them back later, discard one, or ask about them in a chat. Also in ⌘K as **Sync** and the workspace's name. Repos are fetched in the background every five minutes while the window is showing.
 - **Flow steps have an Effort setting (Claude and Codex):** Low, Medium, High or Max, so one model can plan at High and write up at Low in the same flow. In YAML it is `effort: high` on the step. Steps without it run as before.
+- **Sign out of AWS SSO.** The AWS card's Manage panel has a **Sign out of all** button. It covers every SSO profile on the computer, including in your terminal, and asks first.
 
 ### Changed
 - **A flow step's critic is picked from lists.** Its model is a dropdown instead of a text field, there is a persona picker, and both are on the step card instead of under Advanced. Critics in existing flows are kept as they are.
-- **The Orchestrator has its own tab,** between Flows and Workers, with a count of what needs you or is running. It is no longer on the Workers rail. The ask box is focused when you arrive, and **New batch** is a button in the page header that asks before clearing work you haven't launched.
+- **The Orchestrator is now called Batches and has its own tab,** between Flows and Workers, with a count of what needs you or is running. It is no longer on the Workers rail. The ask box is focused when you arrive, and **New batch** is a button in the page header that asks before clearing work you haven't launched.
+- **The Batches page says what happened.** Each batch is headed by what you asked, with when it ran, how long it took and a progress bar, next to its asks. Each ask shows what it was about or how it ended, the step it is on, or why it stopped. The ask box takes a pasted list with its line breaks, and earlier asks are in a menu you can read instead of a row of cut-off chips. Batches that finished cleanly more than a day ago fold to one line.
+- **Batches can be shown as a board.** **List / Board** on the Batches page switches between batch by batch and every ask in columns: Needs you, Running, Queued and Done. An empty column stays and says so. Your choice is kept when you restart.
 - **overgo is the last tab,** after Services, since it is the one that isn't on your Mac.
 
 ### Fixed
+- **Space and Enter work on the controls inside a Batches row.** With the keyboard, pressing either on an ask's checkbox, **Retry** or **Continue** opened the ask's details instead.
 - **No more `safeStorage` deprecation warnings at launch.** Saved tokens and secret machine values use Electron's new encryption calls. Existing ones are read as they are; nothing needs re-entering.
 - **The first paragraph of a flow step's handoff is formatted.** Text right under an `<output>` tag showed raw `**` and backticks, on one line, with links that couldn't be clicked.
+- **Slack connects after a late keychain answer (macOS).** Answering the keychain prompt more than 15 seconds after launch left Slack off until you reconnected it.
+
+### Security
+- **Testing a watch without naming a worker uses a worker's cloud role (org server).** For anyone but an admin, the tool ran with the server's own role, which can be allowed to read more. It now runs as the worker whose tools allow the call.
 
 ## [0.32.1] - 2026-12-27
 

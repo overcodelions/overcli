@@ -27,12 +27,26 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { useStore } from '../../store';
 import { isWorkerBatch, tallyOf } from '../../orchestratorTally';
+import {
+  batchHeadline,
+  batchTickets,
+  boardColumns,
+  isOldNews,
+  itemDetail,
+  sharedFlowId,
+  spanLabel,
+  splitTicket,
+  type BoardColumnKey,
+  type BoardEntry,
+} from '../../batchStory';
 import { useFlowsStore } from '../../flowsStore';
 import { useOrchestratorStore, type ProducerTurn } from '../../orchestratorStore';
 import { backendColor } from '../../theme';
 import { Markdown } from '../Markdown';
 import { ResizableDivider } from '../ResizableDivider';
+import { relativeTime } from '../workers/workerDeskSelectors';
 import {
+  LANDING_DISPLAY,
   LandingColumns,
   LANDING_MARK_W,
   LandingHero,
@@ -44,7 +58,7 @@ import {
   Terms,
 } from '../onboarding/landing';
 import { SegmentButton } from '../flows/FlowLaunch';
-import type { Flow } from '@shared/flows/schema';
+import type { Flow, FlowRun } from '@shared/flows/schema';
 import { isOrchestrationAwaitingApproval, isOrchestrationPausable, ledgerBatches } from '@shared/flows/orchestration';
 import type { Orchestration, OrchestrationItem } from '@shared/flows/orchestration';
 import { PlacePicker } from '../PlacePicker';
@@ -166,7 +180,6 @@ export function OrchestratorPane() {
           hasBatches={batches.length > 0}
           draft={draft}
           setDraft={setDraft}
-          onAbout={() => setAboutOpen(true)}
         />
       )}
       {/* Same element in both modes, so the measured width below is the same
@@ -258,7 +271,7 @@ function AboutModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 px-5 py-4 border-b border-card">
-          <div className="text-lg font-semibold">About the Orchestrator</div>
+          <div className="text-lg font-semibold">About Batches</div>
           <button
             onClick={onClose}
             className="ml-auto text-xs text-ink-faint hover:text-ink px-2 py-1 rounded hover:bg-white/5"
@@ -380,13 +393,13 @@ function PageHeader({
   return (
     <header className={'flex-none flex items-center gap-3 pt-6 pb-6 ' + IDLE_PAD}>
       <div>
-        <h1 className="text-2xl font-semibold text-ink m-0">Orchestrator</h1>
+        <h1 className="text-2xl font-semibold text-ink m-0">Batches</h1>
         {/* The rung between Flows and Workers on the ladder this app climbs:
             chat → flows → orchestrator → workers. One line, under the title —
             mt-2 to match the 8px the Flows and Workers headers leave here. */}
         <div className="text-xs text-ink-muted mt-2">
-          One ask fanned out into many flow runs — investigate, propose, launch in
-          parallel, review.
+          Ask once, pick from the list that comes back, and run the jobs side by side. Nothing
+          runs until you launch it.
         </div>
       </div>
       <div className="flex-1" />
@@ -486,7 +499,6 @@ function ProducerPane({
   hasBatches,
   draft,
   setDraft,
-  onAbout,
 }: {
   targets: LaunchTarget[];
   targetName: string | null;
@@ -497,7 +509,6 @@ function ProducerPane({
   hasBatches: boolean;
   draft: string;
   setDraft: React.Dispatch<React.SetStateAction<string>>;
-  onAbout: () => void;
 }) {
   const projectPath = useOrchestratorStore((s) => s.projectPath);
   const setProjectPath = useOrchestratorStore((s) => s.setProjectPath);
@@ -580,9 +591,12 @@ function ProducerPane({
   // job a background was doing.
   if (!composing) {
     return (
-      <section className={'flex-none pt-3 pb-7 ' + IDLE_PAD}>
+      <section className={'flex-none pb-8 ' + IDLE_PAD}>
+        <h2 className="m-0 mb-3 text-[26px] leading-tight text-ink" style={LANDING_DISPLAY}>
+          What needs doing?
+        </h2>
         <AskBar draft={draft} setDraft={setDraft} />
-        {hasBatches && <QuickPicks setDraft={setDraft} onAbout={onAbout} />}
+        {hasBatches && <QuickPicks setDraft={setDraft} />}
       </section>
     );
   }
@@ -692,28 +706,41 @@ function AskBar({
       if (ok) setDraft((cur) => (cur.trim() === text ? '' : cur));
     });
   };
+  // A textarea, because what people paste here is a list: a single-line input
+  // drops the line breaks and runs the tickets together. It grows with the
+  // text, up to about eight lines.
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(el.scrollHeight, 180)}px`;
+  }, [draft]);
   return (
-    <div className="flex items-center gap-2 rounded-lg bg-card-strong px-3 py-2 transition-colors focus-within:bg-surface-elevated">
-      <span className="text-ink-faint">▸</span>
-      <input
+    <div className="rounded-xl border border-card-strong bg-surface-elevated transition-colors focus-within:border-accent/60 flex items-end gap-3 py-2 pl-4 pr-2">
+      <textarea
+        ref={boxRef}
         autoFocus
+        rows={1}
         value={draft}
         onChange={(e) => setDraft(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
+          // Enter that picks an IME candidate is not a send.
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
             e.preventDefault();
             send();
           }
         }}
-        placeholder="Ask for a list of small asks…"
-        className="flex-1 bg-transparent text-sm text-ink outline-none placeholder:text-ink-faint"
+        aria-label="What needs doing?"
+        placeholder="Paste a list of tickets, or describe what to look for…"
+        className="block min-w-0 flex-1 resize-none self-center bg-transparent text-sm leading-relaxed text-ink outline-none placeholder:text-ink-faint"
       />
       <button
         onClick={send}
         disabled={proposing || !draft.trim()}
-        className="rounded-md bg-accent-600 px-3 py-1 text-xs font-medium text-white disabled:opacity-40"
+        className="flex-none rounded-md bg-accent-600 px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40"
       >
-        Send
+        Make the list
       </button>
     </div>
   );
@@ -762,11 +789,7 @@ function ProducerEmptyState({
           </>
         }
         note={
-          <>
-            Nothing launches until you say so. The producer proposes; you strike out what
-            you do not want.
-            <WorkerShiftsLine {...workerShifts} padClass="pt-2" />
-          </>
+          workerShifts.batches.length > 0 && <WorkerShiftsLine {...workerShifts} padClass="" />
         }
         actions={
           <div className="w-full max-w-[640px]">
@@ -892,49 +915,75 @@ const PRODUCER_SPECIMEN: { ask: string; state: string; tint: string }[] = [
   { ask: 'Rewrite the auth module', state: 'you struck this one out', tint: '' },
 ];
 
-/// One row of one-click starters under the idle Ask bar: prompts you have
-/// actually run, falling back to the canned examples on a fresh install. It
-/// scrolls sideways instead of wrapping — the ledger below is what the user
-/// came back for, and this must never push it down the screen.
-function QuickPicks({
-  setDraft,
-  onAbout,
-}: {
-  setDraft: (v: string) => void;
-  onAbout: () => void;
-}) {
+/// Starters under the idle ask box: the canned examples as chips, and what you
+/// have asked before in a menu. The history used to be the chips, cut to one
+/// line each, and asks that open with the same words were indistinguishable.
+function QuickPicks({ setDraft }: { setDraft: (v: string) => void }) {
   const recentPrompts = useOrchestratorStore((s) => s.recentPrompts);
-  const picks =
-    recentPrompts.length > 0
-      ? recentPrompts.slice(0, RECENT_VISIBLE).map((rp) => ({ label: rp.text, prompt: rp.text }))
-      : PRODUCER_EXAMPLES.map((ex) => ({ label: ex.label, prompt: ex.prompt }));
+  const removeRecentPrompt = useOrchestratorStore((s) => s.removeRecentPrompt);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
   return (
-    <div className="flex items-center gap-1.5 mt-2 overflow-x-auto no-scrollbar">
-      {/* Pinned, and pinned FIRST. "What can I ask for" is the question a
-          blank composer provokes, and the answer has to be within reach of the
-          box — not behind a grey word in the header, and not at the end of a
-          sideways-scrolling row of fifteen prompts you've already run. Tinted
-          rather than another neutral pill, because it's the one chip here that
-          isn't a prompt. */}
-      <button
-        onClick={onAbout}
-        title="What can I ask the producer for?"
-        className="flex-none flex items-center gap-1 rounded-full px-3 py-1 text-xs text-accent palette-chip-active border transition-colors"
-      >
-        <span aria-hidden>✦</span>
-        Examples
-      </button>
-      {picks.length > 0 && <span className="flex-none w-px h-4 bg-card-strong" />}
-      {picks.map((p) => (
+    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+      <span className="mr-1 text-xs text-ink-muted">Start from</span>
+      {PRODUCER_EXAMPLES.map((ex) => (
         <button
-          key={p.label}
-          onClick={() => setDraft(p.prompt)}
-          title={p.prompt}
-          className="flex-none max-w-[260px] truncate rounded-full bg-card hover:bg-card-strong px-3 py-1 text-xs text-ink-muted hover:text-ink transition-colors"
+          key={ex.label}
+          onClick={() => setDraft(ex.prompt)}
+          title={ex.prompt}
+          className="flex-none rounded-full border border-card-strong px-3 py-1 text-xs text-ink-muted transition-colors hover:bg-card-strong hover:text-ink"
         >
-          {p.label}
+          {ex.label}
         </button>
       ))}
+      {recentPrompts.length > 0 && (
+        <div className="relative">
+          <button
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="rounded-full px-3 py-1 text-xs text-accent transition-colors hover:bg-card-strong"
+          >
+            Something you asked before ▾
+          </button>
+          {open && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+              <div className="absolute right-0 top-full z-40 mt-1.5 max-h-[360px] w-[440px] max-w-[80vw] overflow-y-auto rounded-xl border border-card-strong bg-surface-elevated p-1.5 shadow-2xl">
+                {recentPrompts.slice(0, RECENT_VISIBLE).map((rp) => (
+                  <div key={rp.text} className="group flex items-start rounded-lg hover:bg-card-strong">
+                    <button
+                      onClick={() => {
+                        setDraft(rp.text);
+                        setOpen(false);
+                      }}
+                      title={rp.text}
+                      className="min-w-0 flex-1 px-2.5 py-2 text-left"
+                    >
+                      <span className="line-clamp-3 text-xs leading-relaxed text-ink">{rp.text}</span>
+                      <span className="mt-0.5 block text-[11px] text-ink-muted">
+                        {relativeTime(rp.lastUsedAt)}
+                      </span>
+                    </button>
+                    <button
+                      onClick={() => void removeRecentPrompt(rp.text)}
+                      className="flex-none px-2.5 py-2 text-xs text-ink-faint opacity-0 hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+                      title="Remove from recent"
+                      aria-label="Remove from recent"
+                    >
+                      ✕
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -1452,10 +1501,17 @@ function QueuePane({
   // are none, and the landing below is the answer to only the second. Without
   // this the whole front door paints and is torn away again a frame later.
   const loaded = useOrchestratorStore((s) => s.loaded);
+  const layout = useOrchestratorStore((s) => s.layout);
+  const board = full && layout === 'board';
+  const now = useMinuteNow(batches.some((b) => b.items.some((i) => i.status === 'running')));
+  // What you folded or opened yourself; anything else goes by its age.
+  const [foldChoice, setFoldChoice] = useState<Record<string, boolean>>({});
+  const isFolded = (b: Orchestration) =>
+    foldChoice[b.id] ?? (!filter && b.id !== activeId && isOldNews(b, now));
   const activeRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
-  }, [activeId]);
+  }, [activeId, board]);
   const tally = tallyOf(batches);
   const finished = batches.filter((b) => b.completedAt);
   // The empty ledger's landing carries the worker-shifts line itself.
@@ -1479,7 +1535,9 @@ function QueuePane({
     <section
       style={full ? undefined : { width }}
       className={
-        'flex flex-col min-h-0 ' + (full ? 'flex-1' : 'flex-none bg-surface-muted/40')
+        // min-w-0: a folded batch's one long line must truncate, not widen the
+        // page and push every row's action off the right edge.
+        'flex flex-col min-h-0 ' + (full ? 'flex-1 min-w-0' : 'flex-none bg-surface-muted/40')
       }
     >
       {/* Lives outside the scroll container, so it stays put without
@@ -1528,24 +1586,44 @@ function QueuePane({
               </div>
             )
           ) : (
-            <div className="space-y-4">
-              {visible.map((b) => (
+            <div className="pb-6">
+              {/* On the board, a batch waiting for approval still shows its
+                  proposals here: they are decided together, not card by card. */}
+              {(board ? visible.filter(isOrchestrationAwaitingApproval) : visible).map((b, i, list) => (
                 <div
                   key={b.id}
+                  // Folded batches sit together as a list; open ones get air.
+                  style={{
+                    marginTop: i === 0 ? 0 : isFolded(b) && isFolded(list[i - 1]) ? 6 : full ? 36 : 24,
+                  }}
                   ref={b.id === activeId ? activeRef : undefined}
                   className={
                     b.id === activeId
-                      ? '-m-1 rounded-lg p-1 ring-1 ring-violet-400/40'
+                      ? 'rounded-lg ring-1 ring-violet-400/40 ring-offset-4 ring-offset-surface'
                       : undefined
                   }
                 >
                   <BatchLedger
                     batch={b}
                     flowById={flowById}
+                    roomy={full}
+                    folded={isFolded(b)}
+                    onFold={(v) => setFoldChoice((c) => ({ ...c, [b.id]: v }))}
+                    now={now}
                     filter={isOrchestrationAwaitingApproval(b) ? null : filter}
+                    proposalsOnly={board}
                   />
                 </div>
               ))}
+              {board && (
+                <BatchBoard
+                  batches={batches}
+                  flowById={flowById}
+                  filter={filter}
+                  now={now}
+                  spaced={visible.some(isOrchestrationAwaitingApproval)}
+                />
+              )}
             </div>
           )}
         </div>
@@ -1558,9 +1636,22 @@ function BatchLedger({
   batch,
   flowById,
   filter,
+  roomy,
+  folded,
+  onFold,
+  now,
+  proposalsOnly,
 }: {
   batch: Orchestration;
   flowById: Map<string, Flow>;
+  /// The idle stage: room for the ask beside its items, not above them.
+  roomy: boolean;
+  /// One line, opened by clicking it.
+  folded: boolean;
+  onFold: (folded: boolean) => void;
+  now: number;
+  /// The board shows the rest of the items, so only the parked ones render.
+  proposalsOnly?: boolean;
   /// Narrows which rows render. The head's counts stay whole either way —
   /// "2/3 done" has to mean the batch, not the slice you're looking at.
   filter?: RunFilter;
@@ -1589,8 +1680,9 @@ function BatchLedger({
     : undefined;
   const retryAll = (id: string) => void window.overcli.invoke('orchestrator:retry', { id });
 
-  const running = batch.items.filter((i) => i.status === 'running').length;
-  const paused = batch.items.filter((i) => i.status === 'paused').length;
+  const headline = batchHeadline(batch);
+  const oneFlowId = sharedFlowId(batch);
+  const oneFlow = oneFlowId ? flowById.get(oneFlowId) : undefined;
   const done = batch.items.filter((i) => i.status === 'done').length;
   const retryable = batch.items.filter(
     (i) => i.status === 'failed' || i.status === 'cancelled',
@@ -1659,123 +1751,197 @@ function BatchLedger({
     }
   }
 
+  const fullAsk = batch.producer && headline !== batch.title ? batch.producer.prompt : headline;
+  const progress =
+    done === batch.items.length ? `All ${done} done` : `${done} of ${batch.items.length} done`;
+
+  if (folded && detailIndex === null) {
+    const tickets = batchTickets(batch);
+    return (
+      <button
+        onClick={() => onFold(false)}
+        aria-expanded={false}
+        title={fullAsk}
+        className="flex w-full items-center gap-3 rounded-lg border border-card-strong bg-card px-4 py-2 text-left text-xs text-ink-muted transition-colors hover:bg-card-strong"
+      >
+        <span aria-hidden>▸</span>
+        {/* Tickets first: typed asks tend to open with the same words. */}
+        {tickets && <span className="flex-none text-[13px] text-ink">{tickets}</span>}
+        <span className={'min-w-0 flex-1 truncate ' + (tickets ? '' : 'text-[13px] text-ink')}>
+          {headline}
+        </span>
+        <span className="flex-none">{progress}</span>
+        <span className="w-16 flex-none text-right">{relativeTime(batch.createdAt, now)}</span>
+      </button>
+    );
+  }
+
+  // The ask on the left, what it became on the right: the shape of a batch.
+  // Stacked where there is no room for both.
   return (
-    <div>
-      {awaiting && (
-        <div className="mb-2 rounded-lg border border-violet-400/40 bg-violet-500/10 px-3 py-2.5">
-          <div className="text-[13px] text-ink">
-            <span className="font-semibold">{proposed.length}</span>{' '}
-            {proposed.length === 1 ? 'ask' : 'asks'} proposed
-            {batch.origin?.kind === 'schedule' && (
-              <span className="text-ink-muted"> by {batch.origin.scheduleName}</span>
-            )}
-            {batch.origin?.kind === 'worker' && (
-              <span className="text-ink-muted"> by {batch.origin.workerName} (worker)</span>
-            )}
-            .{' '}
-            {alreadyLaunched > 0
-              ? `${alreadyLaunched} already launched — these were over the auto-launch cap.`
-              : 'Nothing has run yet.'}
-          </div>
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              onClick={() => void approve()}
-              disabled={approving || keeping.length === 0}
-              className="text-[11px] px-2.5 py-1 rounded-md bg-accent text-white hover:opacity-90 disabled:opacity-40"
-            >
-              {approving
-                ? 'Launching…'
-                : `Launch ${keeping.length} of ${proposed.length}`}
-            </button>
-            <button
-              onClick={() =>
-                void (alreadyLaunched > 0
-                  ? discardParked()
-                  : window.overcli.invoke('orchestrator:abort', { id: batch.id }))
-              }
-              className="text-[11px] px-2.5 py-1 rounded-md border border-card-strong text-ink-muted hover:bg-white/5"
-            >
-              {alreadyLaunched > 0 ? 'Discard the rest' : 'Discard all'}
-            </button>
-            <span className="text-[11px] text-ink-faint ml-auto">
-              Untick anything you don&apos;t want.
+    <div
+      className={
+        'grid gap-x-8 gap-y-3 ' +
+        (roomy ? 'xl:grid-cols-[minmax(240px,340px)_minmax(0,1fr)]' : '')
+      }
+    >
+      <div className="min-w-0">
+        <h3
+          className="m-0 line-clamp-2 break-words text-[15px] font-medium leading-snug text-ink"
+          title={fullAsk}
+        >
+          {headline}
+        </h3>
+        <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-muted">
+          <span title={new Date(batch.createdAt).toLocaleString()}>
+            {relativeTime(batch.createdAt, now)}
+            {batch.completedAt && `, took ${spanLabel(batch.completedAt - batch.createdAt)}`}
+          </span>
+          {oneFlowId && (
+            <span className="flex min-w-0 items-center gap-1.5" title="Every ask here runs this flow">
+              {oneFlow && (
+                <span
+                  className="h-2 w-2 flex-none rounded-full"
+                  style={{ background: backendColor(oneFlow.participants?.[0]?.backend) }}
+                />
+              )}
+              <span className="truncate">{oneFlow?.name ?? oneFlowId}</span>
             </span>
-          </div>
-        </div>
-      )}
-      <div className="flex items-center gap-2 mb-1.5">
-        <div className="text-[11px] uppercase tracking-wide text-ink-faint font-bold">
-          {batch.title} · {done}/{batch.items.length} done
-          {running > 0 && ` · ${running} running`}
-          {paused > 0 && ` · ${paused} paused`}
-          {batch.pausedAt && ' · batch paused'}
-          {sharedBranch && (
-            <span className="normal-case tracking-normal font-mono font-normal"> · {sharedBranch}</span>
           )}
+          {sharedBranch && <span className="break-all font-mono text-[11px]">{sharedBranch}</span>}
         </div>
-        <div className="flex-1" />
-        {reviewRunId && (
-          <button
-            className="text-[11px] text-ink-faint hover:text-accent"
-            onClick={() => openSheet({ type: 'flowRunReview', runId: reviewRunId })}
-            title="Review and merge the batch's one branch — every ask's work so far"
-          >
-            Review branch
-          </button>
-        )}
-        {(batch.pausedAt || isOrchestrationPausable(batch)) && (
-          <button
-            className="text-[11px] text-ink-faint hover:text-accent"
-            onClick={() =>
-              void window.overcli.invoke(batch.pausedAt ? 'orchestrator:resume' : 'orchestrator:pause', {
-                id: batch.id,
-              })
-            }
-            title={
-              batch.pausedAt
-                ? 'Launch the queued items again and continue the runs this pause stopped'
-                : 'Hold the queue, and stop each running flow after the step it is on'
-            }
-          >
-            {batch.pausedAt ? 'Resume batch' : 'Pause batch'}
-          </button>
-        )}
-        {retryable > 0 && (
-          <button
-            className="text-[11px] text-ink-faint hover:text-accent"
-            onClick={() => retryAll(batch.id)}
-            title="Re-queue every failed or cancelled item in this batch"
-          >
-            ↻ Retry {retryable} failed
-          </button>
-        )}
-        {awaiting ? null : active ? (
-          <button className="text-[11px] text-ink-faint hover:text-red-400" onClick={() => abort(batch.id)}>
-            Abort batch
-          </button>
-        ) : (
-          <button className="text-[11px] text-ink-faint hover:text-red-400" onClick={() => del(batch.id)}>
-            Clear
-          </button>
-        )}
-      </div>
-      <div className="space-y-1.5">
-        {batch.items
-          .map((it, i) => ({ it, i }))
-          .filter(({ it }) => matchesFilter(it, filter ?? null))
-          .map(({ it, i }) => (
-            <LedgerRow
+        {/* One piece per ask, in the rows' order and colours. */}
+        <div className="mt-3 flex max-w-[340px] gap-0.5" aria-hidden>
+          {batch.items.map((it, i) => (
+            <span
               key={i}
-              item={it}
-              flowById={flowById}
-              orchestrationId={batch.id}
-              kept={it.status === 'proposed' ? !declined.has(it.candidate.id) : undefined}
-              onToggleKeep={
-                it.status === 'proposed' ? () => toggleKeep(it.candidate.id) : undefined
-              }
-              onOpenDetail={() => setDetailIndex(i)}
+              className="h-1.5 min-w-[2px] flex-1 rounded-sm"
+              style={{ background: statusRail(it.status) }}
             />
           ))}
+        </div>
+        <div className="mt-1.5 text-xs text-ink-muted">
+          {progress}
+          {batch.pausedAt && ', batch paused'}
+        </div>
+        <div className="mt-2.5 flex flex-wrap items-center gap-x-4 gap-y-1">
+          {reviewRunId && (
+            <button
+              className="text-xs text-ink-muted hover:text-accent"
+              onClick={() => openSheet({ type: 'flowRunReview', runId: reviewRunId })}
+              title="Review and merge the batch's one branch — every ask's work so far"
+            >
+              Review branch
+            </button>
+          )}
+          {(batch.pausedAt || isOrchestrationPausable(batch)) && (
+            <button
+              className="text-xs text-ink-muted hover:text-accent"
+              onClick={() =>
+                void window.overcli.invoke(batch.pausedAt ? 'orchestrator:resume' : 'orchestrator:pause', {
+                  id: batch.id,
+                })
+              }
+              title={
+                batch.pausedAt
+                  ? 'Launch the queued items again and continue the runs this pause stopped'
+                  : 'Hold the queue, and stop each running flow after the step it is on'
+              }
+            >
+              {batch.pausedAt ? 'Resume batch' : 'Pause batch'}
+            </button>
+          )}
+          {retryable > 0 && (
+            <button
+              className="text-xs text-ink-muted hover:text-accent"
+              onClick={() => retryAll(batch.id)}
+              title="Re-queue every failed or cancelled item in this batch"
+            >
+              ↻ Retry {retryable} failed
+            </button>
+          )}
+          {awaiting ? null : active ? (
+            <button className="text-xs text-ink-muted hover:text-red-500" onClick={() => abort(batch.id)}>
+              Abort batch
+            </button>
+          ) : (
+            <button className="text-xs text-ink-muted hover:text-red-500" onClick={() => del(batch.id)}>
+              Clear
+            </button>
+          )}
+          {isOldNews(batch, now) && (
+            <button className="text-xs text-ink-muted hover:text-ink" onClick={() => onFold(true)}>
+              Fold
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="min-w-0">
+        {awaiting && (
+          <div className="mb-2 rounded-lg border border-violet-400/40 bg-violet-500/10 px-3 py-2.5">
+            <div className="text-[13px] text-ink">
+              <span className="font-semibold">{proposed.length}</span>{' '}
+              {proposed.length === 1 ? 'ask' : 'asks'} proposed
+              {batch.origin?.kind === 'schedule' && (
+                <span className="text-ink-muted"> by {batch.origin.scheduleName}</span>
+              )}
+              {batch.origin?.kind === 'worker' && (
+                <span className="text-ink-muted"> by {batch.origin.workerName} (worker)</span>
+              )}
+              .{' '}
+              {alreadyLaunched > 0
+                ? `${alreadyLaunched} already launched — these were over the auto-launch cap.`
+                : 'Nothing has run yet.'}
+            </div>
+            <div className="mt-2 flex items-center gap-2">
+              <button
+                onClick={() => void approve()}
+                disabled={approving || keeping.length === 0}
+                className="text-[11px] px-2.5 py-1 rounded-md bg-accent text-white hover:opacity-90 disabled:opacity-40"
+              >
+                {approving
+                  ? 'Launching…'
+                  : `Launch ${keeping.length} of ${proposed.length}`}
+              </button>
+              <button
+                onClick={() =>
+                  void (alreadyLaunched > 0
+                    ? discardParked()
+                    : window.overcli.invoke('orchestrator:abort', { id: batch.id }))
+                }
+                className="text-[11px] px-2.5 py-1 rounded-md border border-card-strong text-ink-muted hover:bg-white/5"
+              >
+                {alreadyLaunched > 0 ? 'Discard the rest' : 'Discard all'}
+              </button>
+              <span className="text-[11px] text-ink-faint ml-auto">
+                Untick anything you don&apos;t want.
+              </span>
+            </div>
+          </div>
+        )}
+        <div className="divide-y divide-card overflow-hidden rounded-xl border border-card-strong bg-card">
+          {batch.items
+            .map((it, i) => ({ it, i }))
+            .filter(({ it }) =>
+              proposalsOnly ? it.status === 'proposed' : matchesFilter(it, filter ?? null),
+            )
+            .map(({ it, i }) => (
+              <LedgerRow
+                key={i}
+                item={it}
+                run={it.runId ? runs[it.runId] : undefined}
+                now={now}
+                showFlow={!oneFlowId}
+                flowById={flowById}
+                orchestrationId={batch.id}
+                kept={it.status === 'proposed' ? !declined.has(it.candidate.id) : undefined}
+                onToggleKeep={
+                  it.status === 'proposed' ? () => toggleKeep(it.candidate.id) : undefined
+                }
+                onOpenDetail={() => setDetailIndex(i)}
+              />
+            ))}
+        </div>
       </div>
       {detailIndex !== null && (
         <ProposalDetailModal
@@ -1806,6 +1972,240 @@ function BatchLedger({
   );
 }
 
+/// The time, redrawn once a minute while something is running: elapsed times
+/// read in minutes.
+function useMinuteNow(on: boolean): number {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    setNow(Date.now());
+    if (!on) return;
+    const t = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(t);
+  }, [on]);
+  return now;
+}
+
+const BOARD_TITLE: Record<BoardColumnKey, string> = {
+  needsYou: 'Needs you',
+  running: 'Running',
+  queued: 'Queued',
+  done: 'Done',
+  cancelled: 'Cancelled',
+};
+
+/// What an empty column says.
+const BOARD_EMPTY: Record<BoardColumnKey, string> = {
+  needsYou: 'Nothing needs you',
+  running: 'Nothing running',
+  queued: 'Nothing waiting to start',
+  done: 'Nothing finished yet',
+  cancelled: '',
+};
+
+/// Finished cards shown before "Show more", so a long Done column doesn't bury
+/// the page.
+const BOARD_DONE_VISIBLE = 8;
+
+/// Every ask across the batches, in columns by where it stands. What a batch
+/// as a whole can do (pause, abort, clear) stays on the list, one click away
+/// through the batch each card names.
+function BatchBoard({
+  batches,
+  flowById,
+  filter,
+  now,
+  spaced,
+}: {
+  batches: Orchestration[];
+  flowById: Map<string, Flow>;
+  filter: RunFilter;
+  now: number;
+  /// Something sits above it.
+  spaced: boolean;
+}) {
+  const runs = useFlowsStore((s) => s.runs);
+  const activeId = useOrchestratorStore((s) => s.activeOrchestrationId);
+  const setActive = useOrchestratorStore((s) => s.setActiveOrchestration);
+  const setLayout = useOrchestratorStore((s) => s.setLayout);
+  const detailRequestId = useOrchestratorStore((s) => s.detailRequestId);
+  const clearDetailRequest = useOrchestratorStore((s) => s.clearOrchestrationDetailRequest);
+  const [allDone, setAllDone] = useState(false);
+  const [open, setOpen] = useState<{ batchId: string; index: number } | null>(null);
+
+  // A batch still waiting for approval answers this itself, above the board.
+  useEffect(() => {
+    const b = batches.find((x) => x.id === detailRequestId);
+    if (!b || isOrchestrationAwaitingApproval(b)) return;
+    setOpen({ batchId: b.id, index: 0 });
+    clearDetailRequest();
+  }, [detailRequestId, batches, clearDetailRequest]);
+
+  const columns = boardColumns(batches).filter((c) => !filter || c.key === filter);
+  const openBatch = open && batches.find((b) => b.id === open.batchId);
+  // Proposals are ticked and launched above the board, so ←/→ steps past them.
+  const step = (to: number) => {
+    if (!open || !openBatch) return;
+    const by = to > open.index ? 1 : -1;
+    let i = to;
+    while (openBatch.items[i]?.status === 'proposed') i += by;
+    if (openBatch.items[i]) setOpen({ ...open, index: i });
+  };
+
+  return (
+    <div className={'flex flex-wrap items-start gap-5 ' + (spaced ? 'mt-9' : '')}>
+      {columns.map(({ key, entries }) => {
+        const cards =
+          key === 'done' && !allDone && !filter ? entries.slice(0, BOARD_DONE_VISIBLE) : entries;
+        return (
+          <section key={key} className="min-w-0 max-w-[520px] flex-[1_1_180px]">
+            <h3 className="m-0 mb-2.5 flex items-center gap-2 text-[13px] font-semibold text-ink">
+              <span
+                aria-hidden
+                className="h-2 w-2 rounded-full"
+                style={{ background: statusRail(key === 'needsYou' ? 'paused' : key) }}
+              />
+              {BOARD_TITLE[key]}
+              <span className="font-normal tabular-nums text-ink-muted">{entries.length}</span>
+            </h3>
+            <div className="flex flex-col gap-2">
+              {cards.length === 0 && (
+                <div className="rounded-xl border border-dashed border-card-strong px-3.5 py-4 text-xs text-ink-muted">
+                  {BOARD_EMPTY[key]}
+                </div>
+              )}
+              {cards.map((e) => (
+                <BoardCard
+                  key={`${e.batch.id}:${e.index}`}
+                  entry={e}
+                  run={e.item.runId ? runs[e.item.runId] : undefined}
+                  flow={flowById.get(e.item.flowId)}
+                  now={now}
+                  highlighted={e.batch.id === activeId}
+                  onOpen={() => setOpen({ batchId: e.batch.id, index: e.index })}
+                  onOpenBatch={() => {
+                    setActive(e.batch.id);
+                    setLayout('list');
+                  }}
+                />
+              ))}
+            </div>
+            {cards.length < entries.length && (
+              <button
+                onClick={() => setAllDone(true)}
+                className="mt-2 px-3 py-1.5 text-xs text-ink-muted hover:text-ink"
+              >
+                Show {entries.length - cards.length} more
+              </button>
+            )}
+          </section>
+        );
+      })}
+      {open && openBatch && (
+        <ProposalDetailModal
+          batch={openBatch}
+          index={open.index}
+          flowById={flowById}
+          declined={NONE_DECLINED}
+          onToggleKeep={() => {}}
+          onNavigate={step}
+          onClose={() => setOpen(null)}
+          onApprove={() => {}}
+          onDiscard={() => {}}
+          discardLabel=""
+          approving={false}
+          keepingCount={0}
+          proposedCount={0}
+        />
+      )}
+    </div>
+  );
+}
+
+const NONE_DECLINED: Set<string> = new Set();
+
+function BoardCard({
+  entry: { batch, item },
+  run,
+  flow,
+  now,
+  highlighted,
+  onOpen,
+  onOpenBatch,
+}: {
+  entry: BoardEntry;
+  run?: FlowRun;
+  flow?: Flow;
+  now: number;
+  highlighted: boolean;
+  onOpen: () => void;
+  onOpenBatch: () => void;
+}) {
+  const { ticket, text } = splitTicket(item.candidate.title);
+  const detail = itemDetail(item, run, flow);
+  const headline = batchHeadline(batch);
+  const n = batch.items.length;
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      onClick={onOpen}
+      onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        onOpen();
+      }}
+      title={`Open details. Flow: ${flow?.name ?? item.flowId}`}
+      className={
+        'cursor-pointer rounded-xl border px-3.5 py-3 transition-colors ' +
+        'focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ' +
+        (item.status === 'paused' || item.status === 'failed'
+          ? 'border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20'
+          : highlighted
+            ? 'border-violet-400/40 bg-card hover:bg-card-strong'
+            : 'border-card-strong bg-card hover:bg-card-strong')
+      }
+    >
+      {ticket && <div className="text-xs tabular-nums text-ink-muted">{ticket}</div>}
+      <div className="line-clamp-2 break-words text-[13px] font-medium leading-snug text-ink">{text}</div>
+      {detail && (
+        <div
+          title={detail.text}
+          className={
+            'mt-1 line-clamp-2 break-words text-xs ' +
+            (detail.tone === 'waiting'
+              ? 'text-amber-700 dark:text-amber-400'
+              : detail.tone === 'failed'
+                ? 'text-red-600 dark:text-red-400'
+                : 'text-ink-muted')
+          }
+        >
+          {detail.text}
+        </div>
+      )}
+      <div className="mt-2 flex items-center gap-2">
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenBatch();
+          }}
+          title={`Show this batch in the list: ${headline}`}
+          className="min-w-0 truncate text-left text-xs text-ink-muted hover:text-ink hover:underline"
+        >
+          {/* A typed ask is a paragraph, and two batches often open with the
+              same words, so a card says how big and how old instead. */}
+          {headline === batch.title
+            ? batch.title
+            : `Batch of ${n}, ${relativeTime(batch.createdAt, now)}`}
+        </button>
+        <span className="ml-auto flex flex-none">
+          <ItemAction item={item} orchestrationId={batch.id} now={now} />
+        </span>
+      </div>
+    </div>
+  );
+}
+
 /// The axis you actually triage a ledger on. Not a search box: with a dozen
 /// or two items, "what is stuck" is the question, never "which one said foo".
 type RunFilter = 'needsYou' | 'running' | 'queued' | 'done' | null;
@@ -1825,23 +2225,8 @@ function matchesFilter(item: OrchestrationItem, filter: RunFilter): boolean {
   }
 }
 
-/// The idle stage's page header.
-///
-/// Deliberately NOT another `text-[11px] uppercase` label. That idiom marks a
-/// region inside a pane, and every batch head in the ledger below already uses
-/// it — rendering the page head identically to its own children is what made
-/// the stage read as a bare list bolted under a search box. This is the
-/// missing level above them, so it breaks the idiom exactly once and the batch
-/// heads become subordinate.
-///
-/// It does not repeat the tab name: the title bar already renders
-/// "Orchestrator" as the active nav pill, and spending 50px to say it twice is
-/// how a working tool turns into a dashboard.
-///
-/// Every count here is a filter. A number you cannot act on is a run row given
-/// up for decoration — and when two thirds of a busy ledger has finished,
-/// dropping those rows is the single biggest thing this bar can do for the
-/// runs the user actually came to watch.
+/// The idle stage's list header: one sentence on where things stand, then the
+/// counts, each of which filters the list below it.
 function RunsBar({
   batches,
   tally,
@@ -1857,6 +2242,8 @@ function RunsBar({
   finishedCount: number;
   onClearFinished: () => void;
 }) {
+  const layout = useOrchestratorStore((s) => s.layout);
+  const setLayout = useOrchestratorStore((s) => s.setLayout);
   const shown = filter
     ? batches.reduce(
         (n, b) =>
@@ -1881,7 +2268,7 @@ function RunsBar({
     {
       key: 'needsYou',
       n: tally.needsYou,
-      label: `${tally.needsYou} ${tally.needsYou === 1 ? 'needs' : 'need'} you`,
+      label: 'Needs you',
       // Paired light/dark tints rather than the bare `text-amber-400` a status
       // word uses: this sits on a filled band, and amber-400 on the light
       // theme's surface-muted is unreadable.
@@ -1892,7 +2279,7 @@ function RunsBar({
     {
       key: 'running',
       n: tally.running,
-      label: `${tally.running} running`,
+      label: 'Running',
       cls: 'text-green-600 dark:text-green-400',
       dot: 'pulse',
       tip: 'Show only the runs in flight',
@@ -1900,14 +2287,14 @@ function RunsBar({
     {
       key: 'queued',
       n: tally.queued,
-      label: `${tally.queued} queued`,
-      cls: 'text-ink-faint',
+      label: 'Queued',
+      cls: 'text-ink-muted',
       tip: 'Waiting for a free slot — show only these',
     },
     {
       key: 'done',
       n: tally.done,
-      label: `${tally.done} done`,
+      label: 'Done',
       // Not the accent `StatusLabel` gives a done row: up here it would
       // compete with amber for the eye, and "done" is the least urgent thing
       // in the bar.
@@ -1916,6 +2303,16 @@ function RunsBar({
     },
   ];
 
+  const asks = (n: number) => `${n} ${n === 1 ? 'ask' : 'asks'}`;
+  const standing =
+    tally.needsYou > 0
+      ? `${asks(tally.needsYou)} ${tally.needsYou === 1 ? 'needs' : 'need'} you`
+      : tally.running > 0
+        ? `${asks(tally.running)} running, nothing needs you`
+        : tally.queued > 0
+          ? `${asks(tally.queued)} waiting to start`
+          : 'Nothing needs you';
+
   // No fill. The band was there to separate this header from the composer
   // above it, and space does that better — a filled strip a third of the way
   // down the page reads as a toolbar bolted on, where the title now simply
@@ -1923,9 +2320,9 @@ function RunsBar({
   // to tie the header to the rows rather than to fence it off from them.
   return (
     <div className={'flex-none border-b border-card ' + IDLE_PAD}>
-      <div className="flex items-center gap-3 pb-2.5">
-        <h2 className="text-[15px] font-semibold text-ink m-0 tracking-tight">Flow runs</h2>
-        <span className="text-xs text-ink-faint hidden lg:inline">
+      <div className="flex items-center gap-3 pb-2.5 pt-3">
+        <h2 className="text-[15px] font-semibold text-ink m-0 tracking-tight">{standing}</h2>
+        <span className="text-xs text-ink-muted hidden lg:inline">
           {filter
             ? `Showing ${shown} of ${tally.total}`
             : `${tally.total} ${tally.total === 1 ? 'ask' : 'asks'}` +
@@ -1943,7 +2340,7 @@ function RunsBar({
               aria-pressed={filter === c.key}
               onClick={() => setFilter(filter === c.key ? null : c.key)}
               className={
-                'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors ' +
+                'flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs transition-colors ' +
                 (filter === c.key
                   ? 'palette-chip-active'
                   : 'border-transparent hover:bg-card-strong')
@@ -1957,9 +2354,27 @@ function RunsBar({
               ) : c.dot ? (
                 <span className={'w-1.5 h-1.5 rounded-full flex-none ' + c.dot} />
               ) : null}
-              <span className={c.cls}>{c.label}</span>
+              <span className={c.cls}>
+                {c.label} <span className="tabular-nums">{c.n}</span>
+              </span>
             </button>
           ))}
+        <div
+          role="group"
+          aria-label="Layout"
+          className="order-last ml-1 flex flex-none gap-0.5 rounded-lg border border-card-strong p-0.5"
+        >
+          {(['list', 'board'] as const).map((l) => (
+            <SegmentButton
+              key={l}
+              active={layout === l}
+              onClick={() => setLayout(l)}
+              title={l === 'list' ? 'Batch by batch, with what you asked' : 'Every ask, by where it stands'}
+            >
+              {l === 'list' ? 'List' : 'Board'}
+            </SegmentButton>
+          ))}
+        </div>
         {finishedCount > 0 && (
           <button
             onClick={onClearFinished}
@@ -2089,7 +2504,7 @@ function statusRail(status: OrchestrationItem['status']): string {
     case 'failed':
       return '#ef4444';
     default:
-      return 'var(--c-card-border)';
+      return 'color-mix(in srgb, var(--c-ink-faint) 60%, transparent)';
   }
 }
 
@@ -2322,6 +2737,9 @@ function ProposalDetailModal({
 
 function LedgerRow({
   item,
+  run,
+  now,
+  showFlow,
   flowById,
   orchestrationId,
   kept,
@@ -2329,6 +2747,11 @@ function LedgerRow({
   onOpenDetail,
 }: {
   item: OrchestrationItem;
+  /// Gone once retention has evicted it; the item still says how it ended.
+  run?: FlowRun;
+  now: number;
+  /// Off when the whole batch runs one flow, which its head already names.
+  showFlow: boolean;
   flowById: Map<string, Flow>;
   orchestrationId: string;
   /// Set only for a `proposed` item: whether it's still in the approval set.
@@ -2336,22 +2759,10 @@ function LedgerRow({
   onToggleKeep?: () => void;
   onOpenDetail: () => void;
 }) {
-  const setActiveRun = useFlowsStore((s) => s.setActiveRun);
-  const setDetailMode = useStore((s) => s.setDetailMode);
   const flow = flowById.get(item.flowId);
-  const retryable = item.status === 'failed' || item.status === 'cancelled';
 
-  const openRun = () => {
-    if (!item.runId) return;
-    setActiveRun(item.runId);
-    setDetailMode('flows');
-  };
-
-  const retry = () =>
-    void window.overcli.invoke('orchestrator:retry', {
-      id: orchestrationId,
-      candidateId: item.candidate.id,
-    });
+  const { ticket, text } = splitTicket(item.candidate.title);
+  const detail = itemDetail(item, run, flow);
 
   return (
     <div
@@ -2359,88 +2770,140 @@ function LedgerRow({
       tabIndex={0}
       onClick={onOpenDetail}
       onKeyDown={(e) => {
+        // A key pressed on the row's own checkbox or button is for that.
+        if (e.target !== e.currentTarget) return;
         if (e.key !== 'Enter' && e.key !== ' ') return;
         e.preventDefault();
         onOpenDetail();
       }}
       title="Open details"
       className={
-        'relative grid cursor-pointer items-center gap-2.5 rounded-lg bg-card px-3.5 py-2 hover:bg-card-strong transition-colors ' +
-        'focus:outline-none focus-visible:ring-1 focus-visible:ring-accent/50 ' +
+        'flex cursor-pointer items-center gap-3 px-4 py-2.5 transition-colors hover:bg-card-strong ' +
+        'focus:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent/50 ' +
+        (item.status === 'paused' ? 'bg-amber-500/10 ' : '') +
         (kept === false ? 'opacity-45' : '')
       }
-      // The flow column flexes rather than sitting at a fixed 112px: the same
-      // row renders in a narrow side column while composing and across the
-      // full idle stage, and "Ticket-Driven Cypress…" should stop truncating
-      // when there is obviously room for it.
-      style={{ gridTemplateColumns: 'minmax(0, 1fr) minmax(112px, 0.22fr) 96px' }}
     >
-      <span
-        className={
-          'absolute left-0 top-2 bottom-2 w-[3px] rounded-full ' +
-          (item.status === 'running' ? 'animate-pulse' : '')
-        }
-        style={{ background: statusRail(item.status) }}
-      />
-      <div className="flex items-center gap-2 min-w-0">
-        {onToggleKeep && (
-          <input
-            type="checkbox"
-            checked={kept ?? true}
-            onChange={onToggleKeep}
-            onClick={(e) => e.stopPropagation()}
-            title="Include this ask when you launch the batch"
-            className="flex-none"
-          />
-        )}
-        <span className="text-left font-medium text-[13px] text-ink truncate">
-          {item.candidate.title}
-        </span>
-      </div>
-      <span
-        className="text-xs text-ink-muted flex items-center gap-1.5 truncate"
-        title={item.branchName ? `branch ${item.branchName}` : undefined}
-      >
-        {flow && (
-          <span
-            className="w-2 h-2 rounded-full flex-none"
-            style={{ background: backendColor(flow.participants?.[0]?.backend) }}
-          />
-        )}
-        {flow?.name ?? item.flowId}
-      </span>
-      {retryable ? (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            retry();
-          }}
-          className="text-xs font-medium text-right text-ink-faint hover:text-accent whitespace-nowrap"
-          title={item.note ? `${item.note} — click to retry` : 'Retry this item'}
-        >
-          ↻ retry
-        </button>
-      ) : item.status === 'paused' ? (
-        <button
-          onClick={(e) => {
-            e.stopPropagation();
-            openRun();
-          }}
-          className="text-xs font-medium text-right text-amber-400 hover:text-amber-300 whitespace-nowrap"
-          title="Paused at a checkpoint — continue this run in the Flows tab"
-        >
-          continue →
-        </button>
+      {onToggleKeep ? (
+        <input
+          type="checkbox"
+          checked={kept ?? true}
+          onChange={onToggleKeep}
+          onClick={(e) => e.stopPropagation()}
+          title="Include this ask when you launch the batch"
+          className="flex-none"
+        />
       ) : (
-        <StatusLabel item={item} />
+        <span
+          aria-hidden
+          className={
+            'h-2 w-2 flex-none rounded-full ' + (item.status === 'running' ? 'animate-pulse' : '')
+          }
+          style={{ background: statusRail(item.status) }}
+        />
       )}
+      <div className="min-w-0 flex-1">
+        <div className="flex min-w-0 items-baseline gap-2 text-[13px]">
+          {ticket && <span className="flex-none tabular-nums text-ink-muted">{ticket}</span>}
+          <span className="truncate font-medium text-ink">{text}</span>
+        </div>
+        {detail && (
+          <div
+            title={detail.text}
+            className={
+              'mt-0.5 truncate text-xs ' +
+              (detail.tone === 'waiting'
+                ? 'text-amber-700 dark:text-amber-400'
+                : detail.tone === 'failed'
+                  ? 'text-red-600 dark:text-red-400'
+                  : 'text-ink-muted')
+            }
+          >
+            {detail.text}
+          </div>
+        )}
+      </div>
+      {showFlow && (
+        <span
+          className="flex w-[22%] min-w-[96px] flex-none items-center gap-1.5 text-xs text-ink-muted"
+          title={item.branchName ? `branch ${item.branchName}` : undefined}
+        >
+          {flow && (
+            <span
+              className="h-2 w-2 flex-none rounded-full"
+              style={{ background: backendColor(flow.participants?.[0]?.backend) }}
+            />
+          )}
+          <span className="truncate">{flow?.name ?? item.flowId}</span>
+        </span>
+      )}
+      {/* One width for every state, so the flow column lines up. */}
+      <div className="flex w-[104px] flex-none justify-end">
+        <ItemAction item={item} orchestrationId={orchestrationId} now={now} />
+      </div>
     </div>
+  );
+}
+
+/// What you can do about an item, or how it stands when that is nothing.
+/// Shared by the list's rows and the board's cards.
+function ItemAction({
+  item,
+  orchestrationId,
+  now,
+}: {
+  item: OrchestrationItem;
+  orchestrationId: string;
+  now: number;
+}) {
+  const setActiveRun = useFlowsStore((s) => s.setActiveRun);
+  const setDetailMode = useStore((s) => s.setDetailMode);
+  const retryable = item.status === 'failed' || item.status === 'cancelled';
+  const openRun = () => {
+    if (!item.runId) return;
+    setActiveRun(item.runId);
+    setDetailMode('flows');
+  };
+  const retry = () =>
+    void window.overcli.invoke('orchestrator:retry', {
+      id: orchestrationId,
+      candidateId: item.candidate.id,
+    });
+  const end = item.finishedAt ?? (item.status === 'running' ? now : undefined);
+  const span = item.startedAt && end ? spanLabel(end - item.startedAt) : null;
+  return retryable ? (
+    <button
+      onClick={(e) => {
+        e.stopPropagation();
+        retry();
+      }}
+      className="svc-btn flex-none"
+      title={item.note ? `${item.note} — click to retry` : 'Retry this item'}
+    >
+      Retry
+    </button>
+  ) : item.status === 'paused' ? (
+    <button
+      onClick={(e) => {
+        e.stopPropagation();
+        openRun();
+      }}
+      className="flex-none rounded-md bg-amber-400 px-3 py-1 text-xs font-semibold text-black hover:bg-amber-300"
+      title="Open this run to see where it stopped and carry it on"
+    >
+      Open run
+    </button>
+  ) : (
+    <span className="flex-none text-right text-xs">
+      <StatusLabel item={item} />
+      {span && <span className="ml-1.5 tabular-nums text-ink-muted">{span}</span>}
+    </span>
   );
 }
 
 function StatusLabel({ item }: { item: OrchestrationItem }) {
   const map: Record<string, { text: string; cls: string }> = {
-    running: { text: 'running…', cls: 'text-green-400' },
+    running: { text: 'running', cls: 'text-green-600 dark:text-green-400' },
     paused: { text: 'paused', cls: 'text-amber-400' },
     proposed: { text: 'proposed', cls: 'text-violet-400' },
     queued: { text: 'queued', cls: 'text-ink-muted' },

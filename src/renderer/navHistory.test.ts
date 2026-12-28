@@ -553,7 +553,7 @@ describe('describeLocation', () => {
       .toBe('schedules');
     expect(describeLocation(baseLocation({ detailMode: 'flows' }))).toBe('the flows library');
     expect(describeLocation(baseLocation({ detailMode: 'orchestrator' })))
-      .toBe('the orchestrator');
+      .toBe('batches');
   });
 
   it('uses the conversation name when it can find one', () => {

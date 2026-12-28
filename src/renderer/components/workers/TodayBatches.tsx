@@ -21,7 +21,7 @@ export function TodayBatches() {
   };
   return (
     <section className="flex flex-col gap-0.5">
-      <SectionLabel>Orchestrator</SectionLabel>
+      <SectionLabel>Batches</SectionLabel>
       <div className="mt-1 flex flex-col">
         {batches.map((b) => {
           const t = tallyOf([b]);
@@ -31,7 +31,7 @@ export function TodayBatches() {
             <button
               key={b.id}
               onClick={() => open(b.id)}
-              title="Open this batch in the Orchestrator"
+              title="Open this batch"
               className="group flex flex-col gap-1 rounded-md px-2 py-1.5 text-left hover:bg-card"
             >
               <div className="flex items-center gap-2 text-[12.5px]">

@@ -717,6 +717,7 @@ interface StoreState {
     kind: 'profile' | 'sso-session',
     mode?: 'app' | 'terminal',
   ): Promise<AwsSsoLoginResult>;
+  awsSsoLogout(): Promise<AwsSsoLoginResult>;
   addMcpServer(
     name: string,
     config: Record<string, unknown>,
@@ -4590,6 +4591,10 @@ export const useStore = create<StoreState>((set, get) => ({
 
   async awsSsoLogin(target, kind, mode) {
     return window.overcli.invoke('aws:ssoLogin', { target, kind, ...(mode ? { mode } : {}) });
+  },
+
+  async awsSsoLogout() {
+    return window.overcli.invoke('aws:ssoLogout');
   },
 
   /// Save a version at a boundary — a kept rewrite, documents arriving, a

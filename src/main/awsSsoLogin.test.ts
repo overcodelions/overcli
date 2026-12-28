@@ -8,7 +8,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const spawnMock = vi.fn();
 vi.mock('node:child_process', () => ({ spawn: (...a: unknown[]) => spawnMock(...a) }));
 
-import { awsSsoLoginArgs, awsSsoLoginCommand, runAwsSsoLogin } from './awsSsoLogin';
+import {
+  awsSsoLoginArgs,
+  awsSsoLoginCommand,
+  awsSsoLogoutCommand,
+  runAwsSsoLogin,
+  runAwsSsoLogout,
+} from './awsSsoLogin';
 
 function fakeChild() {
   const child = new EventEmitter() as EventEmitter & {
@@ -37,6 +43,58 @@ const login = (
 afterEach(() => {
   spawnMock.mockReset();
   vi.useRealTimers();
+});
+
+describe('runAwsSsoLogout', () => {
+  const logout = (timeoutMs?: number) =>
+    runAwsSsoLogout({ binary: '/opt/homebrew/bin/aws', env: {}, timeoutMs });
+
+  it('names no profile, since the CLI signs out all of them', async () => {
+    const child = fakeChild();
+    const p = logout();
+    expect(spawnMock.mock.calls[0][1]).toEqual(['sso', 'logout']);
+    child.stdout.emit('data', Buffer.from('Successfully signed out\n'));
+    child.emit('close', 0);
+    expect(await p).toEqual({ ok: true, output: 'Successfully signed out\n' });
+  });
+
+  it('surfaces the CLI\'s own error line, or the exit code without one', async () => {
+    const first = fakeChild();
+    const p1 = logout();
+    first.stderr.emit('data', Buffer.from('Error: access denied\n'));
+    first.emit('close', 255);
+    expect(await p1).toMatchObject({ ok: false, error: 'Error: access denied' });
+
+    const second = fakeChild();
+    const p2 = logout();
+    second.emit('close', 3);
+    const r = await p2;
+    expect(r.ok === false && r.error).toContain('3');
+  });
+
+  it('fails with the spawn error message', async () => {
+    const child = fakeChild();
+    const p = logout();
+    child.emit('error', new Error('ENOENT'));
+    expect(await p).toEqual({ ok: false, error: 'ENOENT', output: '' });
+  });
+
+  it('kills the child and fails once the timeout elapses', async () => {
+    vi.useFakeTimers();
+    const child = fakeChild();
+    const p = logout(1000);
+    vi.advanceTimersByTime(1000);
+    child.emit('close', 0);
+    const r = await p;
+    expect(child.kill).toHaveBeenCalled();
+    expect(r.ok === false && r.error).toContain('timed out');
+  });
+
+  it('quotes a binary path containing spaces in the copyable command', () => {
+    expect(awsSsoLogoutCommand('C:\\Program Files\\aws.exe')).toBe(
+      '"C:\\Program Files\\aws.exe" sso logout',
+    );
+  });
 });
 
 describe('awsSsoLoginArgs', () => {

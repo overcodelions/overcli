@@ -355,6 +355,7 @@ export function App() {
           runIn: orch.runIn,
           maxConcurrent: orch.maxConcurrent,
           openPrOnFinish: orch.openPrOnFinish,
+          layout: orch.layout,
         },
       };
       // The main store fires on every stream delta; skip the IPC write unless

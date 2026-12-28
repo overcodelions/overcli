@@ -48,6 +48,21 @@ Any of these work:
 
 In **New workspace** you can add **Workspace instructions**. They're added to `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` for that workspace, so every CLI gets the same briefing.
 
+### Keeping repos up to date
+
+The sidebar and the workspace's start page show how many commits its repos are behind. **Sync** fast-forwards the ones that can move safely. A single project offers the same when it is behind. Repos are fetched in the background every five minutes while the window is showing.
+
+Sync never merges, rebases or resets. A repo is held back, and says why, when it has uncommitted changes or commits of its own, or an agent is working in it. A repo on another branch can be switched to its default branch; the branch it leaves keeps its commits.
+
+Click a held-back repo to see its edits and choose:
+
+- **Pull, keep edits**, when nothing incoming touches the same files.
+- **Stash and pull** (or **Stash and switch**). The edits go into the repo's own git stash and show under **Stashed edits**, where **Put back** returns them to the branch they came from. In a terminal they are in `git stash list`, labelled `overcli sync`.
+- **Discard edit…** for one file. This can't be undone.
+- **Ask in a chat**.
+
+Untracked and ignored files, such as a local `.env`, are left where they are. If an incoming commit adds a file at the same path, the repo doesn't move until you rename or remove yours. Edits inside a submodule don't hold a repo back, and Sync doesn't update submodules.
+
 ### Agents across repos
 
 **Run as agent** on a workspace makes one worktree per member repo. When you review, each repo shows its own state — **Merged**, **Uncommitted changes**, **Committed, not merged**, **No changes** — with a **Merge to {base}** per repo, or **Check out all locally**.

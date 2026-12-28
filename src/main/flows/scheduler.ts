@@ -692,10 +692,10 @@ function describeProposalNotification(count: number, queued: number): string {
   if (count === 0) return 'Nothing new to propose.';
   const held = count - queued;
   if (queued === 0) {
-    return `${count} ${plural(count, 'candidate')} waiting for your approval in Orchestrator.`;
+    return `${count} ${plural(count, 'candidate')} waiting for your approval in Batches.`;
   }
-  if (held === 0) return `${queued} ${plural(queued, 'run')} launched in Orchestrator.`;
-  return `${queued} launched, ${held} waiting for your approval in Orchestrator.`;
+  if (held === 0) return `${queued} ${plural(queued, 'run')} launched in Batches.`;
+  return `${queued} launched, ${held} waiting for your approval in Batches.`;
 }
 
 function plural(n: number, word: string): string {

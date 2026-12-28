@@ -812,8 +812,8 @@ function usePaletteCommands({ showDebug }: { showDebug: boolean }): PaletteComma
       {
         id: 'settings.labs',
         title: 'Labs…',
-        subtitle: 'Turn on Workers, the Orchestrator, model comparison and local models',
-        keywords: ['labs', 'experimental', 'turn on', 'enable', 'workers', 'orchestrator', 'compare', 'colosseum', 'ollama', 'local models'],
+        subtitle: 'Turn on Workers, Batches, model comparison and local models',
+        keywords: ['labs', 'experimental', 'turn on', 'enable', 'workers', 'batches', 'orchestrator', 'compare', 'colosseum', 'ollama', 'local models'],
         run: () => state().openSheet({ type: 'settings', section: 'labs' }),
       },
       {
@@ -825,9 +825,9 @@ function usePaletteCommands({ showDebug }: { showDebug: boolean }): PaletteComma
       },
       {
         id: 'view.orchestrator',
-        title: 'Orchestrator',
+        title: 'Batches',
         subtitle: 'Hand it a list of work and run it side by side',
-        keywords: ['tasks', 'board', 'plan', 'batch', 'orch'],
+        keywords: ['tasks', 'board', 'plan', 'batch', 'orchestrator'],
         run: () => state().setDetailMode('orchestrator'),
       },
       {
