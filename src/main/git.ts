@@ -174,7 +174,7 @@ export function gitMissingMessage(state: GitAvailability['state']): string {
 /// where git would parse it as an option — `--output=` alone is an
 /// arbitrary-file-truncate primitive. Refuse to hand a leading-dash ref to
 /// callers at the two points where refs enter from the repo.
-function isSafeRefName(name: string): boolean {
+export function isSafeRefName(name: string): boolean {
   return name.length > 0 && !name.startsWith('-');
 }
 

@@ -247,4 +247,133 @@ describe('repo sync', () => {
     expect((await repoSyncStatus({ cwd: mine })).setAside).toBeTruthy();
     expect((await repoSyncStatus({ cwd: other })).setAside).toBeUndefined();
   });
+
+  it('never replaces an ignored file with an incoming one, pulling, switching or stashing', async () => {
+    fs.appendFileSync(path.join(mine, '.git/info/exclude'), 'local.env\n');
+    git(mine, 'checkout', '-q', '-b', 'feat/x');
+    theyPush('local.env', 'theirs');
+    await repoSyncStatus({ cwd: mine, fetch: true });
+    edit('local.env', 'my secret');
+    git(mine, 'checkout', '-q', 'main');
+    expect((await fastForwardRepo(mine)).ok).toBe(false);
+    expect(read('local.env')).toBe('my secret');
+    // main has the file now, and the branch does not.
+    git(mine, 'checkout', '-q', 'feat/x');
+    git(mine, 'branch', '-q', '-f', 'main', 'origin/main');
+    expect((await switchToDefault(mine)).ok).toBe(false);
+    edit('a.txt', 'my edit');
+    expect((await stashAndMove(mine, 'default')).ok).toBe(false);
+    git(mine, 'branch', '-q', '-D', 'main');
+    git(mine, 'checkout', '-q', '--', 'a.txt');
+    expect((await switchToDefault(mine)).ok).toBe(false);
+    expect(read('local.env')).toBe('my secret');
+    expect(git(mine, 'branch', '--show-current')).toBe('feat/x');
+  });
+
+  it('will not stash in the middle of a merge', async () => {
+    git(mine, 'checkout', '-q', '-b', 'feat/x');
+    commit(mine, 'b.txt', 'branch');
+    git(mine, 'checkout', '-q', 'main');
+    commit(mine, 'c.txt', 'main');
+    git(mine, 'merge', '-q', '--no-commit', '--no-ff', 'feat/x');
+    const merging = git(mine, 'rev-parse', 'MERGE_HEAD');
+    expect(await stashAndMove(mine, 'upstream')).toMatchObject({ ok: false, error: expect.stringContaining('merge is in progress') });
+    expect(git(mine, 'rev-parse', 'MERGE_HEAD')).toBe(merging);
+    expect(read('b.txt')).toBe('branch');
+    expect(stashes()).toBe('');
+  });
+
+  describe('with a nested repo', () => {
+    let nested: string;
+    beforeEach(() => {
+      nested = path.join(mine, 'nested');
+      git(mine, 'init', '-q', '-b', 'main', nested);
+      fs.writeFileSync(path.join(nested, '.gitattributes'), '* filter=planted\n');
+      commit(nested, 'x.txt', 'x');
+      git(nested, 'add', '.gitattributes');
+      git(nested, 'commit', '-q', '-m', 'attributes');
+      git(mine, 'add', 'nested');
+      git(mine, 'commit', '-q', '-m', 'nested');
+      git(mine, 'push', '-q', 'origin', 'main');
+      git(theirs, 'pull', '-q', 'origin', 'main');
+    });
+
+    it('runs no command its config names', async () => {
+      const hit = path.join(sandbox, 'hit');
+      const script = path.join(sandbox, 'planted.sh');
+      fs.writeFileSync(script, `#!/bin/sh\necho "$0" >> '${hit}'\nexit 1\n`, { mode: 0o755 });
+      // The remote moves the nested repo on, which a fetch would follow into it.
+      const tip = git(nested, 'rev-parse', 'HEAD');
+      const other = git(nested, 'commit-tree', '-p', tip, '-m', 'on', `${tip}^{tree}`);
+      git(theirs, 'update-index', '--cacheinfo', `160000,${'1'.repeat(other.length)},nested`);
+      git(theirs, 'commit', '-q', '-m', 'move nested');
+      git(theirs, 'push', '-q', 'origin', 'main');
+      git(nested, 'remote', 'add', 'origin', 'ssh://acme.invalid/nested');
+      for (const key of ['core.fsmonitor', 'filter.planted.clean', 'core.sshCommand']) git(nested, 'config', key, script);
+      fs.writeFileSync(path.join(nested, 'x.txt'), 'y');
+      edit('a.txt', 'my edit');
+      expect(await repoSyncStatus({ cwd: mine, fetch: true })).toMatchObject({ behind: 1, changed: 1 });
+      expect((await repoEdits(mine)).map((e) => e.path)).toEqual(['a.txt']);
+      await repoEditDiff(mine, 'nested');
+      expect(fs.existsSync(hit)).toBe(false);
+    });
+
+    it('stashes past edits inside it, and leaves them alone', async () => {
+      theyPush('a.txt', 'two');
+      fs.writeFileSync(path.join(nested, 'x.txt'), 'inner edit');
+      edit('a.txt', 'my edit');
+      await repoSyncStatus({ cwd: mine, fetch: true });
+      expect(await stashAndMove(mine, 'upstream')).toMatchObject({ ok: true, moved: 1 });
+      expect(fs.readFileSync(path.join(nested, 'x.txt'), 'utf8')).toBe('inner edit');
+    });
+
+    it('refuses to stash when it is on another commit', async () => {
+      commit(nested, 'x.txt', 'newer');
+      edit('a.txt', 'my edit');
+      expect(await stashAndMove(mine, 'upstream')).toMatchObject({ ok: false, error: expect.stringContaining('submodule') });
+      expect(read('a.txt')).toBe('my edit');
+      expect(stashes()).toBe('');
+    });
+  });
+
+  it('finds its stash in a folder with two spaces in a row', async () => {
+    const spaced = path.join(sandbox, 'my  repo');
+    fs.renameSync(mine, spaced);
+    mine = spaced;
+    git(mine, 'checkout', '-q', '-b', 'feat/x');
+    edit('a.txt', 'my edit');
+    expect(await stashAndMove(mine, 'default')).toMatchObject({ ok: true });
+    const { setAside } = await repoSyncStatus({ cwd: mine });
+    expect(await putBackEdits(mine, setAside!.stash)).toEqual({ ok: true });
+    expect(read('a.txt')).toBe('my edit');
+  });
+
+  it('says when the branch its stashed edits came from is gone, and which stash they are', async () => {
+    git(mine, 'checkout', '-q', '-b', 'feat/x');
+    edit('a.txt', 'my edit');
+    await stashAndMove(mine, 'default');
+    git(mine, 'branch', '-q', '-D', 'feat/x');
+    const { setAside } = await repoSyncStatus({ cwd: mine });
+    const res = await putBackEdits(mine, setAside!.stash);
+    expect(res).toMatchObject({ ok: false, error: expect.stringContaining('feat/x is gone') });
+    const command = /git (stash apply \w+)/.exec(res.ok ? '' : res.error)![1];
+    git(mine, ...command.split(' '));
+    expect(read('a.txt')).toBe('my edit');
+  });
+
+  it('ignores a default branch named like an option', async () => {
+    const tip = git(mine, 'rev-parse', 'HEAD');
+    git(mine, 'update-ref', 'refs/remotes/origin/--orphan=x', tip);
+    git(mine, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/--orphan=x');
+    expect((await repoSyncStatus({ cwd: mine })).defaultBranch).toBeUndefined();
+    expect((await switchToDefault(mine)).ok).toBe(false);
+    expect(read('a.txt')).toBe('one');
+  });
+
+  it('shortens very long lines in a diff', async () => {
+    edit('a.txt', 'x'.repeat(100_000));
+    const diff = await repoEditDiff(mine, 'a.txt');
+    expect(diff.length).toBeLessThan(2_000);
+    expect(diff).toContain('more characters');
+  });
 });

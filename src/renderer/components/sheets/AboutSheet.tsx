@@ -64,7 +64,7 @@ const FEATURES = [
   {
     icon: 'fan',
     color: '#b587ff',
-    title: 'Orchestrator',
+    title: 'Batches',
     body: 'One ask becomes a batch of flow runs — investigate, propose, launch, review. In Settings → Labs.',
   },
   {

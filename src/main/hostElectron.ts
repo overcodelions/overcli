@@ -80,18 +80,23 @@ export const electronSecretCipher: SecretCipher = keychain;
 const UNLOCK_WAIT_MS = 15_000;
 
 /// Open everything stored, before anything can ask for it. Leaves the keychain
-/// alone when nothing is.
-export async function unlockStoredSecrets(): Promise<void> {
+/// alone when nothing is. `onLate` runs if the prompt is answered after the
+/// app stopped waiting, for whatever started without its secrets.
+export async function unlockStoredSecrets(onLate?: () => void): Promise<void> {
   const stored = [
     ...Object.values(readStore().entries),
     ...Object.values(loadSecretCiphertext(app.getPath('userData'))),
   ];
   if (stored.length === 0) return;
   let timer: NodeJS.Timeout | undefined;
+  let gaveUp = false;
   await Promise.race([
-    keychain.unlock(stored),
+    keychain.unlock(stored).then(() => {
+      if (gaveUp) onLate?.();
+    }),
     new Promise<void>((resolve) => {
       timer = setTimeout(() => {
+        gaveUp = true;
         log('warn', 'host.secrets', 'The keychain has not answered; opening without the stored secrets for now.');
         resolve();
       }, UNLOCK_WAIT_MS);

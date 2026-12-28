@@ -363,12 +363,14 @@ export function TitleBar() {
           onClick={() => navigateToTab(flowsRoot)}
           badge={flowsBadge}
         />
-        {/* A tab of its own, not a row on the Workers rail: you arrive here
+        {/* The Orchestrator, called Batches on screen: the tabs are named for
+            what is in them. The code keeps the old name.
+            A tab of its own, not a row on the Workers rail: you arrive here
             with a list of work to start, and nobody looks for that under the
             crew that runs on a schedule. */}
         {showLab('orchestrator', 'orchestrator', liveBatches.length > 0) && (
           <NavButton
-            label="Orchestrator"
+            label="Batches"
             active={detailMode === 'orchestrator'}
             onClick={() => navigateToTab(orchestratorRoot, { rememberForChat: true })}
             badge={orchestratorBadge(liveBatches)}

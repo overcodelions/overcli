@@ -121,7 +121,7 @@ function SchedulesEmptyState() {
           Isolate it in a worktree and read the diff when you get in.
         </li>
         <li>
-          <span className="text-ink">Propose a batch</span> — runs the orchestrator&apos;s
+          <span className="text-ink">Propose a batch</span> — runs the Batches tab&apos;s
           producer against your sources and parks what it finds. Nothing launches until you
           approve it, so a bad morning costs you a read, not a dozen worktrees.
         </li>

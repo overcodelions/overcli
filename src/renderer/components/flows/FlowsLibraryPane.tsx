@@ -426,8 +426,8 @@ function ScheduleStrip({ onOpen }: { onOpen: () => void }) {
         <span className="flex-1 min-w-0">
           <span className="block text-[13px] text-ink">Run flows on a schedule</span>
           <span className="block text-[11px] text-ink-muted">
-            Launch a flow on a timer — or have the orchestrator triage overnight and leave a
-            batch waiting for your approval.
+            Launch a flow on a timer — or have a batch put together overnight, waiting
+            for your approval.
           </span>
         </span>
         <span className="text-[11px] text-accent whitespace-nowrap">Set one up →</span>

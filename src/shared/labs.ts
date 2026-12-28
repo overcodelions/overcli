@@ -26,9 +26,9 @@ export const LABS: ReadonlyArray<{ key: LabKey; label: string; pitch: string; he
   },
   {
     key: 'orchestrator',
-    label: 'Orchestrator',
-    pitch: 'one agent directing others',
-    help: 'One agent that breaks a big piece of work into parts and directs other agents through them.',
+    label: 'Batches',
+    pitch: 'a list of work, run side by side',
+    help: 'Ask for a list of small jobs, choose a flow for each, and run them side by side, each in its own worktree.',
   },
   {
     key: 'compare',

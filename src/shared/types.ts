@@ -1982,6 +1982,8 @@ export interface IPCInvokeMap {
     kind: 'profile' | 'sso-session';
     mode?: 'app' | 'terminal';
   }) => AwsSsoLoginResult;
+  /// Run `aws sso logout`. No target: the CLI signs out every profile.
+  'aws:ssoLogout': () => AwsSsoLoginResult;
   'fs:pickDirectory': () => string[] | null;
   /// File → Open File…. The files picked, each now readable and savable for
   /// this session wherever it is (main's openedFiles.ts).

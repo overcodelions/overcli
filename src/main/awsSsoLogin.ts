@@ -188,6 +188,61 @@ export function runAwsSsoLogin(opts: {
   });
 }
 
+export function awsSsoLogoutCommand(binary: string): string {
+  const bin = binary.includes(' ') ? `"${binary}"` : binary;
+  return `${bin} sso logout`;
+}
+
+/// Runs `aws sso logout`. Takes no target on purpose: the CLI clears the
+/// cached tokens of every profile whatever `--profile` says, so accepting one
+/// would promise a narrower sign-out than the user gets.
+export function runAwsSsoLogout(opts: {
+  binary: string;
+  env: NodeJS.ProcessEnv;
+  timeoutMs?: number;
+}): Promise<AwsSsoLoginResult> {
+  const { binary, env, timeoutMs = 30_000 } = opts;
+  return new Promise((resolve) => {
+    let output = '';
+    const child = spawn(binary, ['sso', 'logout'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const onData = (buf: Buffer) => {
+      output += buf.toString();
+    };
+    child.stdout?.on('data', onData);
+    child.stderr?.on('data', onData);
+
+    // Only the first call counts: a promise ignores later resolves.
+    const finish = (result: AwsSsoLoginResult) => {
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => {
+      try {
+        child.kill();
+      } catch {
+        // already gone
+      }
+      finish({
+        ok: false,
+        error: `Sign-out timed out after ${Math.round(timeoutMs / 1000)}s. Run this yourself:`,
+        output,
+      });
+    }, timeoutMs);
+
+    child.on('error', (err) => finish({ ok: false, error: err.message, output }));
+    child.on('close', (code) => {
+      if (code === 0) finish({ ok: true, output });
+      else {
+        finish({
+          ok: false,
+          error: firstUsefulLine(output) ?? `aws sso logout exited with code ${code}.`,
+          output,
+        });
+      }
+    });
+  });
+}
+
 /// aws-cli puts the actual reason on its own line, usually last. Prefer it
 /// over the bare exit code, which tells the user nothing.
 function firstUsefulLine(output: string): string | null {

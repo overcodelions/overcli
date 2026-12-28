@@ -258,7 +258,7 @@ function AboutModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center gap-3 px-5 py-4 border-b border-card">
-          <div className="text-lg font-semibold">About the Orchestrator</div>
+          <div className="text-lg font-semibold">About Batches</div>
           <button
             onClick={onClose}
             className="ml-auto text-xs text-ink-faint hover:text-ink px-2 py-1 rounded hover:bg-white/5"
@@ -380,7 +380,7 @@ function PageHeader({
   return (
     <header className={'flex-none flex items-center gap-3 pt-6 pb-6 ' + IDLE_PAD}>
       <div>
-        <h1 className="text-2xl font-semibold text-ink m-0">Orchestrator</h1>
+        <h1 className="text-2xl font-semibold text-ink m-0">Batches</h1>
         {/* The rung between Flows and Workers on the ladder this app climbs:
             chat → flows → orchestrator → workers. One line, under the title —
             mt-2 to match the 8px the Flows and Workers headers leave here. */}

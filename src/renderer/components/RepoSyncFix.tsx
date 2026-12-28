@@ -11,6 +11,9 @@ import type { RepoSyncRow } from './RepoSyncRows';
 const QUIET = 'whitespace-nowrap rounded-full border border-card-strong px-3 py-1 text-xs text-ink hover:bg-card-strong disabled:opacity-40';
 const MAIN = 'whitespace-nowrap rounded-full bg-accent px-3 py-1 text-xs font-semibold text-white hover:opacity-90 dark:text-[#14141a]';
 
+/// Rows drawn; a mass reformat can touch thousands of files.
+const ROWS = 200;
+
 export function RepoSyncFix({
   row,
   goal,
@@ -53,6 +56,7 @@ export function RepoSyncFix({
 
   const diverged = goal === 'upstream' && status.ahead > 0;
   const clash = goal === 'upstream' ? (edits ?? []).filter((e) => e.incoming) : [];
+  const clashing = new Set(clash);
   const commits = `${status.behind} incoming commit${status.behind === 1 ? '' : 's'}`;
   const says = inUse
     ? 'An agent is working in this repo. It can move once that finishes.'
@@ -70,17 +74,18 @@ export function RepoSyncFix({
     <div className="mb-1.5 mt-1.5 flex flex-col gap-2.5 rounded-lg border border-card-strong bg-card px-3 py-2.5 text-xs">
       {!!edits?.length && (
         <div className="flex max-h-64 flex-col gap-1 overflow-y-auto">
-          {edits.map((e) => (
+          {edits.slice(0, ROWS).map((e) => (
             <EditRow
               key={e.path}
               repo={project.path}
               edit={e}
               locked={inUse}
-              clashes={clash.includes(e)}
+              clashes={clashing.has(e)}
               open={shown === e.path}
               onToggle={() => setShown(shown === e.path ? '' : e.path)}
             />
           ))}
+          {edits.length > ROWS && <div className="flex-shrink-0 text-ink-faint">and {edits.length - ROWS} more</div>}
         </div>
       )}
       {says && <div className="leading-relaxed text-ink-muted">{says}</div>}

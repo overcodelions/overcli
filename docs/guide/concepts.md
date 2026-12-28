@@ -95,5 +95,5 @@ Some features are switched off for new installs so the app starts simple. Turn t
 | **Compare models** | Colosseum | Off |
 | **Services** | Start and watch your project's dev servers | Off |
 | **Local models** | The Ollama dashboard | Off |
-| **Orchestrator** | Batches of flow runs | Off |
+| **Batches** | A list of small jobs, each run through a flow, side by side | Off |
 | **Org workers · alpha** | Managers, org chart, Slack, the org server | Off |

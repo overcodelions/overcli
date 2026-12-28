@@ -238,6 +238,8 @@ const FOCUS_GAP_MS = 2 * 60_000;
 const FIRST_MS = 3_000;
 /// Module-level, so hiding and showing the sidebar doesn't fetch again.
 let lastRun = 0;
+/// With many repos and a dead remote, a round can outlast the interval.
+let underWay = false;
 
 /// Fetch shortly after launch, every five minutes while the window is showing,
 /// and on coming back to it when the last fetch is over two minutes old.
@@ -246,14 +248,20 @@ export function useRepoSyncPolling(): void {
   useEffect(() => {
     if (!loaded) return;
     const run = (gap: number) => {
-      if (document.visibilityState !== 'visible' || Date.now() - lastRun < gap) return;
+      if (underWay || document.visibilityState !== 'visible' || Date.now() - lastRun < gap) return;
       lastRun = Date.now();
       const { projects, projectIsGitRepo } = useStore.getState();
       const known = useRepoSyncStore.getState().repos;
       const paths = projects
         .filter((p) => !isEverydayProject(p) && projectIsGitRepo[p.id] !== false && known[p.path]?.status?.isRepo !== false)
         .map((p) => p.path);
-      void useRepoSyncStore.getState().refresh([...new Set(paths)], { background: true });
+      underWay = true;
+      void useRepoSyncStore
+        .getState()
+        .refresh([...new Set(paths)], { background: true })
+        .finally(() => {
+          underWay = false;
+        });
     };
     const onReturn = () => run(FOCUS_GAP_MS);
     const first = window.setTimeout(onReturn, FIRST_MS);

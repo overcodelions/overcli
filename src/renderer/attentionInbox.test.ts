@@ -101,7 +101,7 @@ describe('attentionInbox', () => {
     expect(attentionInbox(sources({ runs: { s: stale } }), NOW)).toEqual([]);
   });
 
-  it('attributes worker batches and names manual ones after the Orchestrator', () => {
+  it('attributes worker batches and names manual ones after the Batches tab', () => {
     const items = attentionInbox(
       sources({
         orchestrations: {
@@ -112,7 +112,7 @@ describe('attentionInbox', () => {
       NOW,
     );
     expect(items.map((it) => [it.key, it.workerId, it.reason])).toEqual([
-      ['approval:m', null, 'Orchestrator · 2 to approve'],
+      ['approval:m', null, 'Batches · 2 to approve'],
       ['approval:w', 'w1', 'Chief of Staff · 2 to approve'],
     ]);
   });

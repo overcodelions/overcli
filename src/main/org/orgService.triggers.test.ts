@@ -582,8 +582,10 @@ describe('what a watch may call on the server’s own sign-in', () => {
     const roster = [w, other];
     const t = fakeTriggers();
     const tested: string[] = [];
+    const testedAs: Array<string | undefined> = [];
     Object.assign(t.svc, {
-      test: async (watch: { server: string; tool: string }) => {
+      test: async (watch: { server: string; tool: string }, workerId?: string) => {
+        testedAs.push(workerId);
         tested.push(`${watch.server}.${watch.tool}`);
         return { ok: true, items: [{ id: '1', title: 'One' }] };
       },
@@ -592,7 +594,7 @@ describe('what a watch may call on the server’s own sign-in', () => {
       workers: { roster: () => roster, get: (id: string) => roster.find((x) => x.id === id) ?? null, save: (x: Worker) => ({ ok: true, worker: x }), setEnabled: () => ({ ok: true }), remove: () => ({ ok: true }), runErrand: async () => ({ ok: false, error: 'no' }), journalFor: () => [], spentThisMonth: () => new Map(), workerNames: () => roster.map((x) => x.name) } as never,
       policy: () => ({ ...DEFAULT_ORG_POLICY, hirers: '*', admins: [ADMIN] }),
     });
-    return { ...h, tested };
+    return { ...h, tested, testedAs };
   };
   const watch = (server: string, tool: string) => ({ server, tool, args: {}, everyMinutes: 15 });
 
@@ -601,6 +603,8 @@ describe('what a watch may call on the server’s own sign-in', () => {
     expect(await h.svc.testWatch(pat, watch('tracker', 'search_issues'), { workerId: 'triage' })).toMatchObject({ ok: true });
     expect(await h.svc.testWatch(pat, watch('tracker', 'search_issues'))).toMatchObject({ ok: true });
     expect(h.tested).toEqual(['tracker.search_issues', 'tracker.search_issues']);
+    // Named or not, it is called as the worker, never as the server.
+    expect(h.testedAs).toEqual(['triage', 'triage']);
   });
 
   it('refuses a hirer a write call, another team’s tool, or a worker they don’t manage', async () => {
@@ -620,6 +624,7 @@ describe('what a watch may call on the server’s own sign-in', () => {
   it('lets an admin watch with any installed tool', async () => {
     const h = setup();
     expect(await h.svc.testWatch(admin, watch('ledger', 'export_invoices'))).toMatchObject({ ok: true });
+    expect(h.testedAs).toEqual([undefined]);
   });
 
   it('refuses to save or change a watch on a call the worker may not make', () => {

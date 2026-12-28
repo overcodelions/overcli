@@ -425,7 +425,7 @@ export function describeLocation(loc: NavLocation): string {
       if (loc.librarySegment === 'schedules') return 'schedules';
       return 'the flows library';
     case 'orchestrator':
-      return 'the orchestrator';
+      return 'batches';
     case 'work':
       return 'work';
     case 'explorer':

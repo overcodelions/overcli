@@ -4000,17 +4000,23 @@ export class OrgService {
   /// - `proposed`: a call a worker came up with after reading outside text
   ///   is held to the second rule whoever asked.
   watchRefusal(caller: OrgCaller, watch: { server: string; tool: string }, opts: { workerIds?: readonly string[]; proposed?: boolean } = {}): string | null {
+    if (isAdmin(this.policy(), caller) && !opts.proposed) return null;
+    const found = this.watchWorker(caller, watch, opts.workerIds);
+    return found.ok ? null : found.error;
+  }
+
+  /// The first of `workerIds` whose tools let it make this call.
+  private watchWorker(caller: OrgCaller, watch: { server: string; tool: string }, workerIds?: readonly string[]): Result<{ workerId: string }> {
     const policy = this.policy();
-    if (isAdmin(policy, caller) && !opts.proposed) return null;
     const full = `mcp__${mcpServerKey(watch.server)}__${watch.tool}`;
-    if (!isReadOnlyMcpTool(full)) return `A watch can only use a call that reads, and ${watch.tool} looks like it changes something. Pick a search or list call, or ask an admin.`;
+    if (!isReadOnlyMcpTool(full)) return { ok: false, error: `A watch can only use a call that reads, and ${watch.tool} looks like it changes something. Pick a search or list call, or ask an admin.` };
     const roster = this.deps.workers.roster();
-    const ids = opts.workerIds ?? roster.filter((w) => canManage(policy, roster, w.id, caller)).map((w) => w.id);
+    const ids = workerIds ?? roster.filter((w) => canManage(policy, roster, w.id, caller)).map((w) => w.id);
     for (const id of ids) {
       const tool = this.summaryFor(caller, id)?.tools.find((t) => t.name === watch.server && t.ok);
-      if (tool && (!tool.scope || inToolScope({ [watch.server]: tool.scope }, full))) return null;
+      if (tool && (!tool.scope || inToolScope({ [watch.server]: tool.scope }, full))) return { ok: true, workerId: id };
     }
-    return `None of ${opts.workerIds?.length === 1 ? 'this worker’s' : 'your workers’'} tools let it make that call: give the worker ${watch.server} on Setup → Tools, with ${watch.tool} in its scope, or ask an admin.`;
+    return { ok: false, error: `None of ${workerIds?.length === 1 ? 'this worker’s' : 'your workers’'} tools let it make that call: give the worker ${watch.server} on Setup → Tools, with ${watch.tool} in its scope, or ask an admin.` };
   }
 
   /// The workers on a team, by id; none for a team that's gone.
@@ -4027,7 +4033,10 @@ export class OrgService {
     if (opts.workerId && !isAdmin(this.policy(), caller) && !canManage(this.policy(), this.deps.workers.roster(), opts.workerId, caller)) return { ok: false, error: 'Only the worker’s manager can test its triggers.' };
     const refused = this.watchRefusal(caller, watch, { workerIds: opts.workerId ? [opts.workerId] : opts.workerIds });
     if (refused) return { ok: false, error: refused };
-    const res = await s.test(watch, opts.workerId);
+    // No worker named: anyone but an admin gets the one that let the call
+    // through, or the tool would answer with the server's own cloud role.
+    const mine = !opts.workerId && !opts.workerIds && !isAdmin(this.policy(), caller) ? this.watchWorker(caller, watch) : null;
+    const res = await s.test(watch, mine?.ok ? mine.workerId : opts.workerId);
     return res.ok ? { ok: true, items: res.items.slice(0, 25).map((i) => ({ id: i.id, title: i.title, ...(i.url ? { url: i.url } : {}) })), ...(res.note ? { note: res.note } : {}) } : res;
   }
 
