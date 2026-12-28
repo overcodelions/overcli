@@ -183,4 +183,15 @@ describe('orchestratorStore — restoreDefaults (persisted across reload)', () =
     expect(s.runIn).toBe('cwd');
     expect(s.openPrOnFinish).toBe(true);
   });
+
+  it('restores the list or board choice, and ignores anything else', () => {
+    const store = useOrchestratorStore.getState();
+    store.restoreDefaults({ layout: 'board' });
+    store.restoreDefaults({});
+    expect(useOrchestratorStore.getState().layout).toBe('board');
+    store.restoreDefaults({ layout: 'grid' as never });
+    expect(useOrchestratorStore.getState().layout).toBe('board');
+    store.setLayout('list');
+    expect(useOrchestratorStore.getState().layout).toBe('list');
+  });
 });

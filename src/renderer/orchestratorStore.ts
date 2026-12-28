@@ -32,6 +32,8 @@ export interface ProducerTurn {
   text: string;
 }
 
+export type BatchLayout = 'list' | 'board';
+
 interface OrchestratorState {
   loaded: boolean;
   /// Launched batches, keyed by id. Newest-first ordering is derived in
@@ -80,6 +82,8 @@ interface OrchestratorState {
   maxConcurrent: number;
   /// Open a PR when each child finishes (passed through to flows that ship).
   openPrOnFinish: boolean;
+  /// How the Batches page lays out its asks. Sticky across launches.
+  layout: BatchLayout;
 }
 
 interface OrchestratorActions {
@@ -103,7 +107,13 @@ interface OrchestratorActions {
   /// launch. Applies the same cwd↔concurrency coupling setRunIn/setMaxConcurrent
   /// enforce, so a restored `cwd` batch still pins the cap to 1. Absent fields
   /// keep the current value.
-  restoreDefaults(d: { runIn?: RunIn; maxConcurrent?: number; openPrOnFinish?: boolean }): void;
+  restoreDefaults(d: {
+    runIn?: RunIn;
+    maxConcurrent?: number;
+    openPrOnFinish?: boolean;
+    layout?: BatchLayout;
+  }): void;
+  setLayout(layout: BatchLayout): void;
 
   /// Clear the producer conversation + candidate mapping to start a fresh
   /// batch. Keeps the launched orchestrations (the ledger) and the batch
@@ -162,6 +172,7 @@ export const useOrchestratorStore = create<OrchestratorStore>((set, get) => ({
   runIn: 'worktree',
   maxConcurrent: 2,
   openPrOnFinish: true,
+  layout: 'list',
 
   async reload() {
     const [list, recentPrompts] = await Promise.all([
@@ -241,8 +252,12 @@ export const useOrchestratorStore = create<OrchestratorStore>((set, get) => ({
         runIn,
         maxConcurrent,
         openPrOnFinish: d.openPrOnFinish ?? s.openPrOnFinish,
+        layout: d.layout === 'board' || d.layout === 'list' ? d.layout : s.layout,
       };
     });
+  },
+  setLayout(layout) {
+    set({ layout });
   },
 
   resetDraft() {

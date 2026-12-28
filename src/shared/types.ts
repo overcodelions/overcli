@@ -1571,6 +1571,8 @@ export interface PersistedView {
     runIn?: 'cwd' | 'worktree' | 'shared';
     maxConcurrent?: number;
     openPrOnFinish?: boolean;
+    /// How the Batches page lays out its asks.
+    layout?: 'list' | 'board';
   };
 }
 
