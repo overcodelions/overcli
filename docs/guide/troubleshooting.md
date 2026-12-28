@@ -46,6 +46,10 @@ Still stuck? **Help → Report an Issue**.
 | <kbd>⌘W</kbd> | Close the sheet, file tab or conversation tab you're on (<kbd>⇧⌘W</kbd> closes the window) |
 | <kbd>⌘\</kbd> | Toggle sidebar |
 | <kbd>⌘J</kbd> | Show or hide the terminal |
+| <kbd>⌘↑</kbd> / <kbd>⌘↓</kbd> | In the terminal, select the previous or next command with its output (bash and zsh) |
+| <kbd>⌘F</kbd> | In the terminal, search the output of the command under the pointer, or the latest one |
+| <kbd>→</kbd> | In the terminal, accept the command suggested in gray |
+| <kbd>#</kbd> then what you want, <kbd>Enter</kbd> | In the terminal, get a command for it. It waits at the prompt until you run it |
 | <kbd>⌘,</kbd> | Settings |
 | <kbd>⌘/</kbd> or <kbd>?</kbd> | All shortcuts |
 | <kbd>⌘←</kbd> / <kbd>⌘→</kbd> | Back / forward |

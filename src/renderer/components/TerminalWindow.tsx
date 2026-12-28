@@ -14,13 +14,14 @@ import { TerminalView } from './TerminalView';
 
 export function TerminalWindow({ id }: { id: string }) {
   const [session, setSession] = useState<TerminalSession | null | undefined>(undefined);
+  const workspaces = useStore((s) => s.workspaces);
   useThemeEffect();
 
   useEffect(() => {
-    // Only the theme is wanted from settings; the rest of the app's state
-    // stays in the main window.
-    void window.overcli.invoke('store:load').then(({ settings }) => {
-      useStore.setState((s) => ({ settings: { ...s.settings, theme: settings.theme } }));
+    // Only the theme, and the names of workspaces for the title; the rest of
+    // the app's state stays in the main window.
+    void window.overcli.invoke('store:load').then(({ settings, workspaces }) => {
+      useStore.setState((s) => ({ settings: { ...s.settings, theme: settings.theme }, workspaces: workspaces ?? [] }));
     });
     void window.overcli.invoke('terminal:list').then((list) => {
       setSession(list.find((t) => t.id === id) ?? null);
@@ -33,8 +34,8 @@ export function TerminalWindow({ id }: { id: string }) {
   }, [id]);
 
   useEffect(() => {
-    if (session) document.title = `${terminalTabLabel(session)} — ${session.shell}`;
-  }, [session]);
+    if (session) document.title = `${terminalTabLabel(session, workspaces)} — ${session.shell}`;
+  }, [session, workspaces]);
 
   return (
     <div className="flex h-screen w-screen flex-col bg-surface">
@@ -44,7 +45,7 @@ export function TerminalWindow({ id }: { id: string }) {
         <div className="min-w-0 truncate font-mono text-[11.5px] text-ink-muted" title={session?.cwd}>
           {session ? (
             <>
-              {terminalTabLabel(session)} <span className="text-ink-faint">{session.shell}</span>
+              {terminalTabLabel(session, workspaces)} <span className="text-ink-faint">{session.shell}</span>
             </>
           ) : null}
         </div>

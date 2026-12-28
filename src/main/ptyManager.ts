@@ -16,7 +16,9 @@
 //
 // Free of Electron so it can be unit-tested with a fake spawner.
 
+import { randomBytes } from 'node:crypto';
 import type { TerminalSession } from '../shared/types';
+import { markedEnvironment } from './shellIntegration';
 
 /// The slice of node-pty this module uses, so tests can hand in a fake.
 export interface PtyProcess {
@@ -74,6 +76,9 @@ export interface PtyManagerOptions {
   emit: (event: PtyEvent) => void;
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
+  /// Where the shell integration scripts were written. Without it shells
+  /// start plain and their output isn't grouped by command.
+  integrationDir?: string;
 }
 
 export class PtyManager {
@@ -95,12 +100,17 @@ export class PtyManager {
   /// window would.
   create(args: { cwd: string; cols: number; rows: number; command?: string }): TerminalSession {
     const { file, argv } = defaultShell(this.platform, this.env);
+    const plain = shellEnvironment(this.env, this.platform);
+    const key = randomBytes(12).toString('hex');
+    const marked = this.opts.integrationDir
+      ? markedEnvironment(shellName(file), plain, { dir: this.opts.integrationDir, key, platform: this.platform })
+      : null;
     const proc = this.opts.spawn(file, argv, {
       name: 'xterm-256color',
       cols: clampSize(args.cols, 80),
       rows: clampSize(args.rows, 24),
       cwd: args.cwd,
-      env: shellEnvironment(this.env, this.platform),
+      env: marked ?? plain,
     });
     const id = `t${this.nextId++}`;
     const session: TerminalSession = {
@@ -109,6 +119,7 @@ export class PtyManager {
       shell: shellName(file),
       pid: proc.pid,
       exitCode: null,
+      ...(marked ? { markKey: key } : {}),
     };
     const entry: Entry = { session, proc, pending: '', timer: null, tail: '', startup: null };
     if (args.command) {

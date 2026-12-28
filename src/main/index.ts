@@ -75,6 +75,7 @@ import { newConversationInItems, newConversationMenuKey } from './newConversatio
 import { isDocumentLikePath } from '../shared/everydayProjects';
 import { createBlankDocument, createDocumentFromPrompt, listDocuments, reviseDocument } from './documents';
 import { suggestConversationTitle } from './conversationTitle';
+import { askForCommand, readShellHistory } from './terminalAssist';
 import {
   checkpointProject,
   checkpointStatusPorcelain,
@@ -280,6 +281,7 @@ import {
 } from './workspace';
 import { openTerminalAt, openTerminalIn, runInTerminal, setEmbeddedTerminal } from './terminal';
 import { PtyManager, type PtySpawn } from './ptyManager';
+import { writeShellIntegration } from './shellIntegration';
 import { convertImageToJpeg } from './attachmentImages';
 import { LocalOrgServer } from './org/localServer';
 import { DEFAULT_UI_SCALE, stepUiScale } from '../shared/uiScale';
@@ -298,6 +300,7 @@ import {
   StreamEventKind,
   StreamEvent,
   WorktreeClaim,
+  TerminalAssistRequest,
 } from '../shared/types';
 
 // Dev vs prod: we go to the Vite dev server ONLY when VITE_DEV_SERVER_URL
@@ -2892,6 +2895,11 @@ export function registerIpc(): void {
     if (win && !win.isDestroyed()) win.close();
   });
   ipcMain.handle('terminal:snapshot', (_e, { id }: { id: string }) => ptyManager?.snapshot(id) ?? null);
+  ipcMain.handle('terminal:assist', (_e, args: TerminalAssistRequest) => askForCommand(drafterDeps(), args));
+  ipcMain.handle('terminal:history', (_e, { id }: { id: string }) => {
+    const session = ptyManager?.list().find((t) => t.id === id);
+    return session ? readShellHistory(session.shell) : [];
+  });
   ipcMain.handle('terminal:list', () =>
     (ptyManager?.list() ?? []).map((t) => ({ ...t, poppedOut: terminalWindows.has(t.id) })),
   );
@@ -5435,9 +5443,18 @@ function getPtyManager(): { ok: true; pty: PtyManager } | { ok: false; error: st
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports
     const nodePty = require('node-pty') as { spawn: PtySpawn };
+    // Only the grouping of output by command depends on these files, so a
+    // disk that won't take them costs that and not the terminal.
+    let integrationDir: string | undefined = path.join(app.getPath('userData'), 'shell-integration');
+    try {
+      writeShellIntegration(integrationDir);
+    } catch (err) {
+      log('warn', 'terminal.integration', 'Could not write the shell integration files', err);
+      integrationDir = undefined;
+    }
     // To every window, not just the main one: a popped-out shell's own
     // window has to hear its output too.
-    ptyManager = new PtyManager({ spawn: nodePty.spawn, emit: emitToAllWindows });
+    ptyManager = new PtyManager({ spawn: nodePty.spawn, emit: emitToAllWindows, integrationDir });
     return { ok: true, pty: ptyManager };
   } catch (err) {
     log('error', 'terminal.load', 'Could not load node-pty', err);

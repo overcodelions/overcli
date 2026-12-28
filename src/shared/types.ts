@@ -2592,6 +2592,11 @@ export interface IPCInvokeMap {
   'terminal:close': (args: { id: string }) => void;
   /// Recent output, to repaint a view opened over a shell already running.
   'terminal:snapshot': (args: { id: string }) => string | null;
+  /// A command from a description, or a fix for one that failed, from a fast
+  /// model. For the user to check and run: see src/main/terminalAssist.ts.
+  'terminal:assist': (args: TerminalAssistRequest) => TerminalAssistAnswer;
+  /// The commands in that terminal's shell history file, oldest first.
+  'terminal:history': (args: { id: string }) => string[];
   /// The drawer's shells, so a reloaded renderer picks its tabs back up.
   'terminal:list': () => TerminalSession[];
   /// Move a shell into its own overcli window, or focus it if it's there.
@@ -4440,6 +4445,15 @@ export type MenuCommand =
   | 'settings'
   | 'closeTab';
 
+/// What the terminal asks a model for: see main/terminalAssist.ts.
+export type TerminalAssistRequest = { shell: string; folder: string } & (
+  | { kind: 'describe'; request: string }
+  | { kind: 'fix'; command: string; output: string; exitCode: number }
+);
+
+/// `command` is null when the answer is that no command would help.
+export type TerminalAssistAnswer = { ok: true; command: string | null; why: string } | { ok: false; error: string };
+
 /// One shell in the terminal drawer, as main reports it.
 export interface TerminalSession {
   id: string;
@@ -4449,6 +4463,9 @@ export interface TerminalSession {
   pid: number;
   /// Null while the shell is running.
   exitCode: number | null;
+  /// Set when the shell marks where each command starts and ends: the key its
+  /// marks carry. See main/shellIntegration.ts.
+  markKey?: string;
   /// Showing in its own window rather than the drawer.
   poppedOut?: boolean;
 }

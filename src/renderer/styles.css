@@ -1347,3 +1347,19 @@ body.dragging-divider iframe {
     animation: none;
   }
 }
+
+/* The terminal's scrollbar: xterm draws a square slab as wide as its lane.
+   This keeps the lane, which the text stays clear of, and slims the thumb so
+   it sits beside the command blocks rather than over them. xterm sets these
+   inline, hence !important. */
+[data-terminal] .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: auto !important;
+  right: 3px;
+  width: 5px !important;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--c-ink) 16%, transparent) !important;
+}
+[data-terminal] .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+[data-terminal] .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: color-mix(in srgb, var(--c-ink) 32%, transparent) !important;
+}

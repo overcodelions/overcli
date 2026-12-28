@@ -7,7 +7,7 @@
 // rather than every component that reads this store.
 
 import { create } from 'zustand';
-import type { Backend, TerminalSession } from '@shared/types';
+import type { Backend, TerminalSession, Workspace } from '@shared/types';
 
 /// Drawer height bounds, in px. The floor keeps a prompt and a line of
 /// output visible; the ceiling leaves the pane above something to show.
@@ -148,8 +148,14 @@ export const useTerminalStore = create<TerminalState>((set, get) => ({
   },
 }));
 
-/// A tab's label: the folder the shell started in.
-export function terminalTabLabel(session: TerminalSession): string {
+/// A tab's label: the folder the shell started in, or the workspace's name
+/// when it is a workspace's own folder, which is named by an id.
+export function terminalTabLabel(
+  session: TerminalSession,
+  workspaces: readonly Pick<Workspace, 'name' | 'rootPath'>[] = [],
+): string {
+  const workspace = workspaces.find((w) => w.rootPath === session.cwd);
+  if (workspace) return workspace.name;
   const parts = session.cwd.split(/[\\/]/).filter(Boolean);
   return parts[parts.length - 1] ?? session.cwd;
 }
