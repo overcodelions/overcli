@@ -160,7 +160,13 @@ describe.each(shells)('%s', (shell) => {
 /// Whether the machine's own startup files make PROMPT_COMMAND a list, which is
 /// then lost to any shell started from this one.
 function promptCommandIsList(): boolean {
-  const env = { PATH: process.env.PATH, HOME: os.tmpdir(), PROMPT_COMMAND: ':' };
+  // The system script does nothing without a real TERM, so match the terminal's.
+  const env = {
+    PATH: process.env.PATH,
+    HOME: os.tmpdir(),
+    TERM: 'xterm-256color',
+    PROMPT_COMMAND: ':',
+  };
   const res = spawnSync('/bin/bash', ['-lic', 'declare -p PROMPT_COMMAND'], { env, encoding: 'utf8' });
   return /^declare -a/m.test(res.stdout ?? '');
 }
