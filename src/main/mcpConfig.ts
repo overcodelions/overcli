@@ -272,6 +272,16 @@ export function readMcpServer(
   return config && cli === 'claude' ? unsealedEntry(name, config) : config;
 }
 
+/// The names set up at user level in one CLI.
+export function listMcpServerNames(cli: McpCli, paths: Paths = defaultPaths()): string[] {
+  const file = paths[cli];
+  if (!fs.existsSync(file)) return [];
+  const text = fs.readFileSync(file, 'utf-8');
+  if (cli === 'codex') return [...text.matchAll(/^\s*\[\s*mcp_servers\.([\w-]+)\s*\]/gm)].map((m) => m[1]);
+  const parsed = JSON.parse(text || '{}') as { mcpServers?: Record<string, unknown> } | null;
+  return Object.keys(parsed?.mcpServers ?? {});
+}
+
 export function writeMcpServer(
   cli: McpCli,
   name: string,

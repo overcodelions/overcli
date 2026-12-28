@@ -1158,6 +1158,8 @@ interface ActiveProcess {
   launchPermissionMode: PermissionMode;
   launchAllowedTools: string;
   launchMcpFingerprint?: string;
+  /// See LaunchParams.
+  launchMcpRevision: number;
   /// Effort this process was spawned with. Claude bakes `--effort` into its
   /// argv and codex into `-c model_reasoning_effort`, so neither can be
   /// changed on a live subprocess — without this stamp a mid-conversation
@@ -1351,6 +1353,8 @@ interface GeminiAcpSession {
   cwd: string;
   /// Spawned inside the Seatbelt write jail. See `shouldSandboxSpawn`.
   sandboxed: boolean;
+  /// The runner's MCP revision when it started.
+  mcpRevision: number;
   turnStartedAt: number;
   pendingPermissions: Map<
     string,
@@ -3185,12 +3189,13 @@ export class RunnerManager {
       // …except across a jail boundary: the outer Seatbelt profile is fixed
       // at exec, and codex's own sandbox cannot nest inside it. Nor across a
       // provider boundary: Ergo's provider (Bedrock) is set when the process
-      // and thread start, so moving to or from it needs a fresh process.
+      // and thread start, so moving to or from it needs a fresh process. Nor
+      // when its MCP servers have to start again.
       const canHotSwap =
         !!existing &&
         existing.backend === 'codex' &&
         existing.codexMode === 'app-server' &&
-        !launchParamsChanged(existing, this.launchParamsFor(args, configuredEffort), ['launchSandbox', 'launchProvider']);
+        !launchParamsChanged(existing, this.launchParamsFor(args, configuredEffort), ['launchSandbox', 'launchProvider', 'launchMcpRevision']);
       if (paramsChanged && !canHotSwap) {
         log(
           'info',
@@ -4003,7 +4008,8 @@ export class RunnerManager {
     const convId = args.conversationId;
     let session = this.geminiAcpSessions.get(convId);
     const sandboxed = shouldSandboxSpawn(args);
-    if (session && (session.cwd !== args.cwd || session.sandboxed !== sandboxed)) {
+    if (session && (session.cwd !== args.cwd || session.sandboxed !== sandboxed || session.mcpRevision !== this.mcpRevision)) {
+      if (!args.sessionId) args = { ...args, sessionId: session.sessionId };
       this.killGeminiAcp(convId);
       session = undefined;
     }
@@ -4040,6 +4046,7 @@ export class RunnerManager {
       next.collabRoundsInBurst = 0;
       next.cwd = args.cwd;
       next.sandboxed = sandboxed;
+      next.mcpRevision = this.mcpRevision;
       next.turnStartedAt = 0;
       next.pendingPermissions = new Map();
       next.client = new GeminiAcpClient({
@@ -5591,6 +5598,14 @@ export class RunnerManager {
     }
   }
 
+  private mcpRevision = 0;
+
+  /// What the CLIs' own MCP servers can reach has changed. Each open chat
+  /// restarts its CLI on its next send, resuming the conversation.
+  mcpAccessChanged(): void {
+    this.mcpRevision += 1;
+  }
+
   /// The launch identity this send would spawn with. One builder feeds both
   /// the stamp on a new active record and the reuse check in
   /// `launchParamsChanged`, so a field can no longer be compared but never
@@ -5608,6 +5623,7 @@ export class RunnerManager {
     effortLevel: EffortLevel | undefined,
     selectedMcpConfig: string = selectedClaudeMcpConfig(args),
   ): LaunchParams {
+    const live = this.procs.get(args.conversationId);
     return {
       launchPermissionMode: args.permissionMode,
       launchAllowedTools: (args.enabledTools ?? []).join(' '),
@@ -5623,6 +5639,9 @@ export class RunnerManager {
       launchSandbox: shouldSandboxSpawn(args),
       // Read after `selectedMcpConfig` has (re)bound the run's tools.
       launchRelayKey: relayKeyOf(args.conversationId),
+      // A follow-up sent mid-turn must not kill the turn for this; the first
+      // send after it does the restart.
+      launchMcpRevision: live?.turnInFlight ? live.launchMcpRevision : this.mcpRevision,
       cwd: args.cwd,
     };
   }

@@ -96,6 +96,7 @@ import { findBrowser, openInBrowser } from './openInBrowser';
 import { addMcpServerToTargets, isMcpCli, readMcpServer, writeMcpServer } from './mcpConfig';
 import { listMcpCatalog, installMcpCatalogEntry, uninstallMcpCatalogEntry } from './mcpCatalog';
 import { loginCodexMcp } from './mcpLogin';
+import { listAwsMcpServers, setAwsMcpProfile } from './awsMcpServers';
 import { isSafeAwsName, readAwsAuthOverview } from './awsProfiles';
 import {
   awsEnv,
@@ -1633,7 +1634,9 @@ export function registerIpc(): void {
   // Config-file reads and an existsSync probe only — deliberately no
   // `aws --version`, which costs ~800ms of blocked main thread for a string
   // the panel doesn't show.
-  ipcMain.handle('aws:listSsoTargets', () => readAwsAuthOverview({ cliPath: resolveAwsBinary() }));
+  ipcMain.handle('aws:listSsoTargets', () =>
+    readAwsAuthOverview({ cliPath: resolveAwsBinary(), servers: listAwsMcpServers() }),
+  );
 
   ipcMain.handle('aws:ssoLogin', async (_e, { target, kind, mode }) => {
     // This handler is the trust boundary: `target` reaches both `spawn`
@@ -1668,9 +1671,41 @@ export function registerIpc(): void {
         if (isSafeExternalUrl(url)) shell.openExternal(url);
       },
     });
+    // A chat that started while signed out has no tools until it restarts.
+    if (res.ok) runner?.mcpAccessChanged();
     // A failure carries the command so the panel can offer it as a copyable
     // block — same convention as TerminalLaunchResult.
     return res.ok ? res : { ...res, command };
+  });
+
+  ipcMain.handle('aws:useProfile', async (_e, { server, profile }) => {
+    // Only a profile and a server we listed: these go into argv and configs.
+    const binary = resolveAwsBinary();
+    const known = readAwsAuthOverview({ cliPath: binary, servers: listAwsMcpServers() });
+    const target = known.ssoTargets.find((t) => t.kind === 'profile' && t.name === profile);
+    if (!target && !known.staticProfiles.includes(profile)) {
+      return { ok: false as const, error: 'That profile is no longer in your AWS config.' };
+    }
+    if (!known.servers.some((s) => s.name === server)) {
+      return { ok: false as const, error: 'That MCP server is no longer set up.' };
+    }
+    if (target && !target.signedIn) {
+      if (!binary) return { ok: false as const, error: 'AWS CLI not found. Install aws-cli v2, then reopen this panel.' };
+      const signIn = await runAwsSsoLogin({
+        binary,
+        target: target.name,
+        kind: 'profile',
+        env: awsEnv(),
+        onUrl: (url) => {
+          if (isSafeExternalUrl(url)) shell.openExternal(url);
+        },
+      });
+      if (!signIn.ok) return { ...signIn, command: awsSsoLoginCommand(binary, target.name, 'profile') };
+    }
+    const set = setAwsMcpProfile({ server, profile, region: target?.region });
+    // Even on failure: some of the CLIs may have been switched.
+    runner?.mcpAccessChanged();
+    return set.ok ? { ok: true as const, output: '' } : set;
   });
 
   ipcMain.handle('aws:ssoLogout', async () => {
@@ -1682,6 +1717,7 @@ export function registerIpc(): void {
       };
     }
     const res = await runAwsSsoLogout({ binary, env: awsEnv() });
+    if (res.ok) runner?.mcpAccessChanged();
     return res.ok ? res : { ...res, command: awsSsoLogoutCommand(binary) };
   });
 

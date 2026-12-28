@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useFlowsStore } from '../../flowsStore';
 import { useStore } from '../../store';
 import { useRunTouchedAt } from '../../runTouched';
+import { usePinHolds } from '../../usePinHolds';
 import {
   flowProjectPath,
   flowRunActivityAt,
@@ -506,6 +507,7 @@ function RunsOverview({ standalone }: { standalone?: boolean } = {}) {
   const projects = useStore((s) => s.projects);
   const workspaces = useStore((s) => s.workspaces);
   const touchedAt = useRunTouchedAt();
+  const holds = usePinHolds();
   const sorted = useMemo(
     () => Object.values(runs).sort((a, b) => b.createdAt - a.createdAt),
     [runs],
@@ -532,18 +534,19 @@ function RunsOverview({ standalone }: { standalone?: boolean } = {}) {
     (r) =>
       r.state.kind === 'done' || r.state.kind === 'aborted' || r.state.kind === 'archived',
   );
+  const sweepable = stalled.filter((r) => !holds.runIds.has(r.id));
   const [showRecent, setShowRecent] = useState(false);
   const [showStalled, setShowStalled] = useState(false);
   const [sweeping, setSweeping] = useState(false);
 
-  // The sweep: archive the whole stalled tail in one act. Archiving never
+  // The sweep: archive the stalled tail in one act, minus anything pinned. Archiving never
   // touches worktrees (only explicit delete does), so there is nothing to
   // guard — an archived run stays in Recent and can still be reopened.
   async function archiveStalled(): Promise<void> {
     if (sweeping) return;
     setSweeping(true);
     try {
-      for (const run of stalled) {
+      for (const run of sweepable) {
         await window.overcli.invoke('flows:archiveRun', { runId: run.id });
       }
     } finally {
@@ -609,8 +612,8 @@ function RunsOverview({ standalone }: { standalone?: boolean } = {}) {
             </button>
             <button
               onClick={() => void archiveStalled()}
-              disabled={sweeping}
-              title="Archive every stalled run. They stay under Recent and can be reopened — worktrees are untouched."
+              disabled={sweeping || sweepable.length === 0}
+              title="Archive every stalled run that isn't pinned. They stay under Recent and can be reopened — worktrees are untouched."
               className="text-[11px] px-2 py-0.5 rounded border border-card-strong text-ink-faint hover:text-ink hover:bg-white/5 disabled:opacity-40"
             >
               {sweeping ? 'Archiving…' : 'Archive all'}

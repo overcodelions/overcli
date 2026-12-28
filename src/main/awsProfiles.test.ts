@@ -4,7 +4,11 @@
 // ~/.aws/credentials below a section header ever travels.
 
 import { describe, expect, it } from 'vitest';
-import { AWS_NAME_RE, buildAwsAuthOverview, isSafeAwsName, parseAwsIni } from './awsProfiles';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { AWS_NAME_RE, buildAwsAuthOverview, hasLiveSsoToken, isSafeAwsName, parseAwsIni } from './awsProfiles';
 
 // Keep account-ID-shaped fixtures useful without committing a complete ID.
 // GitHub push protection and CI intentionally reject every contiguous one.
@@ -203,5 +207,41 @@ describe('buildAwsAuthOverview', () => {
     expect(o.ssoTargets).toEqual([]);
     expect(o.staticProfiles).toEqual([]);
     expect(o.cliPath).toBeNull();
+  });
+});
+
+describe('who is signed in', () => {
+  it('asks by session name, or by start URL for a profile without one', () => {
+    const asked: string[] = [];
+    const o = buildAwsAuthOverview({
+      configText: CONFIG,
+      credentialsText: '',
+      cliPath: null,
+      configPath: '',
+      signedIn: (key) => {
+        asked.push(key);
+        return key === 'aws-infra-local';
+      },
+    });
+    expect(asked).toEqual(expect.arrayContaining(['aws-infra-local', 'https://legacy.awsapps.com/start', 'acme-sso']));
+    expect(o.ssoTargets.filter((t) => t.signedIn).map((t) => t.role)).toEqual(['AWSAdministratorAccess']);
+  });
+
+  it('counts only a token that has not expired', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-sso-'));
+    try {
+      const dir = path.join(home, '.aws', 'sso', 'cache');
+      fs.mkdirSync(dir, { recursive: true });
+      const put = (key: string, body: string) =>
+        fs.writeFileSync(path.join(dir, `${createHash('sha1').update(key).digest('hex')}.json`), body);
+      const now = Date.parse('2026-01-01T12:00:00Z');
+      put('live', '{"expiresAt":"2026-01-01T13:00:00Z"}');
+      put('old', '{"expiresAt":"2026-01-01T11:00:00Z"}');
+      put('undated', '{}');
+      put('broken', '{ nope');
+      expect(['live', 'old', 'undated', 'broken', 'missing'].map((k) => hasLiveSsoToken(home, k, now))).toEqual([true, false, false, false, false]);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 });

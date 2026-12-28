@@ -12,10 +12,11 @@
 // secret can never reach the renderer by accident — see the secrecy test in
 // awsProfiles.test.ts, which asserts exactly that.
 
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import type { AwsAuthOverview, AwsSsoTarget } from '../shared/types';
+import type { AwsAuthOverview, AwsMcpServer, AwsSsoTarget } from '../shared/types';
 
 /// A profile name we're willing to hand to `spawn` argv and to an
 /// AppleScript `do script`.
@@ -133,7 +134,11 @@ export function buildAwsAuthOverview(opts: {
   credentialsText: string;
   cliPath: string | null;
   configPath: string;
+  servers?: AwsMcpServer[];
+  /// Whether the token kept under this session name or start URL is good.
+  signedIn?: (key: string) => boolean;
 }): AwsAuthOverview {
+  const signedIn = (key?: string) => (key && opts.signedIn?.(key) ? { signedIn: true } : {});
   const sections = parseAwsIni(opts.configText);
   const profiles: Array<{ name: string; values: Record<string, string> }> = [];
   const sessions = new Map<string, Record<string, string>>();
@@ -172,6 +177,8 @@ export function buildAwsAuthOverview(opts: {
       ...(startUrl ? { startUrl } : {}),
       ...(ssoRegion ? { ssoRegion } : {}),
       ...(region ? { region } : {}),
+      ...(p.values['sso_role_name'] ? { role: p.values['sso_role_name'] } : {}),
+      ...signedIn(ssoSession ?? inlineStartUrl),
     });
   }
 
@@ -186,6 +193,7 @@ export function buildAwsAuthOverview(opts: {
       kind: 'sso-session',
       ...(values['sso_start_url'] ? { startUrl: values['sso_start_url'] } : {}),
       ...(values['sso_region'] ? { ssoRegion: values['sso_region'] } : {}),
+      ...signedIn(name),
     });
   }
 
@@ -194,6 +202,7 @@ export function buildAwsAuthOverview(opts: {
     configPath: opts.configPath,
     ssoTargets,
     staticProfiles: credentialSectionNames(opts.credentialsText),
+    servers: opts.servers ?? [],
   };
 }
 
@@ -208,9 +217,22 @@ function readIfPresent(file: string): string {
   }
 }
 
+/// The CLI keeps each token in a file named for the SHA-1 of its SSO session,
+/// or of the start URL for a profile without one. Only the expiry is used.
+export function hasLiveSsoToken(home: string, key: string, now = Date.now()): boolean {
+  const file = path.join(home, '.aws', 'sso', 'cache', `${createHash('sha1').update(key).digest('hex')}.json`);
+  try {
+    const { expiresAt } = JSON.parse(fs.readFileSync(file, 'utf-8')) as { expiresAt?: string };
+    return Date.parse(expiresAt ?? '') > now;
+  } catch {
+    return false;
+  }
+}
+
 export function readAwsAuthOverview(opts?: {
   home?: string;
   cliPath?: string | null;
+  servers?: AwsMcpServer[];
 }): AwsAuthOverview {
   const home = opts?.home ?? os.homedir();
   // AWS_CONFIG_FILE / AWS_SHARED_CREDENTIALS_FILE are the documented
@@ -225,5 +247,7 @@ export function readAwsAuthOverview(opts?: {
     credentialsText: readIfPresent(credentialsPath),
     cliPath: opts?.cliPath ?? null,
     configPath,
+    servers: opts?.servers,
+    signedIn: (key) => hasLiveSsoToken(home, key),
   });
 }

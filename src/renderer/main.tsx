@@ -17,6 +17,7 @@ import {
 } from './popoutWindow';
 import { CrashBoundary } from './components/CrashBoundary';
 import { useStore } from './store';
+import { pauseMotionWhenAway } from './motionPause';
 
 // Expose the store on `window` in the Vite dev server so the renderer
 // DevTools console can poke state (e.g. `useStore.setState({ projects: [] })`
@@ -28,6 +29,8 @@ if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
 
 const container = document.getElementById('root');
 if (!container) throw new Error('root element missing');
+// The pill is meant to be glanced at from other apps, so it never pauses.
+if (!isStatusPillWindow) pauseMotionWhenAway();
 // A popped-out terminal, explorer, file or conversation is this same bundle
 // opened with `?terminal=<id>`, `?explorer=<root>`, `?file=<path>` or
 // `?conversation=<id>`; the floating status pill is `?statusPill=1`.

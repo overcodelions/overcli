@@ -164,6 +164,50 @@ describe('a superseded process', () => {
   });
 });
 
+describe('when what the MCP servers can reach changes', () => {
+  beforeEach(() => {
+    spawnCalls.length = 0;
+  });
+
+  it('restarts an idle chat on its next send, resuming it, and only once', async () => {
+    const m = manager([]);
+    const send = (prompt: string) => m.send({ ...base, prompt, sessionId: 'acme-session' } as never);
+    const turnOver = () => {
+      (m as unknown as { procs: Map<string, { turnInFlight: boolean }> }).procs.get(CONV)!.turnInFlight = false;
+    };
+    send('one');
+    await until(() => spawnCalls.length === 1);
+    turnOver();
+    m.mcpAccessChanged();
+    // Nothing happens until there is something to say.
+    await new Promise((r) => setTimeout(r, 50));
+    expect(spawnCalls).toHaveLength(1);
+
+    send('two');
+    await until(() => spawnCalls.length === 2);
+    const { args } = spawnCalls[1];
+    expect(args[args.indexOf('--resume') + 1]).toBe('acme-session');
+    await until(() => m.isTurnPending(CONV));
+    turnOver();
+    send('three');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(spawnCalls).toHaveLength(2);
+    m.stop(CONV);
+  });
+
+  it('lets a running turn finish when a follow-up is sent into it', async () => {
+    const m = manager([]);
+    const send = (prompt: string) => m.send({ ...base, prompt, sessionId: 'acme-session' } as never);
+    send('one');
+    await until(() => spawnCalls.length === 1);
+    m.mcpAccessChanged();
+    send('also this');
+    await new Promise((r) => setTimeout(r, 200));
+    expect(spawnCalls).toHaveLength(1);
+    m.stop(CONV);
+  });
+});
+
 describe('isSignalError', () => {
   it("is a signal that couldn't be delivered, not a spawn failure", () => {
     expect(isSignalError(Object.assign(new Error('x'), { code: 'EPERM', syscall: 'kill' }))).toBe(true);

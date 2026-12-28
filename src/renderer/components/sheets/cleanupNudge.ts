@@ -13,6 +13,7 @@
 import type { Conversation, UUID } from '@shared/types';
 import type { FlowRun } from '@shared/flows/schema';
 import type { CleanupRules } from '@shared/cleanupRules';
+import type { PinHolds } from '../../pinnedWork';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -21,6 +22,8 @@ export function estimateTidyCandidates(args: {
   runs: FlowRun[];
   runningById: Record<UUID, boolean>;
   rules: CleanupRules;
+  /// Pinned work, which cleanup leaves alone.
+  holds?: PinHolds;
   now: number;
 }): number {
   const { rules } = args;
@@ -46,7 +49,7 @@ export function estimateTidyCandidates(args: {
   for (const owner of args.owners) {
     for (const conv of owner.conversations ?? []) {
       if (!conv.worktreePath || conv.adoptedWorktree) continue;
-      if (args.runningById[conv.id]) continue;
+      if (args.runningById[conv.id] || args.holds?.convIds.has(conv.id)) continue;
       // A run's own tree is counted through the run below, where the producer
       // is known; counting it here as well would double it.
       if (runByWorktree.has(conv.worktreePath)) continue;
@@ -59,6 +62,7 @@ export function estimateTidyCandidates(args: {
   for (const [run, trees] of treesByRun) {
     const kind = run.state.kind;
     if (kind === 'running' || kind === 'paused' || kind === 'watching') continue;
+    if (args.holds?.runIds.has(run.id)) continue;
     add(run.workerId ? `worker:${run.workerId}` : `flow:${run.flowId}`, run.lastUserTurnAt ?? run.createdAt, trees);
   }
 

@@ -50,6 +50,7 @@ export function FlowMonogram({
     : PALETTE[Math.abs(h) % PALETTE.length];
   return (
     <div
+      data-letter={live ? letter : undefined}
       className={`${SIZE_CLASS[size]} ${tone} flex items-center justify-center font-semibold flex-shrink-0${live ? ' flow-monogram-live' : ''}`}
     >
       {letter}
