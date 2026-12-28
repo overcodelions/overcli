@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-28
+
 ### Added
 - **Sync a workspace's repos.** The sidebar and the workspace's start page show how many commits its repos are behind, and **Sync** fast-forwards the clean ones. A repo with uncommitted changes, commits of its own or an agent running in it is left alone and says so. A single repo, or a flow set to run in the main tree, offers the same when it is behind. Repos on another branch are listed too, with a button to **switch them back to their default branch**; their branches and commits stay as they are. Click a held-back repo to see its edits and choose: pull underneath them, stash them first and put them back later, discard one, or ask about them in a chat. Also in ⌘K as **Sync** and the workspace's name. Repos are fetched in the background every five minutes while the window is showing.
 - **Flow steps have an Effort setting (Claude and Codex):** Low, Medium, High or Max, so one model can plan at High and write up at Low in the same flow. In YAML it is `effort: high` on the step. Steps without it run as before.
@@ -1957,7 +1959,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.32.1...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/overcodelions/overcli/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/overcodelions/overcli/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/overcodelions/overcli/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/overcodelions/overcli/compare/v0.30.2...v0.31.0
