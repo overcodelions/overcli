@@ -567,7 +567,12 @@ export class OrchestratorImpl {
     /// performance review.
     origin?: Orchestration['origin'];
     items: Array<{ candidate: Candidate; flowId: string; baseBranch?: string }>;
-  }): Promise<{ ok: true; orchestrationId: UUID } | { ok: false; error: string }> {
+  }, opts: {
+    /// Answer once the batch is recorded instead of once its first runs have
+    /// started, which waits for their worktrees. Launch uses it so the page
+    /// can move on; a run that can't start shows on its own ask either way.
+    background?: boolean;
+  } = {}): Promise<{ ok: true; orchestrationId: UUID } | { ok: false; error: string }> {
     const projectPath = args.projectPath?.trim();
     if (!projectPath) return { ok: false, error: 'No project selected for the batch.' };
     const items = args.items.filter((i) => i.candidate && i.flowId);
@@ -605,7 +610,15 @@ export class OrchestratorImpl {
     };
     this.batches.set(orchestration.id, orchestration);
     this.persistAndEmit(orchestration);
-    await this.pump(orchestration.id);
+    if (opts.background) {
+      // After the reply is on its way: a launch does some of its work before
+      // its first await, and that would hold the reply up too.
+      setImmediate(() => {
+        this.pump(orchestration.id).catch((err: unknown) => log('error', 'orchestrator', 'Launching a batch failed.', err));
+      });
+    } else {
+      await this.pump(orchestration.id);
+    }
     return { ok: true, orchestrationId: orchestration.id };
   }
 

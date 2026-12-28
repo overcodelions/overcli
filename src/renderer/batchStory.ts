@@ -102,9 +102,9 @@ const BOARD_COLUMN: Partial<Record<OrchestrationItem['status'], BoardColumnKey>>
   done: 'done',
   cancelled: 'cancelled',
 };
-const BOARD_ORDER: BoardColumnKey[] = ['needsYou', 'running', 'queued', 'done', 'cancelled'];
+const BOARD_ORDER: BoardColumnKey[] = ['queued', 'running', 'needsYou', 'done', 'cancelled'];
 
-/// Every item across the batches by who it waits on. The four columns are
+/// Every item across the batches by where it has got to, left to right. The four columns are
 /// always there, so each keeps its place and an empty one says so; Cancelled
 /// only turns up when something was.
 /// Proposed items aren't here: they are approved as a batch, above the board.
