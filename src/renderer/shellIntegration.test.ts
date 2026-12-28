@@ -4,6 +4,7 @@
 import { spawn as ptySpawn } from 'node-pty';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Terminal } from '@xterm/xterm';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -156,6 +157,14 @@ describe.each(shells)('%s', (shell) => {
   }, 20_000);
 });
 
+/// Whether the machine's own startup files make PROMPT_COMMAND a list, which is
+/// then lost to any shell started from this one.
+function promptCommandIsList(): boolean {
+  const env = { PATH: process.env.PATH, HOME: os.tmpdir(), PROMPT_COMMAND: ':' };
+  const res = spawnSync('/bin/bash', ['-lic', 'declare -p PROMPT_COMMAND'], { env, encoding: 'utf8' });
+  return /^declare -a/m.test(res.stdout ?? '');
+}
+
 describe.skipIf(!shells.includes('/bin/bash'))('bash startup files', () => {
   it('loads the login profile and leaves its prompt hooks and DEBUG trap working', async () => {
     home(
@@ -166,13 +175,16 @@ describe.skipIf(!shells.includes('/bin/bash'))('bash startup files', () => {
     expect(blocks.map((b) => b.output)).toEqual(['yes', '', '1', 'echo "$last"']);
   }, 20_000);
 
-  it('works through bash-preexec when the profile loads it, without breaking it', async () => {
+  it.each([
+    ['', ''],
+    [', and PROMPT_COMMAND is a list', 'theirs_too() { :; }\nPROMPT_COMMAND+=(theirs_too)\n'],
+  ])('works through bash-preexec when the profile loads it, without breaking it%s', async (_name, first) => {
     // The parts of bash-preexec that matter: it takes the DEBUG trap at the
     // first prompt, and gives up on a command if anything in PROMPT_COMMAND
     // runs after its own last step.
     home(
       '.bash_profile',
-      `__bp_on=
+      `${first}__bp_on=
 __bp_precmd_invoke_cmd() { local s=$? f; for f in "\${precmd_functions[@]}"; do (exit $s); $f; done; }
 __bp_interactive_mode() { __bp_on=1; }
 __bp_preexec_invoke_exec() {
@@ -206,7 +218,7 @@ preexec_functions=(fussy theirs)
     ]);
   }, 20_000);
 
-  it('is still a login shell, and works when the profile swaps itself for another one', async () => {
+  it.skipIf(shells.includes('/bin/bash') && promptCommandIsList())('is still a login shell, and works when the profile swaps itself for another one', async () => {
     home('.bash_profile', `if [ -z "$WRAPPED" ]; then export WRAPPED=1; exec /bin/bash --login; fi\n`);
     const blocks = await run('/bin/bash', ['shopt -q login_shell && echo login', 'echo two']);
     expect(blocks.map((b) => b.output)).toEqual(['login', 'two']);

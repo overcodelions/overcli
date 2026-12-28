@@ -34,7 +34,9 @@ const ZDOTDIR_ENV = 'OVERCLI_USER_ZDOTDIR';
 /// leaves bash a real login shell reading the user's files as it always has,
 /// and it carries through a profile that replaces the shell with a wrapper
 /// that starts another (Kiro's does). A profile that overwrites PROMPT_COMMAND
-/// outright drops it, and that shell has no blocks.
+/// outright drops it, and that shell has no blocks. So does one that makes it a
+/// list, as systemd's does on newer Linux, before starting such a wrapper: a
+/// list can't be passed on in the environment.
 const BASH_ENTRY = `eval "\${${INIT_ENV}-}"`;
 
 /// Runs at the first prompt, after the user's own files.
@@ -196,7 +198,16 @@ elif declare -F __bp_preexec_invoke_exec >/dev/null; then
   # that, before ours is reached, so never let it see an empty one.
   __overcli_rest=$(declare -f __bp_preexec_invoke_exec)
   eval "__overcli_bp_preexec\${__overcli_rest#__bp_preexec_invoke_exec}"
-  __bp_preexec_invoke_exec() { __overcli_bp_preexec "\${1:-:}"; }
+  # Newer bash runs PROMPT_COMMAND as a list, and systemd adds an entry of its
+  # own. That runs after bash-preexec's, which would take it for a typed command
+  # and miss the real one.
+  __bp_preexec_invoke_exec() {
+    local entry
+    for entry in "\${PROMPT_COMMAND[@]:1}"; do
+      [[ $BASH_COMMAND == "$entry" ]] && return 0
+    done
+    __overcli_bp_preexec "\${1:-:}"
+  }
   # A profile that loads it twice runs its installer twice, and the second run
   # clears the trap, then stops at "already installed" without setting it again.
   if declare -F __bp_install >/dev/null; then
