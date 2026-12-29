@@ -10,6 +10,7 @@
 
 import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../../store';
+import { AwsConnectedAs } from './AwsConnectedAs';
 import { liveMcpServers } from './liveMcp';
 import type {
   AwsAuthOverview,
@@ -1204,6 +1205,15 @@ function AwsSsoLoginPanel() {
     };
   }, [listTargets]);
 
+  // Who is signed in, and what each server uses, after a change here.
+  const reload = async () => {
+    try {
+      setOverview(await listTargets());
+    } catch {
+      // Keep showing what we had.
+    }
+  };
+
   const doLogin = async (t: AwsSsoTarget, mode: 'app' | 'terminal') => {
     setSignOut({});
     setRows((r) => ({ ...r, [t.name]: { busy: true } }));
@@ -1214,6 +1224,7 @@ function AwsSsoLoginPanel() {
         ? { msg: mode === 'terminal' ? 'Running in the terminal…' : 'Signed in ✓' }
         : { error: res.error, ...(res.command ? { command: res.command } : {}) },
     }));
+    if (res.ok) await reload();
   };
 
   // One button for the lot, because `aws sso logout` can't do less.
@@ -1229,9 +1240,10 @@ function AwsSsoLoginPanel() {
     const res = await ssoLogout();
     if (res.ok) {
       // Any "Signed in ✓" left on a row is no longer true.
+      await reload();
       setRows({});
       setSignOut({
-        msg: 'Signed out. Open sessions can keep their AWS access until it expires; restart them to be sure.',
+        msg: 'Signed out. Your chats here lose access from their next message. Anything running in a terminal can keep it until it expires; restart those to be sure.',
       });
     } else {
       setSignOut({ error: res.error, ...(res.command ? { command: res.command } : {}) });
@@ -1286,6 +1298,8 @@ function AwsSsoLoginPanel() {
         )}
       </div>
 
+      <AwsConnectedAs overview={overview} disabled={signOut.busy || anyRowBusy} onChanged={reload} />
+
       {!overview.cliPath ? (
         <div className="mt-1 text-[11px] text-ink-muted leading-snug">
           AWS CLI not found. Install aws-cli v2, then reopen this panel.
@@ -1310,59 +1324,65 @@ function AwsSsoLoginPanel() {
               {signOut.command && <div className="mt-1 text-ink-faint">{signOut.command}</div>}
             </div>
           )}
-          <div className="mt-2 overflow-hidden rounded-md border border-ink/10 bg-surface/40 divide-y divide-ink/[0.07]">
-            {overview.ssoTargets.map((t) => {
-              const state = rows[t.name] ?? {};
-              // A `sso_session` name and a profile name can collide, so the
-              // subline says which kind of thing this row logs into.
-              const sub = [
-                t.kind === 'sso-session' ? 'SSO session' : t.ssoSession,
-                t.region ?? t.ssoRegion,
-              ]
-                .filter(Boolean)
-                .join(' · ');
-              return (
-                <div
-                  key={`${t.kind}:${t.name}`}
-                  className="flex items-center gap-1.5 px-2.5 py-2 transition-colors hover:bg-ink/[0.03]"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[11.5px] text-ink truncate font-mono" title={t.name}>
-                      {t.name}
+          <details className="mt-2" open={overview.servers.length === 0}>
+            <summary className="cursor-pointer text-[10.5px] text-ink-muted hover:text-ink">
+              All SSO profiles ({overview.ssoTargets.length})
+            </summary>
+            <div className="mt-2 overflow-hidden rounded-md border border-ink/10 bg-surface/40 divide-y divide-ink/[0.07]">
+              {overview.ssoTargets.map((t) => {
+                const state = rows[t.name] ?? {};
+                const said = state.msg ?? (t.signedIn && !state.error ? 'Signed in ✓' : null);
+                // A `sso_session` name and a profile name can collide, so the
+                // subline says which kind of thing this row logs into.
+                const sub = [
+                  t.kind === 'sso-session' ? 'SSO session' : t.ssoSession,
+                  t.region ?? t.ssoRegion,
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                return (
+                  <div
+                    key={`${t.kind}:${t.name}`}
+                    className="flex items-center gap-1.5 px-2.5 py-2 transition-colors hover:bg-ink/[0.03]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[11.5px] text-ink truncate font-mono" title={t.name}>
+                        {t.name}
+                      </div>
+                      {sub && <div className="text-[10px] text-ink-faint truncate">{sub}</div>}
+                      {said && (
+                        <div className="mt-0.5 text-[10.5px] text-ink-muted font-mono break-words">
+                          {said}
+                        </div>
+                      )}
+                      {state.error && (
+                        <div className="mt-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[10.5px] text-red-300 font-mono break-words">
+                          {state.error}
+                          {state.command && <div className="mt-1 text-ink-faint">{state.command}</div>}
+                        </div>
+                      )}
                     </div>
-                    {sub && <div className="text-[10px] text-ink-faint truncate">{sub}</div>}
-                    {state.msg && (
-                      <div className="mt-0.5 text-[10.5px] text-ink-muted font-mono break-words">
-                        {state.msg}
-                      </div>
-                    )}
-                    {state.error && (
-                      <div className="mt-1 rounded-md border border-red-500/30 bg-red-500/10 px-2 py-1.5 text-[10.5px] text-red-300 font-mono break-words">
-                        {state.error}
-                        {state.command && <div className="mt-1 text-ink-faint">{state.command}</div>}
-                      </div>
-                    )}
+                    <button
+                      disabled={state.busy || signOut.busy}
+                      onClick={() => void doLogin(t, 'terminal')}
+                      title="Sign in from a terminal instead"
+                      className="shrink-0 text-[10.5px] px-2 py-1 rounded text-ink-muted transition-colors hover:text-ink hover:bg-ink/[0.06] disabled:opacity-50"
+                    >
+                      Terminal
+                    </button>
+                    <button
+                      disabled={state.busy || signOut.busy}
+                      onClick={() => void doLogin(t, 'app')}
+                      title={`Run aws sso login for ${t.name} and approve it in your browser`}
+                      className="shrink-0 text-[10.5px] px-2 py-1 rounded border border-accent/40 bg-accent/10 text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
+                    >
+                      {state.busy ? 'Opening browser…' : 'Sign in'}
+                    </button>
                   </div>
-                  <button
-                    disabled={state.busy || signOut.busy}
-                    onClick={() => void doLogin(t, 'terminal')}
-                    title="Sign in from a terminal instead"
-                    className="shrink-0 text-[10.5px] px-2 py-1 rounded text-ink-muted transition-colors hover:text-ink hover:bg-ink/[0.06] disabled:opacity-50"
-                  >
-                    Terminal
-                  </button>
-                  <button
-                    disabled={state.busy || signOut.busy}
-                    onClick={() => void doLogin(t, 'app')}
-                    title={`Run aws sso login for ${t.name} and approve it in your browser`}
-                    className="shrink-0 text-[10.5px] px-2 py-1 rounded border border-accent/40 bg-accent/10 text-accent transition-colors hover:bg-accent/20 disabled:opacity-50"
-                  >
-                    {state.busy ? 'Opening browser…' : 'Sign in'}
-                  </button>
-                </div>
-              );
-            })}
-          </div>
+                );
+              })}
+            </div>
+          </details>
           {staticNote}
         </>
       )}

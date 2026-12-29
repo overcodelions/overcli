@@ -806,6 +806,8 @@ export interface WorktreeClaim {
   /// A workspace run paused so long it may give up clean trees, keeping the
   /// run. Only ever trees: its question is still waiting.
   parked?: boolean;
+  /// Held by a pin in Working on. Set by the renderer, never by the scan.
+  pinned?: boolean;
   /// Conversations that BORROWED this tree (`adoptedWorktree`) rather than
   /// owning it. Removing the tree has to take these rows with it, or they're
   /// left pointing at a directory that no longer exists.
@@ -1056,6 +1058,21 @@ export interface AwsSsoTarget {
   startUrl?: string;
   ssoRegion?: string;
   region?: string;
+  /// The permission set's name, such as `AWSReadOnlyAccess`.
+  role?: string;
+  /// There is a token that hasn't expired. False can also mean one the CLI
+  /// could still renew by itself.
+  signedIn?: boolean;
+}
+
+/// An MCP server that reaches AWS through the signing proxy.
+export interface AwsMcpServer {
+  name: string;
+  clis: McpCli[];
+  /// Null when none is set (the default credentials), or when `mixed`.
+  profile: string | null;
+  /// Its CLIs don't agree on the profile.
+  mixed?: boolean;
 }
 
 /// What the AWS card's Manage panel needs to draw itself. Deliberately
@@ -1070,6 +1087,7 @@ export interface AwsAuthOverview {
   configPath: string;
   ssoTargets: AwsSsoTarget[];
   staticProfiles: string[];
+  servers: AwsMcpServer[];
 }
 
 /// `command` is the exact shell line we tried to run, kept separate from the
@@ -1986,6 +2004,9 @@ export interface IPCInvokeMap {
   }) => AwsSsoLoginResult;
   /// Run `aws sso logout`. No target: the CLI signs out every profile.
   'aws:ssoLogout': () => AwsSsoLoginResult;
+  /// Run an AWS MCP server as this profile from now on, signing in first if
+  /// it needs it.
+  'aws:useProfile': (args: { server: string; profile: string }) => AwsSsoLoginResult;
   'fs:pickDirectory': () => string[] | null;
   /// File → Open File…. The files picked, each now readable and savable for
   /// this session wherever it is (main's openedFiles.ts).
@@ -2571,6 +2592,11 @@ export interface IPCInvokeMap {
   'terminal:close': (args: { id: string }) => void;
   /// Recent output, to repaint a view opened over a shell already running.
   'terminal:snapshot': (args: { id: string }) => string | null;
+  /// A command from a description, or a fix for one that failed, from a fast
+  /// model. For the user to check and run: see src/main/terminalAssist.ts.
+  'terminal:assist': (args: TerminalAssistRequest) => TerminalAssistAnswer;
+  /// The commands in that terminal's shell history file, oldest first.
+  'terminal:history': (args: { id: string }) => string[];
   /// The drawer's shells, so a reloaded renderer picks its tabs back up.
   'terminal:list': () => TerminalSession[];
   /// Move a shell into its own overcli window, or focus it if it's there.
@@ -4419,6 +4445,15 @@ export type MenuCommand =
   | 'settings'
   | 'closeTab';
 
+/// What the terminal asks a model for: see main/terminalAssist.ts.
+export type TerminalAssistRequest = { shell: string; folder: string } & (
+  | { kind: 'describe'; request: string }
+  | { kind: 'fix'; command: string; output: string; exitCode: number }
+);
+
+/// `command` is null when the answer is that no command would help.
+export type TerminalAssistAnswer = { ok: true; command: string | null; why: string } | { ok: false; error: string };
+
 /// One shell in the terminal drawer, as main reports it.
 export interface TerminalSession {
   id: string;
@@ -4428,6 +4463,9 @@ export interface TerminalSession {
   pid: number;
   /// Null while the shell is running.
   exitCode: number | null;
+  /// Set when the shell marks where each command starts and ends: the key its
+  /// marks carry. See main/shellIntegration.ts.
+  markKey?: string;
   /// Showing in its own window rather than the drawer.
   poppedOut?: boolean;
 }

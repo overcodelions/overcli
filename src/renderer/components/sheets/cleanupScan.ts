@@ -19,6 +19,8 @@ import type { OrphanTranscriptEntry, UUID, WorktreeSweepEntry } from '@shared/ty
 import { DEFAULT_CLEANUP_RULES, parkedAfterDays, retirable, type CleanupRules } from '@shared/cleanupRules';
 import { useStore } from '../../store';
 import { getAllRunners } from '../../runnersStore';
+import { holdPinned } from '../../pinnedWork';
+import { currentPinHolds } from '../../usePinHolds';
 import {
   conversationClaims,
   describeAutoTidy,
@@ -150,7 +152,7 @@ export function startScan(opts?: { measureSizes?: boolean | 'auto' }): Promise<W
         entries: res.entries,
         scannedAt: res.scannedAt,
         measuredSizes: res.measuredSizes,
-        selected: ruleSelection(res.entries, rulesNow()),
+        selected: ruleSelection(holdPinned(res.entries, currentPinHolds()), rulesNow()),
       });
       return res.entries;
     } catch (e) {
@@ -190,9 +192,11 @@ export async function removeUnits(args: {
   all: WorktreeSweepEntry[];
   releaseChats?: boolean;
 }): Promise<{ removed: number; freedKb: number; warnings: string[]; kept: string[]; attempted: string[] }> {
-  const { selected } = args;
+  // Checked again here: a row can be pinned after it was ticked.
+  const holds = currentPinHolds();
+  const selected = holdPinned(args.selected, holds);
   const store = useStore.getState();
-  const plan: CleanupPlan = planCleanup(selected, args.all);
+  const plan: CleanupPlan = planCleanup(selected, holdPinned(args.all, holds));
   const warnings: string[] = [];
   // A unit that fails must stay on the list — that is the case where a
   // pruned row would lie about what is on disk.
@@ -288,7 +292,7 @@ export async function runAutoTidy(): Promise<AutoTidyReport | null> {
   try {
     const entries = await startScan({ measureSizes: false });
     if (!entries) return null;
-    const selected = pickRetirable(entries, rules, Date.now());
+    const selected = pickRetirable(holdPinned(entries, currentPinHolds()), rules, Date.now());
     if (selected.length === 0) {
       const report = { at: Date.now(), removed: 0, freedKb: 0, warnings: [] };
       useCleanupScan.setState({ lastAutoTidy: report });
@@ -331,8 +335,8 @@ export async function confirmAutoTidy(): Promise<AutoTidyReport | null> {
     // of these trees since. Scan again and retire only what is still safe.
     const entries = await startScan({ measureSizes: false });
     if (!entries) return null;
-    const { selected, kept: changed } = stillRetirable(pending.selected, entries, rulesNow(), Date.now());
-    const warnings = changed > 0 ? [`${changed} worktree${changed === 1 ? '' : 's'} changed since you were asked and ${changed === 1 ? 'was' : 'were'} kept.`] : [];
+    const { selected, kept: changed } = stillRetirable(pending.selected, holdPinned(entries, currentPinHolds()), rulesNow(), Date.now());
+    const warnings = changed > 0 ? [`${changed} worktree${changed === 1 ? '' : 's'} changed or were pinned since you were asked and ${changed === 1 ? 'was' : 'were'} kept.`] : [];
     if (selected.length === 0) {
       const report = { at: Date.now(), removed: 0, freedKb: 0, warnings };
       useCleanupScan.setState({ lastAutoTidy: report });

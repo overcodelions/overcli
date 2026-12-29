@@ -5,13 +5,21 @@
 // A fresh mount — the app reloaded, the window was reopened — repaints from
 // the tail main keeps, then carries on live.
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Terminal, type ITheme } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import type { TerminalSession } from '@shared/types';
 import { useTerminalStore } from '../terminalStore';
 import { recentOutput } from '../terminalAsk';
+import { BlockTracker } from '../terminalBlocks';
+import { isMac } from '../platform';
+import { TerminalAssistant } from '../terminalAssistant';
+import { CommandMemory } from '../terminalSuggest';
+import { TerminalBlocks } from './TerminalBlocks';
+
+/// Shared by every terminal in the window, and forgotten with it.
+const memory = new CommandMemory();
 
 /// The live xterm per shell, so the drawer can read what a terminal shows
 /// without the bytes ever going through a store.
@@ -33,7 +41,10 @@ export function TerminalView({ session, active }: { session: TerminalSession; ac
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fit = useRef<FitAddon | null>(null);
+  const [blocks, setBlocks] = useState<{ term: Terminal; tracker: BlockTracker; assistant: TerminalAssistant } | null>(null);
   const id = session.id;
+  const markKey = session.markKey;
+  const shell = session.shell;
 
   useEffect(() => {
     const el = host.current;
@@ -41,7 +52,7 @@ export function TerminalView({ session, active }: { session: TerminalSession; ac
     const t = new Terminal({
       fontFamily: "'SF Mono', Menlo, Consolas, monospace",
       fontSize: 12,
-      lineHeight: 1.15,
+      lineHeight: 1.4,
       cursorBlink: true,
       scrollback: 10_000,
       allowTransparency: true,
@@ -54,6 +65,34 @@ export function TerminalView({ session, active }: { session: TerminalSession; ac
     term.current = t;
     fit.current = f;
     live.set(id, t);
+    // Before the repaint below, which carries the marks of everything already
+    // on screen.
+    const tracker = markKey ? new BlockTracker(t, markKey) : null;
+    const write = (data: string) => void window.overcli.invoke('terminal:write', { id, data });
+    const assistant = tracker
+      ? new TerminalAssistant(t, tracker, {
+          shell,
+          memory,
+          write,
+          ask: (req) => window.overcli.invoke('terminal:assist', req),
+        })
+      : null;
+    if (tracker && assistant) {
+      void window.overcli.invoke('terminal:history', { id }).then((commands) => memory.addHistory(commands ?? []));
+      setBlocks({ term: t, tracker, assistant });
+      t.attachCustomKeyEventHandler((e) => {
+        const step = blockStep(e);
+        if (step === 0) {
+          const pass = assistant.onKey(e);
+          if (!pass) e.preventDefault();
+          return pass;
+        }
+        if (t.buffer.active.type === 'alternate') return true;
+        e.preventDefault();
+        if (e.type === 'keydown') tracker.step(step);
+        return false;
+      });
+    }
     const selection = t.onSelectionChange(() =>
       useTerminalStore.getState().setHasSelection(id, t.hasSelection()),
     );
@@ -70,7 +109,7 @@ export function TerminalView({ session, active }: { session: TerminalSession; ac
       painted = true;
     });
 
-    const input = t.onData((data) => void window.overcli.invoke('terminal:write', { id, data }));
+    const input = t.onData((data) => (assistant ? assistant.onInput(data) : write(data)));
     const resized = t.onResize(({ cols, rows }) =>
       void window.overcli.invoke('terminal:resize', { id, cols, rows }),
     );
@@ -93,6 +132,9 @@ export function TerminalView({ session, active }: { session: TerminalSession; ac
       offData();
       live.delete(id);
       selection.dispose();
+      assistant?.dispose();
+      tracker?.dispose();
+      setBlocks(null);
       useTerminalStore.getState().setHasSelection(id, false);
       input.dispose();
       resized.dispose();
@@ -102,7 +144,7 @@ export function TerminalView({ session, active }: { session: TerminalSession; ac
       term.current = null;
       fit.current = null;
     };
-  }, [id]);
+  }, [id, markKey, shell]);
 
   useEffect(() => {
     if (!active) return;
@@ -118,12 +160,25 @@ export function TerminalView({ session, active }: { session: TerminalSession; ac
   }, [exitCode]);
 
   return (
-    <div
-      data-terminal
-      className={'absolute inset-0 px-2 pt-1 ' + (active ? '' : 'invisible')}
-      ref={host}
-    />
+    <div className={'absolute inset-0 ' + (active ? '' : 'invisible')}>
+      {/* Inset, not padded: xterm sizes itself to this box and counts padding
+          as room for text. The prompt is drawn a little below its own row
+          (see TerminalBlocks), so the last one needs the space under it. */}
+      <div data-terminal className="absolute bottom-6 left-8 right-0 top-4" ref={host} />
+      {blocks && <TerminalBlocks term={blocks.term} tracker={blocks.tracker} assistant={blocks.assistant} />}
+    </div>
   );
+}
+
+/// ⌘↑ and ⌘↓ walk the blocks. Ctrl+Shift elsewhere, where Ctrl+arrow already
+/// belongs to the shell.
+function blockStep(e: KeyboardEvent): -1 | 0 | 1 {
+  if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return 0;
+  const held = isMac()
+    ? e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey
+    : e.ctrlKey && e.shiftKey && !e.metaKey && !e.altKey;
+  if (!held) return 0;
+  return e.key === 'ArrowUp' ? -1 : 1;
 }
 
 /// The app's palette, read off the CSS variables the theme switch sets, so

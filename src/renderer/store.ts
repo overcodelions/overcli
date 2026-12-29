@@ -718,6 +718,7 @@ interface StoreState {
     mode?: 'app' | 'terminal',
   ): Promise<AwsSsoLoginResult>;
   awsSsoLogout(): Promise<AwsSsoLoginResult>;
+  awsUseProfile(server: string, profile: string): Promise<AwsSsoLoginResult>;
   addMcpServer(
     name: string,
     config: Record<string, unknown>,
@@ -3295,11 +3296,13 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!project) return 0;
     const selectedId = state.selectedConversationId;
     const allRunners = getAllRunners();
+    const pinned = new Set(state.settings.pinnedWork ?? []);
     const ids = project.conversations
       .filter(
         (c) =>
           !c.hidden &&
           c.id !== selectedId &&
+          !pinned.has(c.id) &&
           !(allRunners[c.id]?.isRunning ?? false),
       )
       .map((c) => c.id);
@@ -3331,11 +3334,13 @@ export const useStore = create<StoreState>((set, get) => ({
     if (!workspace) return 0;
     const selectedId = state.selectedConversationId;
     const allRunners = getAllRunners();
+    const pinned = new Set(state.settings.pinnedWork ?? []);
     const ids = (workspace.conversations ?? [])
       .filter(
         (c) =>
           !c.hidden &&
           c.id !== selectedId &&
+          !pinned.has(c.id) &&
           !(allRunners[c.id]?.isRunning ?? false),
       )
       .map((c) => c.id);
@@ -4595,6 +4600,10 @@ export const useStore = create<StoreState>((set, get) => ({
 
   async awsSsoLogout() {
     return window.overcli.invoke('aws:ssoLogout');
+  },
+
+  async awsUseProfile(server, profile) {
+    return window.overcli.invoke('aws:useProfile', { server, profile });
   },
 
   /// Save a version at a boundary — a kept rewrite, documents arriving, a

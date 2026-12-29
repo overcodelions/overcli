@@ -119,6 +119,12 @@ describe('popped-out terminals', () => {
 });
 
 describe('terminalTabLabel', () => {
+  it('uses the name of a workspace whose folder it is', () => {
+    const workspaces = [{ name: 'Acme platform', rootPath: '/data/workspaces/5f99' }];
+    expect(terminalTabLabel(session('t1', '/data/workspaces/5f99'), workspaces)).toBe('Acme platform');
+    expect(terminalTabLabel(session('t1', '/data/workspaces/5f99/api'), workspaces)).toBe('api');
+  });
+
   it('is the folder name', () => {
     expect(terminalTabLabel(session('t1', '/Users/acme/git/acme-api'))).toBe('acme-api');
     expect(terminalTabLabel(session('t1', 'C:\\src\\acme-web'))).toBe('acme-web');

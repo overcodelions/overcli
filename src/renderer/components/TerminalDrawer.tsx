@@ -27,6 +27,7 @@ export function TerminalDrawer() {
   const error = useTerminalStore((s) => s.error);
   const selected = useTerminalStore((s) => (s.activeId ? (s.hasSelection[s.activeId] ?? false) : false));
   const conversationOnScreen = useStore((s) => s.detailMode === 'conversation' && !!s.selectedConversationId);
+  const workspaces = useStore((s) => s.workspaces);
   const panel = useRef<HTMLDivElement>(null);
 
   // Written straight onto the element during the drag and committed once on
@@ -91,7 +92,7 @@ export function TerminalDrawer() {
                   aria-hidden
                   className={'h-1.5 w-1.5 rounded-full ' + (t.exitCode === null ? 'bg-emerald-500' : 'bg-ink-faint')}
                 />
-                {terminalTabLabel(t)}
+                {terminalTabLabel(t, workspaces)}
                 <span className="text-ink-faint">{t.poppedOut ? '↗' : t.shell}</span>
               </button>
               <button
@@ -237,7 +238,7 @@ function askAboutTerminal(session: TerminalSession): void {
     return;
   }
   const prompt = outputPrompt({
-    name: `the terminal in ${terminalTabLabel(session)}`,
+    name: `the terminal in ${terminalTabLabel(session, store.workspaces)}`,
     text: grabbed.text,
   });
   if (target.kind === 'conversation') {

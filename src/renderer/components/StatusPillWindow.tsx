@@ -71,20 +71,21 @@ const SHADOW = '0 4px 12px rgba(0,0,0,.35), 0 1px 2px rgba(0,0,0,.3)';
 /// A step lighter than overcli's own panels, so the pill never reads as part
 /// of the app underneath.
 const FILL = 'color-mix(in srgb, var(--c-surface-elevated) 88%, white)';
-const accent = (pct: number) => `color-mix(in srgb, var(--c-accent) ${pct}%, transparent)`;
-/// Working: a band of light travels round the border. The border is a
-/// conic gradient under the fill (`border-box` vs `padding-box`), turned by
-/// animating its start angle.
-const SHIMMER_BG =
-  `linear-gradient(${FILL}, ${FILL}) padding-box, ` +
-  `conic-gradient(from var(--pill-a), ${accent(35)} 0deg, ${accent(35)} 220deg, ` +
-  `${accent(100)} 300deg, color-mix(in srgb, var(--c-accent) 55%, white) 330deg, ${accent(35)} 360deg) border-box`;
+/// Needing you: an amber ring round the card. It glows a few times when
+/// something new comes in, then holds still. The pill floats over every app
+/// for as long as anything waits, which can be days, and an endless glow kept
+/// the whole screen being redrawn all that time.
+const ring = (px: number, alpha: number) => `${SHADOW},0 0 0 ${px}px rgba(245,158,11,${alpha})`;
+const GLOW_BEATS = 3;
+const GLOW = `{0%,100%{box-shadow:${ring(2, 0.3)}}50%{box-shadow:${ring(5, 0.5)}}}`;
+/// Working: the dots breathe. A short fade now and then, not an endless
+/// animation, so nothing is drawn in between.
+const BREATH_MS = 1600;
+const BREATH_FADE_MS = 400;
 const KEYFRAMES =
   '@keyframes pill-countdown{from{width:100%}to{width:0%}}' +
-  `@keyframes pill-glow{0%,100%{box-shadow:${SHADOW},0 0 0 0 rgba(245,158,11,0)}` +
-  `50%{box-shadow:${SHADOW},0 0 0 4px rgba(245,158,11,.4)}}` +
-  "@property --pill-a{syntax:'<angle>';inherits:false;initial-value:0deg}" +
-  '@keyframes pill-sweep{to{--pill-a:360deg}}' +
+  // The same glow under two names: switching between them plays it again.
+  `@keyframes pill-glow-a${GLOW}@keyframes pill-glow-b${GLOW}` +
   '@keyframes pill-fade{from{opacity:.35}to{opacity:1}}' +
   // Reduce motion: the border keeps its colour and stands still.
   '@media (prefers-reduced-motion: reduce){.pill-anim{animation:none!important}}';
@@ -203,6 +204,7 @@ export function StatusPillWindow() {
     };
   }, []);
 
+  const [glow, setGlow] = useState<'a' | 'b'>('a');
   const sessions = useMemo(() => summary?.sessions ?? [], [summary]);
   const waiting = useMemo(() => sessions.filter((s) => s.state === 'needsYou'), [sessions]);
 
@@ -227,6 +229,7 @@ export function StatusPillWindow() {
     const fresh = waiting.find((s) => !seen.current!.has(requestKey(s)));
     for (const k of keys) seen.current.add(k);
     if (!fresh || isMuted(prefs, Date.now())) return;
+    setGlow((g) => (g === 'a' ? 'b' : 'a'));
     if (prefs.chime) chime();
     if (!prefs.peek) return;
     setPeekKey(requestKey(fresh));
@@ -367,16 +370,25 @@ export function StatusPillWindow() {
 
   // The border carries the state, so the pill says "busy" or "needs you"
   // from the corner of your eye, not only through its small dots. Needing
-  // you also glows, until you answer or open it.
+  // you also glows for a few beats, then keeps its ring until you answer.
   const top = topState(summary);
   const calling = top === 'needsYou' && mode !== 'open';
-  // Working, and nothing waiting on you: the shimmer. Needing you pulses
-  // instead, so the two never read alike.
+  // Working, and nothing waiting on you: the dots breathe. Needing you has
+  // the ring instead, so the two never read alike.
   const busy = top === 'working' && mode !== 'open';
+  const [dim, setDim] = useState(false);
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(() => setDim((d) => !d), BREATH_MS);
+    return () => {
+      clearInterval(t);
+      setDim(false);
+    };
+  }, [busy]);
   const tint = calling
     ? 'border-amber-500/80'
     : busy
-      ? 'border-transparent'
+      ? 'border-accent/80'
       : top === 'needsYou' || top === 'working'
       ? 'border-accent/50'
       : top === 'failed'
@@ -384,13 +396,9 @@ export function StatusPillWindow() {
         : 'border-card-strong';
   const shell = `pill-anim select-none overflow-hidden border text-ink ${tint} `;
   const cardStyle: React.CSSProperties = {
-    background: busy ? SHIMMER_BG : FILL,
-    boxShadow: SHADOW,
-    ...(calling
-      ? { animation: 'pill-glow 2.4s ease-in-out infinite' }
-      : busy
-        ? { animation: 'pill-sweep 2.6s linear infinite' }
-        : {}),
+    background: FILL,
+    boxShadow: calling ? ring(2, 0.3) : SHADOW,
+    ...(calling ? { animation: `pill-glow-${glow} 2.4s ease-in-out ${GLOW_BEATS}` } : {}),
   };
   const usage = usageLine(summary);
   const lead = mode === 'strip' ? stripSession(summary) : null;
@@ -414,7 +422,16 @@ export function StatusPillWindow() {
       <div className="flex items-center gap-2.5 pl-1 pr-2.5" style={{ height: CARD_STRIP.height - 2 }}>
         <span className="flex h-8 cursor-grab items-center gap-[3px] pl-2.5 pr-0.5" title="Drag to move">
           {shown.map((s) => (
-            <Dot key={`${s.kind}:${s.id}`} state={s.state} />
+            <span
+              key={`${s.kind}:${s.id}`}
+              className="flex motion-reduce:!opacity-100"
+              style={{
+                opacity: dim && s.state === 'working' ? 0.4 : 1,
+                transition: `opacity ${BREATH_FADE_MS}ms ease-in-out`,
+              }}
+            >
+              <Dot state={s.state} />
+            </span>
           ))}
           {more > 0 && <span className="pl-0.5 text-[10px] text-ink-faint">+{more}</span>}
         </span>

@@ -10,6 +10,7 @@ import { conversationActivityAt } from '../conversationLookup';
 import { useFlowsStore } from '../flowsStore';
 import { DEFAULT_CLEANUP_RULES } from '@shared/cleanupRules';
 import { estimateTidyCandidates } from './sheets/cleanupNudge';
+import { usePinHolds } from '../usePinHolds';
 import { useWorkersStore } from '../workersStore';
 import { useRepoSyncPolling } from '../repoSyncStore';
 import { ActiveFlowRow, FlowRunRow, flowRunMatchesQuery, runIsLive } from './flows/FlowRunSidebarRow';
@@ -175,6 +176,7 @@ export function Sidebar() {
   const runners = useRunningMap();
   const flowRuns = useFlowsStore((s) => s.runs);
   const cleanupRules = useStore((s) => s.settings.cleanup) ?? DEFAULT_CLEANUP_RULES;
+  const holds = usePinHolds();
   // State-only estimate — no git, no disk. See `estimateTidyCandidates`.
   const tidyCandidates = useMemo(
     () =>
@@ -185,9 +187,10 @@ export function Sidebar() {
           Object.entries(runners).map(([id, r]) => [id, !!r?.isRunning]),
         ),
         rules: cleanupRules,
+        holds,
         now,
       }),
-    [projects, workspaces, flowRuns, runners, cleanupRules, now],
+    [projects, workspaces, flowRuns, runners, cleanupRules, holds, now],
   );
   const workers = useWorkersStore((s) => s.workers);
   const selectWorker = useWorkersStore((s) => s.selectWorker);

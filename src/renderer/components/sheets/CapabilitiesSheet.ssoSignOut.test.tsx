@@ -25,6 +25,7 @@ beforeEach(() => {
         configPath: '~/.aws/config',
         ssoTargets: [{ name: 'acme-prod', kind: 'profile', region: 'us-east-1' }],
         staticProfiles: [],
+        servers: [],
       };
     }
     return { ok: true, output: '' };

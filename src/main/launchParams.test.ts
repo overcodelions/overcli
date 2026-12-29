@@ -34,6 +34,7 @@ const BASE: LaunchParams = {
   launchNetwork: false,
   launchSandbox: false,
   launchRelayKey: '',
+  launchMcpRevision: 0,
   launchEffort: 'medium',
   cwd: '/repo',
 };
@@ -53,6 +54,7 @@ const CHANGED: { [K in keyof LaunchParams]-?: LaunchParams[K] } = {
   launchNetwork: true,
   launchSandbox: true,
   launchRelayKey: 'a1b2c3',
+  launchMcpRevision: 1,
   launchEffort: 'high',
   cwd: '/other-repo',
 };

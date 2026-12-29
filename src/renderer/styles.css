@@ -633,28 +633,52 @@ html, body {
   to { opacity: 1; transform: translateY(0); }
 }
 
-/* Live flow monogram: breathe the letter's color between its resting tint
- * and a theme peak (near-white in dark, near-black in light) so a running
- * flow reads as alive without flashing or dimming the tile. Only the 50%
- * keyframe is declared, so the 0%/100% endpoints derive from the tile's
- * own Tailwind tint — the letter animates tint → peak → tint regardless of
- * which palette color the flow drew. `color` interpolates cleanly, so no
- * snap. */
-.flow-monogram-live {
-  animation: flow-monogram-live-pulse 1500ms ease-in-out infinite;
+/* The endless loops below fade a layer that is painted once. Animating a
+ * shadow or a text colour instead repaints it on every frame, all day. */
+@keyframes loop-fade {
+  0%, 100% { opacity: 0; }
+  50%      { opacity: 1; }
 }
-@keyframes flow-monogram-live-pulse {
-  0%, 100% {
-    text-shadow:
-      0 0 0 var(--c-monogram-live-peak),
-      0 0 0 var(--c-monogram-live-peak);
-  }
-  50% {
-    color: var(--c-monogram-live-peak);
-    text-shadow:
-      0 0 6px var(--c-monogram-live-peak),
-      0 0 11px var(--c-monogram-live-peak);
-  }
+
+/* A window nobody is looking at holds its loops still: see motionPause.ts.
+ * Add new endless animations here; one-shot ones must keep running. */
+.motion-paused :is(
+  .animate-pulse,
+  .animate-ping,
+  .animate-spin,
+  .intro-tether,
+  .composer-konami-glow
+),
+.motion-paused :is(
+  .flow-monogram-live,
+  .needs-you-breathe,
+  .needs-you-loud,
+  .nav-segment-discover,
+  .sidebar-edge-tab
+)::after {
+  animation-play-state: paused !important;
+}
+
+/* Live flow monogram: a glowing copy of the letter in a theme peak
+ * (near-white in dark, near-black in light) fades in and out over the tinted
+ * one, so a running flow reads as alive without flashing or dimming the
+ * tile. The copy is hidden from screen readers. */
+.flow-monogram-live {
+  position: relative;
+}
+.flow-monogram-live::after {
+  content: attr(data-letter) / '';
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--c-monogram-live-peak);
+  text-shadow:
+    0 0 6px var(--c-monogram-live-peak),
+    0 0 11px var(--c-monogram-live-peak);
+  pointer-events: none;
+  animation: loop-fade 1500ms ease-in-out infinite;
 }
 
 /* Soft downward breath on the empty-state tether chevron — draws the eye
@@ -670,23 +694,29 @@ html, body {
 /* Title-bar "needs you" alert. Two speeds on purpose: violet breathes slowly
  * for work that has waited a while, amber pulses faster for a run stopped
  * mid-flight. A fresh item gets no motion at all — see attentionLevel. */
-.needs-you-breathe {
-  animation: needs-you-breathe 2400ms ease-in-out infinite;
-}
-@keyframes needs-you-breathe {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(167, 139, 250, 0.45); }
-  50%      { box-shadow: 0 0 0 4px rgba(167, 139, 250, 0.12); }
-}
+.needs-you-breathe,
 .needs-you-loud {
-  animation: needs-you-loud 1400ms ease-in-out infinite;
+  position: relative;
 }
-@keyframes needs-you-loud {
-  0%, 100% { box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.55); }
-  50%      { box-shadow: 0 0 0 5px rgba(251, 191, 36, 0); }
+.needs-you-breathe::after,
+.needs-you-loud::after {
+  content: '';
+  position: absolute;
+  inset: -1px; /* over the chip's border */
+  border-radius: inherit;
+  pointer-events: none;
+}
+.needs-you-breathe::after {
+  box-shadow: 0 0 0 3px rgba(167, 139, 250, 0.28);
+  animation: loop-fade 2400ms ease-in-out infinite;
+}
+.needs-you-loud::after {
+  box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.42);
+  animation: loop-fade 1400ms ease-in-out infinite;
 }
 @media (prefers-reduced-motion: reduce) {
-  .needs-you-breathe,
-  .needs-you-loud { animation: none; }
+  .needs-you-breathe::after,
+  .needs-you-loud::after { content: none; }
 }
 
 .placeholder-konami::placeholder {
@@ -850,28 +880,28 @@ body.konami-screen-ripple::after {
  * why it's a slow 2.4s breathe rather than a blink: it should be findable in
  * peripheral vision without competing with a running flow's pulse. */
 .nav-segment-discover {
-  animation: nav-segment-discover-breathe 2.4s ease-in-out infinite;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--c-accent) 45%, transparent),
+    0 0 6px 0 color-mix(in srgb, var(--c-accent) 18%, transparent);
 }
-
-@keyframes nav-segment-discover-breathe {
-  0%, 100% {
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--c-accent) 45%, transparent),
-      0 0 6px 0 color-mix(in srgb, var(--c-accent) 18%, transparent);
-  }
-  50% {
-    box-shadow:
-      0 0 0 1px color-mix(in srgb, var(--c-accent) 85%, transparent),
-      0 0 12px 2px color-mix(in srgb, var(--c-accent) 42%, transparent);
-  }
+.nav-segment-discover::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--c-accent) 72%, transparent),
+    0 0 12px 2px color-mix(in srgb, var(--c-accent) 36%, transparent);
+  animation: loop-fade 2.4s ease-in-out infinite;
 }
 
 /* Users with reduced-motion still get the ring, just not the breathing. */
 @media (prefers-reduced-motion: reduce) {
   .nav-segment-discover {
-    animation: none;
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-accent) 70%, transparent);
   }
+  .nav-segment-discover::after { content: none; }
 }
 
 /* A pane divider drag is a gesture on the parent document, but the file
@@ -1039,13 +1069,17 @@ body.dragging-divider iframe {
   border-left: none;
   background: color-mix(in srgb, var(--c-accent) 30%, var(--c-surface));
   color: color-mix(in srgb, var(--c-accent) 70%, white);
-  box-shadow: 0 0 14px color-mix(in srgb, var(--c-accent) 45%, transparent);
-  animation: sidebar-edge-glow 2.8s ease-in-out infinite;
+  box-shadow: 0 0 10px color-mix(in srgb, var(--c-accent) 35%, transparent);
   transition: width 160ms ease, color 160ms ease, box-shadow 200ms ease, background 160ms ease;
 }
-@keyframes sidebar-edge-glow {
-  0%, 100% { box-shadow: 0 0 10px color-mix(in srgb, var(--c-accent) 35%, transparent); }
-  50% { box-shadow: 0 0 22px color-mix(in srgb, var(--c-accent) 70%, transparent); }
+.sidebar-edge-tab::after {
+  content: '';
+  position: absolute;
+  inset: -1px -1px -1px 0;
+  border-radius: inherit;
+  pointer-events: none;
+  box-shadow: 0 0 22px color-mix(in srgb, var(--c-accent) 60%, transparent);
+  animation: loop-fade 2.8s ease-in-out infinite;
 }
 .sidebar-edge-tab:hover,
 .sidebar-edge-tab:focus-visible {
@@ -1053,11 +1087,12 @@ body.dragging-divider iframe {
   color: white;
   background: color-mix(in srgb, var(--c-accent) 55%, var(--c-surface));
   box-shadow: 0 0 26px color-mix(in srgb, var(--c-accent) 80%, transparent);
-  animation: none;
   outline: none;
 }
+.sidebar-edge-tab:hover::after,
+.sidebar-edge-tab:focus-visible::after { content: none; }
 @media (prefers-reduced-motion: reduce) {
-  .sidebar-edge-tab { animation: none; }
+  .sidebar-edge-tab::after { content: none; }
 }
 
 /* Editor pages (worker contract) lay out against the pane they sit in, not
@@ -1311,4 +1346,20 @@ body.dragging-divider iframe {
   .sync-ring {
     animation: none;
   }
+}
+
+/* The terminal's scrollbar: xterm draws a square slab as wide as its lane.
+   This keeps the lane, which the text stays clear of, and slims the thumb so
+   it sits beside the command blocks rather than over them. xterm sets these
+   inline, hence !important. */
+[data-terminal] .xterm-scrollable-element > .scrollbar.vertical > .slider {
+  left: auto !important;
+  right: 3px;
+  width: 5px !important;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--c-ink) 16%, transparent) !important;
+}
+[data-terminal] .xterm-scrollable-element > .scrollbar.vertical > .slider:hover,
+[data-terminal] .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+  background: color-mix(in srgb, var(--c-ink) 32%, transparent) !important;
 }

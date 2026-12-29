@@ -35,6 +35,9 @@ export interface LaunchParams {
   /// new jail profile (allowedDirs changed) re-registers the run's tools
   /// under a new token, and only a respawn hands it over.
   launchRelayKey: string;
+  /// Counts changes made here to what the CLI's own MCP servers can reach
+  /// (an AWS profile switch, a sign-in or out). They read it as they start.
+  launchMcpRevision: number;
   launchEffort?: EffortLevel;
   cwd: string;
 }
@@ -54,6 +57,7 @@ export const LAUNCH_PARAM_KEYS = [
   'launchNetwork',
   'launchSandbox',
   'launchRelayKey',
+  'launchMcpRevision',
   'launchEffort',
   'cwd',
 ] as const satisfies readonly (keyof LaunchParams)[];

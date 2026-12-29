@@ -16,6 +16,8 @@ import { useEffect, useMemo, useState } from 'react';
 import { OrphanTranscriptEntry, UUID, WorktreeSweepEntry } from '@shared/types';
 import { useStore } from '../../store';
 import { useAllRunners } from '../../runnersStore';
+import { holdPinned } from '../../pinnedWork';
+import { usePinHolds } from '../../usePinHolds';
 import { SheetActionButton } from './settingsChrome';
 import { DEFAULT_CLEANUP_RULES, describeRules, runawayProducers } from '@shared/cleanupRules';
 import {
@@ -56,7 +58,9 @@ export function CleanupSheet() {
 
   // The scan and its selection live outside the sheet so they survive it
   // closing — see cleanupScan.ts.
-  const entries = useCleanupScan((s) => s.entries);
+  const scanned = useCleanupScan((s) => s.entries);
+  const holds = usePinHolds();
+  const entries = useMemo(() => (scanned ? holdPinned(scanned, holds) : null), [scanned, holds]);
   const scannedAt = useCleanupScan((s) => s.scannedAt);
   const selectedList = useCleanupScan((s) => s.selected);
   const selected = useMemo(() => new Set(selectedList), [selectedList]);
@@ -119,7 +123,7 @@ export function CleanupSheet() {
   const totals = useMemo(() => totalsFor(entries ?? []), [entries]);
 
   const selectedEntries = useMemo(
-    () => visible.filter((e) => selected.has(e.worktreePath)),
+    () => visible.filter((e) => selected.has(e.worktreePath) && !e.claim?.pinned),
     [visible, selected],
   );
   // The full entry list goes in too: a run's other worktrees are separate
@@ -140,7 +144,7 @@ export function CleanupSheet() {
   const runaways = useMemo(() => runawayProducers(groups, rules), [groups, rules]);
   const hiddenSelected = useMemo(() => {
     const shown = new Set(visible.map((e) => e.worktreePath));
-    return (entries ?? []).filter((e) => selected.has(e.worktreePath) && !shown.has(e.worktreePath))
+    return (entries ?? []).filter((e) => selected.has(e.worktreePath) && !e.claim?.pinned && !shown.has(e.worktreePath))
       .length;
   }, [entries, visible, selected]);
 
@@ -218,7 +222,7 @@ export function CleanupSheet() {
   const freeSummary = [
     `${n(freePlan.worktreeCount, 'worktree')} go`,
     chatsKept > 0 ? `${n(chatsKept, 'chat')} stay` : '',
-    heldSelected > 0 ? `${heldSelected} holding work or running stay` : '',
+    heldSelected > 0 ? `${heldSelected} holding work stay` : '',
     'branches with commits stay',
   ].filter(Boolean).join(' · ');
   const freeLabel =
@@ -324,7 +328,7 @@ export function CleanupSheet() {
             tone="live"
             label="Still live"
             count={totals.live}
-            sub="Running or waiting on you"
+            sub="Running, waiting or pinned"
             active={bucket === 'live'}
             onClick={() => setBucket(bucket === 'live' ? 'all' : 'live')}
           />
@@ -840,7 +844,7 @@ function EntryRow({
     >
       <input
         type="checkbox"
-        checked={checked}
+        checked={checked && !entry.claim?.pinned}
         onChange={onToggle}
         disabled={disabled || !actionable}
         className="h-3.5 w-3.5 accent-accent"
@@ -848,7 +852,7 @@ function EntryRow({
           actionable
             ? undefined
             : entry.bucket === 'live'
-              ? (entry.claim?.waiting ? 'Waiting on you' : 'Working right now')
+              ? (entry.claim?.pinned ? 'Pinned — unpin it to remove it' : entry.claim?.waiting ? 'Waiting on you' : 'Working right now')
               : 'Outside ~/.overcli/worktrees — not ours to remove'
         }
       />
@@ -880,7 +884,7 @@ function EntryRow({
 
 function StateBadge({ entry }: { entry: WorktreeSweepEntry }) {
   if (entry.bucket === 'live') {
-    return <span className="text-[10px] text-accent shrink-0">{entry.claim?.waiting ? 'waiting on you' : 'working now'}</span>;
+    return <span className="text-[10px] text-accent shrink-0">{entry.claim?.pinned ? 'pinned' : entry.claim?.waiting ? 'waiting on you' : 'working now'}</span>;
   }
   if (entry.bucket === 'foreign') {
     return <span className="text-[10px] text-ink-faint shrink-0">not ours</span>;

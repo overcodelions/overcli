@@ -15,6 +15,7 @@
 import { useMemo, useState } from 'react';
 import { useStore } from '../../store';
 import { useAllRunners } from '../../runnersStore';
+import { usePinHolds } from '../../usePinHolds';
 import {
   Conversation,
   UUID,
@@ -62,6 +63,7 @@ export function ConversationsPane() {
   const removeAgent = useStore((s) => s.removeAgent);
   const removeConversation = useStore((s) => s.removeConversation);
   const runners = useAllRunners();
+  const holds = usePinHolds();
 
   const [staleDays, setStaleDays] = useState<number>(DEFAULT_STALE_DAYS);
   const [mode, setMode] = useState<Mode>('archive');
@@ -76,7 +78,7 @@ export function ConversationsPane() {
   const [result, setResult] = useState<string | null>(null);
 
   /// Everything quiet enough to offer. Skips the conversation you're looking
-  /// at and anything still streaming — the same rule ArchiveAllSheet uses, so
+  /// at, anything pinned and anything still streaming — the same rule ArchiveAllSheet uses, so
   /// the two can't disagree about what "inactive" means.
   const candidates = useMemo<Candidate[]>(() => {
     const now = Date.now();
@@ -84,6 +86,7 @@ export function ConversationsPane() {
     const consider = (conv: Conversation, projectName: string, projectPath: string) => {
       if (conv.id === selectedConversationId) return;
       if (runners[conv.id]?.isRunning) return;
+      if (holds.convIds.has(conv.id)) return;
       if (
         !isStaleConversation({
           lastActiveAt: conv.lastActiveAt,
@@ -109,7 +112,7 @@ export function ConversationsPane() {
       for (const c of w.conversations ?? []) consider(c, w.name, w.rootPath ?? '');
     }
     return out.sort((a, b) => a.activeAt - b.activeAt);
-  }, [projects, workspaces, selectedConversationId, runners, staleDays]);
+  }, [projects, workspaces, selectedConversationId, runners, holds, staleDays]);
 
   // Archiving is reversible and touches nothing on disk, so it needs no
   // pre-flight. Deleting destroys worktrees, so the git check runs when the
@@ -274,8 +277,8 @@ export function ConversationsPane() {
         </div>
         <div className="text-[11px] text-ink-faint">
           Archived conversations count at half that — archiving is already you
-          saying you're done with one. The open conversation and anything still
-          running are never listed.
+          saying you're done with one. The open conversation, pinned ones and
+          anything still running are never listed.
         </div>
       </Group>
 

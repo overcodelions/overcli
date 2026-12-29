@@ -4,6 +4,19 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+### Added
+- **Commands in the built-in terminal are grouped with their output.** They are striped like a table. Each command stands out in bold after a `>_`, without the prompt, and the folder it ran in is on the right. Long paths are shortened on screen but copied in full. Point at one to copy the command, its output or both. Click the `>_` to select it, or step through them with ⌘↑ and ⌘↓ (Ctrl+Shift+↑/↓ on Linux). The `>_` is green while a command runs, indigo when it finished and red when it failed, with the exit code on the right. Works in bash and zsh, in terminals opened after updating.
+- **Long output is easier to read in the built-in terminal.** The command stays pinned at the top while you scroll through what it printed; click it to go back to the start. Output of 20 lines or more shows its line count. ⌘F (Ctrl+Shift+F on Linux), or the magnifier on a block, searches that command's output alone.
+- **The built-in terminal helps with commands.** All three put a command at the prompt for you to check; none of them runs it. They work in bash and zsh, in terminals opened after updating.
+  - **Finish what you're typing.** Gray text offers the rest of a command you've run before, and → accepts it. It favours what you usually run next and what you ran in that folder, and skips commands that have only failed. It uses your shell history, with no AI, and nothing leaves your computer.
+  - **Describe it.** Type `# what's using port 3000` and press Enter to get the command.
+  - **Fix.** A failed command has a **Fix** button beside its exit code. It sends that command and its output, with anything that looks like a secret removed. Fix and descriptions use the fast model of the CLI you're signed in to.
+- **Choose which AWS profile the AI uses.** The AWS card's Manage panel has a picker for each AWS server. Picking a profile signs you in if needed and switches Claude, Codex and Gemini together, and one that doesn't look read-only asks first. When the profile in use is signed out, a **Sign in** button sits beside it. Open chats use the change from their next message and keep their conversation; one that is mid-answer finishes first. Signing in or out reaches them the same way.
+
+### Changed
+- **Pinned chats and flow runs are left alone by bulk archive and cleanup.** Archive old conversations, Clean up, auto-tidy, Settings → Conversations and **Archive all** on stalled runs skip anything pinned to Working on, along with its worktrees. Unpin it to include it.
+- **Overcli draws less while it waits.** Pulsing dots and glows hold still when its window is hidden or another app is in front, and the glows are cheaper to draw when it isn't. The floating status pill glows a few times when something new needs you, then holds a still ring; while something is working its dots breathe instead of a light circling the border.
+
 ## [0.33.0] - 2026-12-28
 
 ### Added

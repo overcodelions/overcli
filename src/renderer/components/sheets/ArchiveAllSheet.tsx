@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { useStore } from '../../store';
 import { useFlowsStore } from '../../flowsStore';
 import { useAllRunners } from '../../runnersStore';
+import { usePinHolds } from '../../usePinHolds';
 import { Conversation, UUID } from '@shared/types';
 import type { FlowRun } from '@shared/flows/schema';
 import { flowRunIsOwnedBy } from '@shared/flows/schema';
@@ -21,6 +22,7 @@ export function ArchiveAllSheet(props: Props) {
     props.workspaceId ? s.workspaces.find((w) => w.id === props.workspaceId) : undefined,
   );
   const runners = useAllRunners();
+  const holds = usePinHolds();
   const selectedId = useStore((s) => s.selectedConversationId);
   const archiveInactiveInProject = useStore((s) => s.archiveInactiveInProject);
   const archiveInactiveInWorkspace = useStore((s) => s.archiveInactiveInWorkspace);
@@ -48,15 +50,19 @@ export function ArchiveAllSheet(props: Props) {
         skipped.push({ conv: c, reason: 'running' });
         continue;
       }
+      if (holds.convIds.has(c.id)) {
+        skipped.push({ conv: c, reason: 'pinned' });
+        continue;
+      }
       targets.push(c);
     }
     return { targets, skipped };
-  }, [conversations, selectedId, runners]);
+  }, [conversations, selectedId, runners, holds]);
 
   /// Flow runs in this project/workspace that are safe to delete.
   /// "Safe" mirrors the conversation rule: skip anything still doing
   /// work (running, paused, watching, or with a participant conv
-  /// currently streaming from a hijack chat).
+  /// currently streaming from a hijack chat), and anything pinned.
   const { flowTargets, flowSkipped } = useMemo(() => {
     const flowTargets: FlowRun[] = [];
     const flowSkipped: Array<{ run: FlowRun; reason: string }> = [];
@@ -82,10 +88,14 @@ export function ArchiveAllSheet(props: Props) {
         flowSkipped.push({ run, reason: 'responding' });
         continue;
       }
+      if (holds.runIds.has(run.id)) {
+        flowSkipped.push({ run, reason: 'pinned' });
+        continue;
+      }
       flowTargets.push(run);
     }
     return { flowTargets, flowSkipped };
-  }, [flowRuns, ownerPath, runners]);
+  }, [flowRuns, ownerPath, runners, holds]);
 
   if (!owner) return null;
 
