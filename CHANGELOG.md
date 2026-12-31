@@ -4,6 +4,8 @@ All notable changes to Overcli are documented here. The format is based on [Keep
 
 ## [Unreleased]
 
+## [0.33.1] - 2026-12-31
+
 ### Added
 - **Commands in the built-in terminal are grouped with their output.** They are striped like a table. Each command stands out in bold after a `>_`, without the prompt, and the folder it ran in is on the right. Long paths are shortened on screen but copied in full. Point at one to copy the command, its output or both. Click the `>_` to select it, or step through them with ⌘↑ and ⌘↓ (Ctrl+Shift+↑/↓ on Linux). The `>_` is green while a command runs, indigo when it finished and red when it failed, with the exit code on the right. Works in bash and zsh, in terminals opened after updating.
 - **Long output is easier to read in the built-in terminal.** The command stays pinned at the top while you scroll through what it printed; click it to go back to the start. Output of 20 lines or more shows its line count. ⌘F (Ctrl+Shift+F on Linux), or the magnifier on a block, searches that command's output alone.
@@ -1976,7 +1978,8 @@ Initial public release.
 - Colosseum: same prompt against every backend in parallel git worktrees.
 - Cross-platform packaging via electron-builder (macOS dmg/zip, Windows NSIS, Linux AppImage/deb).
 
-[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/overcodelions/overcli/compare/v0.33.1...HEAD
+[0.33.1]: https://github.com/overcodelions/overcli/compare/v0.33.0...v0.33.1
 [0.33.0]: https://github.com/overcodelions/overcli/compare/v0.32.1...v0.33.0
 [0.32.1]: https://github.com/overcodelions/overcli/compare/v0.32.0...v0.32.1
 [0.32.0]: https://github.com/overcodelions/overcli/compare/v0.31.0...v0.32.0
