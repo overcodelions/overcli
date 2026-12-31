@@ -8,6 +8,7 @@
 // list reads as a map of the app rather than a wall of titles.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { caretToEnd } from '../../renameField';
 import type { UUID } from '@shared/types';
 import { useStore } from '../../store';
 import { useFlowsStore } from '../../flowsStore';
@@ -219,9 +220,7 @@ export function QuickSwitcherSheet({ initialScope }: { initialScope?: PaletteSco
       setRenameValue(item.title);
     } else if (item.target.type === 'run') {
       setRenamingKey(item.key);
-      // Seed empty: the displayed title may be the prompt's first line, and
-      // pre-filling it means clearing it before typing.
-      setRenameValue('');
+      setRenameValue(item.title);
     }
   };
 
@@ -230,6 +229,7 @@ export function QuickSwitcherSheet({ initialScope }: { initialScope?: PaletteSco
     setRenamingKey(null);
     setRenameValue('');
     searchRef.current?.focus();
+    if (next === item.title) return;
     if (item.target.type === 'conversation') {
       if (next) await renameConversation(item.target.convId, next);
     } else if (item.target.type === 'run') {
@@ -448,6 +448,7 @@ function PaletteRow({
             autoFocus
             value={renameValue}
             onChange={(e) => onRenameChange(e.target.value)}
+            onFocus={caretToEnd}
             onClick={(e) => e.stopPropagation()}
             onKeyDown={(e) => {
               e.stopPropagation();

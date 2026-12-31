@@ -1,6 +1,7 @@
 import { useStore } from '../store';
 import { useRunner } from '../runnersStore';
 import { useConversation } from '../hooks';
+import { AwsChip } from './AwsChip';
 import { CompactButton } from './CompactButton';
 import { ContextMeter } from './ContextMeter';
 import { ModelSwitcher } from './ModelSwitcher';
@@ -55,6 +56,7 @@ export function StatsFooter({ conversationId }: { conversationId: UUID }) {
         onPick={(m) => void setBackendModel(conversationId, backend, m)}
       />
       {conv.sessionId && <span className="truncate">· {conv.sessionId.slice(0, 8)}</span>}
+      <AwsChip />
     </div>
   );
 }

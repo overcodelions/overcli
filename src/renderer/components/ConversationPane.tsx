@@ -255,7 +255,7 @@ export function ConversationColumn({ conversationId: convId }: { conversationId:
           />
         )}
         <ChatView conversationId={convId} />
-        <div className="px-4 pb-3 pt-1 flex flex-col gap-1.5">
+        <div className="px-4 pb-1.5 pt-1 flex flex-col gap-1.5">
           <RunningIndicator conversationId={convId} />
           <ChangesBar
             files={ownChanges}

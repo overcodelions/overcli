@@ -17,11 +17,12 @@
 // because an app launched from Finder inherits a minimal PATH.
 
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import type { AwsSsoLoginResult } from '../shared/types';
 import { isSafeAwsName } from './awsProfiles';
+import { readProbe } from './awsStatus';
 
 export type AwsSsoKind = 'profile' | 'sso-session';
 
@@ -193,15 +194,42 @@ export function awsSsoLogoutCommand(binary: string): string {
   return `${bin} sso logout`;
 }
 
+/// Deletes the files `aws sso logout` deletes: saved SSO tokens, and temporary
+/// credentials got with them. Everything else in those folders stays, such as
+/// client registrations and credentials from assumed roles.
+export function clearSsoCache(home: string): void {
+  const sweep = (dir: string, ours: (saved: Record<string, unknown>) => boolean) => {
+    if (!existsSync(dir)) return;
+    for (const name of readdirSync(dir)) {
+      const file = path.join(dir, name);
+      let saved: unknown;
+      try {
+        saved = JSON.parse(readFileSync(file, 'utf-8'));
+      } catch {
+        continue;
+      }
+      if (saved && typeof saved === 'object' && ours(saved as Record<string, unknown>)) {
+        rmSync(file, { force: true });
+      }
+    }
+  };
+  sweep(path.join(home, '.aws', 'sso', 'cache'), (s) => 'accessToken' in s);
+  sweep(path.join(home, '.aws', 'cli', 'cache'), (s) => s.ProviderType === 'sso');
+}
+
 /// Runs `aws sso logout`. Takes no target on purpose: the CLI clears the
 /// cached tokens of every profile whatever `--profile` says, so accepting one
 /// would promise a narrower sign-out than the user gets.
+///
+/// The CLI gives up partway when a sign-in has already expired, leaving the
+/// rest signed in, so then we clear what it left.
 export function runAwsSsoLogout(opts: {
   binary: string;
   env: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  home?: string;
 }): Promise<AwsSsoLoginResult> {
-  const { binary, env, timeoutMs = 30_000 } = opts;
+  const { binary, env, timeoutMs = 30_000, home = os.homedir() } = opts;
   return new Promise((resolve) => {
     let output = '';
     const child = spawn(binary, ['sso', 'logout'], { env, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -231,14 +259,21 @@ export function runAwsSsoLogout(opts: {
 
     child.on('error', (err) => finish({ ok: false, error: err.message, output }));
     child.on('close', (code) => {
-      if (code === 0) finish({ ok: true, output });
-      else {
-        finish({
-          ok: false,
-          error: firstUsefulLine(output) ?? `aws sso logout exited with code ${code}.`,
-          output,
-        });
+      if (code === 0) {
+        finish({ ok: true, output });
+        return;
       }
+      let error = firstUsefulLine(output) ?? `aws sso logout exited with code ${code}.`;
+      if (readProbe(code, output) === 'out') {
+        try {
+          clearSsoCache(home);
+          finish({ ok: true, output });
+          return;
+        } catch (err) {
+          error = err instanceof Error ? err.message : String(err);
+        }
+      }
+      finish({ ok: false, error, output });
     });
   });
 }

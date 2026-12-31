@@ -141,7 +141,7 @@ export function SheetHost() {
         {sheet.type === 'settings' && <SettingsSheet initialSection={sheet.section} />}
         {sheet.type === 'debug' && <DebugSheet />}
         {sheet.type === 'about' && <AboutSheet />}
-        {sheet.type === 'capabilities' && <CapabilitiesSheet />}
+        {sheet.type === 'capabilities' && <CapabilitiesSheet manage={sheet.manage} />}
         {sheet.type === 'newAgent' && <NewAgentSheet projectId={sheet.projectId} />}
         {sheet.type === 'newWorkspace' && <NewWorkspaceSheet />}
         {sheet.type === 'folderOfRepos' && (

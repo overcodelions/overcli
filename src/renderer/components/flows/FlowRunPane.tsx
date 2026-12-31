@@ -20,6 +20,7 @@
 //   pipeline above.
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { caretToEnd } from '../../renameField';
 
 import { useFlowsStore } from '../../flowsStore';
 import { useStore } from '../../store';
@@ -38,6 +39,7 @@ import { openPathWithHighlight, useOpenFile } from '../../openFile';
 import { ChangesBar, type FileChangeSummary } from '../ChangesBar';
 import { useChromeCommandGuard } from '../ChromeCommandGuard';
 import { useDesignCommandGuard } from '../DesignCommandGuard';
+import { AwsChip } from '../AwsChip';
 import { CompactButton } from '../CompactButton';
 import { ContextMeter } from '../ContextMeter';
 import { FileTree } from '../FileTree';
@@ -2193,11 +2195,11 @@ function HijackComposer({
   });
 
   // Padding + chrome mirror ConversationPane's composer wrapper
-  // (`px-4 pb-3 pt-1 flex flex-col gap-1.5`, no top border) so the
+  // (`px-4 pb-1.5 pt-1 flex flex-col gap-1.5`, no top border) so the
   // ChangesBar + Composer + StatsFooter stack reads the same as the
   // regular chat instead of feeling smushed against the bottom edge.
   return (
-    <div className="px-4 pb-3 pt-1 flex flex-col gap-1.5">
+    <div className="px-4 pb-1.5 pt-1 flex flex-col gap-1.5">
       {/* Pinned "it's working…" strip — same component ConversationPane
           mounts above its composer. The flow pane renders ChatView
           directly (not via ConversationPane), so without this the live
@@ -2478,6 +2480,7 @@ function FlowStatsFooter({
       )}
       {model && <span>· {model}</span>}
       {sessionId && <span className="truncate">· {sessionId.slice(0, 8)}</span>}
+      <AwsChip />
     </div>
   );
 }
@@ -3020,13 +3023,15 @@ function RunTitle({ run }: { run: FlowRun }) {
     const commit = () => {
       const next = renameValue;
       setRenameValue(null);
-      void renameRun(run.id, next);
+      // Untouched: leave an automatic title automatic.
+      if (next.trim() !== flowRunTitle(run)) void renameRun(run.id, next);
     };
     return (
       <input
         autoFocus
         value={renameValue}
         onChange={(e) => setRenameValue(e.target.value)}
+        onFocus={caretToEnd}
         onBlur={commit}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
@@ -3039,7 +3044,7 @@ function RunTitle({ run }: { run: FlowRun }) {
         }}
         placeholder={flowRunTitle(run)}
         aria-label="Run name"
-        className="min-w-0 flex-1 rounded border border-accent bg-transparent px-1.5 py-0.5 text-xl font-semibold text-ink outline-none"
+        className="min-w-[20rem] flex-1 rounded border border-accent bg-transparent px-1.5 py-0.5 text-xl font-semibold text-ink outline-none"
       />
     );
   }
@@ -3047,7 +3052,7 @@ function RunTitle({ run }: { run: FlowRun }) {
   return (
     <>
       <div
-        onDoubleClick={() => setRenameValue(run.title ?? '')}
+        onDoubleClick={() => setRenameValue(flowRunTitle(run))}
         title={`${run.userPrompt.trim() || flowRunTitle(run)}\n\nDouble-click to rename this run`}
         className="text-xl font-semibold truncate min-w-0"
       >

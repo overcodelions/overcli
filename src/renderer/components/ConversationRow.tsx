@@ -9,6 +9,7 @@
 // identical in both layouts instead of drifting apart.
 
 import { useState, type ReactNode } from 'react';
+import { caretToEnd } from '../renameField';
 
 import type { Conversation } from '@shared/types';
 import { useStore } from '../store';
@@ -85,7 +86,7 @@ export function ConversationRow({
           autoFocus
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
-          onFocus={(e) => e.currentTarget.select()}
+          onFocus={caretToEnd}
           onBlur={commitRename}
           onKeyDown={(e) => {
             e.stopPropagation();
