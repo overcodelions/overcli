@@ -7,6 +7,7 @@
 // this run.
 
 import { useState } from 'react';
+import { caretToEnd } from '../../renameField';
 
 import { useFlowsStore } from '../../flowsStore';
 import { useStore } from '../../store';
@@ -227,7 +228,7 @@ export function ActiveFlowRow({
     const commit = () => {
       const next = renameValue;
       setRenameValue(null);
-      void renameRun(run.id, next);
+      if (next.trim() !== runTitle(run)) void renameRun(run.id, next);
     };
     return (
       <div className="mt-0.5 flex w-full items-center gap-1 rounded px-2 py-1">
@@ -236,6 +237,7 @@ export function ActiveFlowRow({
           autoFocus
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
+          onFocus={caretToEnd}
           onBlur={commit}
           onKeyDown={(e) => {
             e.stopPropagation();
@@ -264,7 +266,7 @@ export function ActiveFlowRow({
     >
       <button
         onClick={onClick}
-        onDoubleClick={() => setRenameValue(run.title ?? '')}
+        onDoubleClick={() => setRenameValue(runTitle(run))}
         className="flex min-w-0 flex-1 items-center gap-1 py-1 pl-2 text-left"
         title={`${runTitle(run)} · ${ownerName} · ${run.state.kind}${isLive ? ' (responding)' : ''}${unreviewed ? ' — finished with unreviewed changes' : ''} — double-click to rename`}
       >
@@ -347,7 +349,7 @@ export function FlowRunRow({
   function commitRename() {
     const next = renameValue ?? '';
     setRenameValue(null);
-    void renameRun(run.id, next);
+    if (next.trim() !== runTitle(run)) void renameRun(run.id, next);
   }
   // A worker's run lives on the Workers tab, next to the worker that launched
   // it — the Flows library deliberately doesn't list it, so sending a click
@@ -388,6 +390,7 @@ export function FlowRunRow({
           autoFocus
           value={renameValue}
           onChange={(e) => setRenameValue(e.target.value)}
+          onFocus={caretToEnd}
           onBlur={commitRename}
           onKeyDown={(e) => {
             e.stopPropagation();
@@ -431,7 +434,7 @@ export function FlowRunRow({
         <>
           <button
             onClick={openRun}
-            onDoubleClick={() => setRenameValue(run.title ?? '')}
+            onDoubleClick={() => setRenameValue(runTitle(run))}
             className="flex items-center gap-2 flex-1 min-w-0 text-left px-2 py-1"
           >
             <FlowMonogram name={run.flowSnapshot.name} size="sm" live={isLive} />
@@ -448,11 +451,9 @@ export function FlowRunRow({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              // Seed with the current custom title only — otherwise the
-              // input opens pre-filled with the whole first line of the
-              // prompt, which the user then has to clear before typing.
-              // The prompt-derived title shows as the placeholder instead.
-              setRenameValue(run.title ?? '');
+              // Seed with the title on screen, custom or derived, so it can
+              // be edited. Committing it untouched is a no-op.
+              setRenameValue(runTitle(run));
             }}
             className={
               'w-4 h-4 items-center justify-center text-[10px] text-ink-faint hover:text-ink rounded transition-opacity ' +

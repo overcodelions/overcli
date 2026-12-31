@@ -12,10 +12,14 @@ All notable changes to Overcli are documented here. The format is based on [Keep
   - **Describe it.** Type `# what's using port 3000` and press Enter to get the command.
   - **Fix.** A failed command has a **Fix** button beside its exit code. It sends that command and its output, with anything that looks like a secret removed. Fix and descriptions use the fast model of the CLI you're signed in to.
 - **Choose which AWS profile the AI uses.** The AWS card's Manage panel has a picker for each AWS server. Picking a profile signs you in if needed and switches Claude, Codex and Gemini together, and one that doesn't look read-only asks first. When the profile in use is signed out, a **Sign in** button sits beside it. Open chats use the change from their next message and keep their conversation; one that is mid-answer finishes first. Signing in or out reaches them the same way.
+- **AWS sign-in in the chat footer.** With an AWS server on an SSO profile, the bottom right of a chat or flow run shows whether it is signed in. When it isn't, one click signs you in, and servers that share a sign-in need only one. Click it when signed in for each server's profile and **Manage…**.
 
 ### Changed
 - **Pinned chats and flow runs are left alone by bulk archive and cleanup.** Archive old conversations, Clean up, auto-tidy, Settings → Conversations and **Archive all** on stalled runs skip anything pinned to Working on, along with its worktrees. Unpin it to include it.
 - **Overcli draws less while it waits.** Pulsing dots and glows hold still when its window is hidden or another app is in front, and the glows are cheaper to draw when it isn't. The floating status pill glows a few times when something new needs you, then holds a still ring; while something is working its dots breathe instead of a light circling the border.
+
+### Fixed
+- **Sign out of all works when an AWS sign-in has already expired.** It stopped with "Token has expired and refresh failed" and could leave other profiles signed in.
 
 ## [0.33.0] - 2026-12-28
 

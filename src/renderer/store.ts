@@ -149,7 +149,8 @@ export type ActiveSheet =
   | { type: 'settings'; section?: string }
   | { type: 'debug' }
   | { type: 'about' }
-  | { type: 'capabilities' }
+  /// `manage` opens straight to that MCP server's Manage panel.
+  | { type: 'capabilities'; manage?: string }
   | { type: 'newAgent'; projectId: UUID }
   | { type: 'newWorkspace' }
   /// A picked folder turned out to hold several repos rather than be one.

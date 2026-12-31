@@ -3,6 +3,9 @@
 // settle the promise exactly once, or the IPC handler hangs forever.
 
 import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const spawnMock = vi.fn();
@@ -56,6 +59,47 @@ describe('runAwsSsoLogout', () => {
     child.stdout.emit('data', Buffer.from('Successfully signed out\n'));
     child.emit('close', 0);
     expect(await p).toEqual({ ok: true, output: 'Successfully signed out\n' });
+  });
+
+  describe('when the CLI stops partway', () => {
+    let home = '';
+    const files = {
+      '.aws/sso/cache/expired.json': '{"accessToken":"a","expiresAt":"2020-01-01T00:00:00Z"}',
+      '.aws/sso/cache/live.json': '{"accessToken":"b","expiresAt":"2099-01-01T00:00:00Z"}',
+      '.aws/sso/cache/registration.json': '{"clientId":"c"}',
+      '.aws/sso/cache/broken.json': 'not json',
+      '.aws/cli/cache/sso.json': '{"ProviderType":"sso"}',
+      '.aws/cli/cache/role.json': '{"ProviderType":"assume-role"}',
+    };
+    const left = () => Object.keys(files).filter((f) => fs.existsSync(path.join(home, f)));
+    const failWith = async (stderr: string) => {
+      home = fs.mkdtempSync(path.join(os.tmpdir(), 'overcli-sso-'));
+      for (const [name, text] of Object.entries(files)) {
+        fs.mkdirSync(path.dirname(path.join(home, name)), { recursive: true });
+        fs.writeFileSync(path.join(home, name), text);
+      }
+      const child = fakeChild();
+      const p = runAwsSsoLogout({ binary: '/opt/homebrew/bin/aws', env: {}, home });
+      child.stderr.emit('data', Buffer.from(stderr));
+      child.emit('close', 255);
+      return p;
+    };
+    afterEach(() => fs.rmSync(home, { recursive: true, force: true }));
+
+    it('finishes the sign-out over an expired sign-in, and touches nothing else', async () => {
+      const res = await failWith('Error when retrieving token from sso: Token has expired and refresh failed\n');
+      expect(res.ok).toBe(true);
+      expect(left()).toEqual([
+        '.aws/sso/cache/registration.json',
+        '.aws/sso/cache/broken.json',
+        '.aws/cli/cache/role.json',
+      ]);
+    });
+
+    it('deletes nothing for any other failure', async () => {
+      expect((await failWith('Could not connect to the endpoint URL\n')).ok).toBe(false);
+      expect(left()).toEqual(Object.keys(files));
+    });
   });
 
   it('surfaces the CLI\'s own error line, or the exit code without one', async () => {

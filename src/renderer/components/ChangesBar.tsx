@@ -207,13 +207,13 @@ export function ChangesBar({
   );
 }
 
-/// Branch chip shared by the bar's populated and empty states. Mono, muted,
+/// Branch chip shared by the bar's populated and empty states. Mono, full ink,
 /// and truncating — long branch names must not push the +/- counts around.
 function BranchChip({ label, title }: { label: string; title: string }) {
   return (
     <span
       title={title}
-      className="shrink min-w-0 truncate rounded bg-card-strong px-1.5 py-0.5 font-mono text-[10px] text-ink-faint"
+      className="shrink min-w-0 truncate rounded bg-card-strong px-1.5 py-0.5 font-mono text-[11px] text-ink"
     >
       ⎇ {label}
     </span>

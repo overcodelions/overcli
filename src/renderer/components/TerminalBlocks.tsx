@@ -103,17 +103,22 @@ export function TerminalBlocks({
   // selecting text by hand works as it always has.
   const placedRef = useRef(placed);
   placedRef.current = placed;
+  const topRef = useRef({ pinned, atTop });
+  topRef.current = { pinned, atTop };
   useEffect(() => {
     const parent = layer.current?.parentElement;
     if (!parent) return;
     const move = (e: PointerEvent) => {
+      // The buttons never leave from under the pointer, pressed or not: a click
+      // that moves a pixel is still a click.
+      if (e.target instanceof Element && e.target.closest('[data-terminal-block-actions]')) return;
       // Mid-drag, buttons appearing under the pointer would only be in the way.
       if (e.buttons !== 0) {
         setHovered(null);
         return;
       }
       const y = e.clientY - parent.getBoundingClientRect().top;
-      setHovered(placedRef.current.find((b) => y >= b.top && y < b.top + b.height)?.id ?? null);
+      setHovered(blockAt(y, placedRef.current, topRef.current));
     };
     const leave = () => setHovered(null);
     parent.addEventListener('pointermove', move);
@@ -443,6 +448,17 @@ function isBlank(term: Terminal, row: number): boolean {
 function allBlank(term: Terminal, from: number, to: number): boolean {
   for (let row = from; row < to; row++) if (!isBlank(term, row)) return false;
   return true;
+}
+
+/// The block at `y`, in px from the top of the layer. The first one reaches the
+/// edge above it when its stripe or its pinned command does.
+export function blockAt(
+  y: number,
+  placed: Array<{ id: number; top: number; height: number }>,
+  { pinned, atTop }: Pick<Layout, 'pinned' | 'atTop'>,
+): number | null {
+  if (pinned && y < pinned.top + pinned.height) return pinned.id;
+  return placed.find((b) => (y >= b.top || b.id === atTop) && y < b.top + b.height)?.id ?? null;
 }
 
 interface Layout {

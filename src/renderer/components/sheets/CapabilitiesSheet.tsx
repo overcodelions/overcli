@@ -8,7 +8,7 @@
 // never show up in the on-disk scan — Claude in Chrome is the first of
 // these with a user-facing toggle.
 
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../store';
 import { AwsConnectedAs } from './AwsConnectedAs';
 import { liveMcpServers } from './liveMcp';
@@ -94,12 +94,12 @@ function metaFor(skill: MarketplaceSkill): SkillMeta {
 
 // ---------- Sheet ----------
 
-export function CapabilitiesSheet() {
+export function CapabilitiesSheet({ manage }: { manage?: string }) {
   const capabilities = useStore((s) => s.capabilities);
   const refresh = useStore((s) => s.refreshCapabilities);
   const lastInit = useStore((s) => s.lastInit);
 
-  const [tab, setTab] = useState<CapabilityKind>('skill');
+  const [tab, setTab] = useState<CapabilityKind>(manage ? 'mcp' : 'skill');
   const [query, setQuery] = useState('');
 
   const entries = useMemo(() => {
@@ -141,7 +141,7 @@ export function CapabilitiesSheet() {
         {tab === 'skill' ? (
           <SkillsTab installed={filtered} query={query} loading={!capabilities} />
         ) : (
-          <GenericTab tab={tab} entries={filtered} loading={!capabilities} />
+          <GenericTab tab={tab} entries={filtered} loading={!capabilities} manage={manage} />
         )}
 
         {capabilities?.warnings && capabilities.warnings.length > 0 && (
@@ -660,10 +660,12 @@ function GenericTab({
   tab,
   entries,
   loading,
+  manage,
 }: {
   tab: CapabilityKind;
   entries: CapabilityEntry[];
   loading: boolean;
+  manage?: string;
 }) {
   const [showAdd, setShowAdd] = useState(false);
   return (
@@ -681,7 +683,7 @@ function GenericTab({
       {tab === 'mcp' && showAdd && <AddMcpForm onDone={() => setShowAdd(false)} />}
       <InstallGuide tab={tab} hasInstalled={entries.length > 0} />
 
-      {tab === 'mcp' && <McpCatalog />}
+      {tab === 'mcp' && <McpCatalog manage={manage} />}
 
       {entries.length === 0 ? (
         <div className="mt-6 rounded-lg border border-card bg-card/30 px-5 py-6 text-center">
@@ -826,7 +828,7 @@ function mcpCatMeta(category: string): { color: string; icon: IconKey } {
   return MCP_CAT_META[category] ?? { color: '#94a3b8', icon: 'server' };
 }
 
-function McpCatalog() {
+function McpCatalog({ manage }: { manage?: string }) {
   const catalog = useStore((s) => s.mcpCatalog);
 
   const byCategory = useMemo(() => {
@@ -851,7 +853,7 @@ function McpCatalog() {
           {/* An open card is tall; don't stretch the one beside it to match. */}
           <div className="mt-3 grid grid-cols-1 lg:grid-cols-2 gap-2.5 has-[[data-open]]:items-start">
             {byCategory.get(cat)!.map((item) => (
-              <McpCatalogCard key={item.id} item={item} />
+              <McpCatalogCard key={item.id} item={item} startOpen={item.id === manage} />
             ))}
           </div>
         </section>
@@ -860,7 +862,7 @@ function McpCatalog() {
   );
 }
 
-function McpCatalogCard({ item }: { item: McpCatalogItem }) {
+function McpCatalogCard({ item, startOpen = false }: { item: McpCatalogItem; startOpen?: boolean }) {
   const install = useStore((s) => s.installMcpCatalogEntry);
   const uninstall = useStore((s) => s.uninstallMcpCatalogEntry);
   const copy = useStore((s) => s.copyMcpToCli);
@@ -886,7 +888,11 @@ function McpCatalogCard({ item }: { item: McpCatalogItem }) {
     setLoginMsg(res.ok ? 'Logged in to Codex ✓ — start a new Codex session.' : res.error);
   };
 
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
+  const card = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (startOpen) card.current?.scrollIntoView?.({ block: 'start' });
+  }, [startOpen]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<Record<McpCli, boolean>>(() => initialPicks(item));
@@ -975,6 +981,7 @@ function McpCatalogCard({ item }: { item: McpCatalogItem }) {
 
   return (
     <div
+      ref={card}
       data-open={open || undefined}
       className={
         'flex flex-col rounded-lg border p-3 transition-colors ' +

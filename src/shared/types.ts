@@ -1090,6 +1090,18 @@ export interface AwsAuthOverview {
   servers: AwsMcpServer[];
 }
 
+/// `unknown` when the check itself failed, such as offline.
+export type AwsServerState = 'in' | 'out' | 'unknown';
+
+/// One AWS MCP server on an SSO profile, and whether it can reach AWS.
+export interface AwsServerStatus {
+  server: string;
+  profile: string;
+  /// Servers with the same one share a sign-in.
+  session: string;
+  state: AwsServerState;
+}
+
 /// `command` is the exact shell line we tried to run, kept separate from the
 /// prose so the UI can offer it as a copyable block — same convention as
 /// `TerminalLaunchResult` in main/terminal.ts.
@@ -1992,6 +2004,9 @@ export interface IPCInvokeMap {
   /// entry's Manage panel. Reads config files only — never spawns `aws`
   /// beyond a best-effort `--version`, and never returns a credential.
   'aws:listSsoTargets': () => AwsAuthOverview;
+  /// Whether each AWS MCP server is signed in. Runs the CLI when a saved
+  /// token has expired, since it may be able to renew it.
+  'aws:status': () => AwsServerStatus[];
   /// Run `aws sso login` for one profile or SSO session. `mode: 'app'`
   /// (the default) spawns it here and opens the verification URL in the
   /// browser; `mode: 'terminal'` hands the same command to Terminal.app

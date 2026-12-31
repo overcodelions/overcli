@@ -99,6 +99,7 @@ import { listMcpCatalog, installMcpCatalogEntry, uninstallMcpCatalogEntry } from
 import { loginCodexMcp } from './mcpLogin';
 import { listAwsMcpServers, setAwsMcpProfile } from './awsMcpServers';
 import { isSafeAwsName, readAwsAuthOverview } from './awsProfiles';
+import { awsServerStatus, probeAwsProfile } from './awsStatus';
 import {
   awsEnv,
   awsSsoLoginCommand,
@@ -1640,6 +1641,13 @@ export function registerIpc(): void {
   ipcMain.handle('aws:listSsoTargets', () =>
     readAwsAuthOverview({ cliPath: resolveAwsBinary(), servers: listAwsMcpServers() }),
   );
+
+  ipcMain.handle('aws:status', () => {
+    const binary = resolveAwsBinary();
+    return awsServerStatus(readAwsAuthOverview({ cliPath: binary, servers: listAwsMcpServers() }), async (target) =>
+      binary ? probeAwsProfile({ binary, target, env: awsEnv() }) : 'unknown',
+    );
+  });
 
   ipcMain.handle('aws:ssoLogin', async (_e, { target, kind, mode }) => {
     // This handler is the trust boundary: `target` reaches both `spawn`
